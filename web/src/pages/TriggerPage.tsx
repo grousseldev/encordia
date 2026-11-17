@@ -28,16 +28,16 @@ export function TriggerPage() {
 
   const backTo = projectPath(id)
   if (id !== null && trigger.isPending) {
-    return <p className="p-8 text-neutral-500">Loading trigger…</p>
+    return <p className="p-8 text-muted">Loading trigger…</p>
   }
   if (id !== null && trigger.isError) {
-    return <p className="p-8 text-red-600">Could not load this trigger. Retrying…</p>
+    return <p className="p-8 text-error">Could not load this trigger. Retrying…</p>
   }
   if (id === null || trigger.data === null || trigger.data === undefined) {
     return (
       <main className="mx-auto max-w-3xl p-8">
         <h1 className="text-2xl font-semibold">Trigger not found</h1>
-        <p className="mt-2 text-neutral-500">
+        <p className="mt-2 text-muted">
           No trigger {name} in project {projectId}.
         </p>
         <p className="mt-4">

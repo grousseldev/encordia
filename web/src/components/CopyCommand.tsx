@@ -112,7 +112,7 @@ export function CopyCommand({ command, label }: CopyCommandProps) {
         aria-expanded={open}
         aria-controls={popoverId}
         onClick={() => (open ? close() : setOpen(true))}
-        className="rounded p-0.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
+        className="rounded p-0.5 text-muted hover:bg-surface-2 hover:text-text"
       >
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
           <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
@@ -126,31 +126,31 @@ export function CopyCommand({ command, label }: CopyCommandProps) {
           role="dialog"
           aria-label={label}
           style={{ left: placement?.left ?? 0 }}
-          className="absolute top-full z-20 mt-2 w-max max-w-[min(32rem,calc(100vw-16px))] rounded-lg border border-neutral-300 bg-white p-2 shadow-md"
+          className="absolute top-full z-20 mt-2 w-max max-w-[min(32rem,calc(100vw-16px))] rounded-lg border border-border bg-surface-2 p-2 shadow-md"
         >
           <span
             data-arrow
             aria-hidden="true"
             style={{ left: placement?.arrow ?? ARROW_INSET_PX }}
-            className="absolute -top-[6px] -ml-[5px] h-2.5 w-2.5 rotate-45 border-l border-t border-neutral-300 bg-white"
+            className="absolute -top-[6px] -ml-[5px] h-2.5 w-2.5 rotate-45 border-l border-t border-border bg-surface-2"
           />
           <div className="flex items-center gap-2">
             <div
               title={command}
-              className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-pre rounded bg-neutral-100 px-2 py-1 font-mono text-xs text-neutral-900"
+              className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-pre rounded bg-surface-2 px-2 py-1 font-mono text-xs text-text"
             >
               {command}
             </div>
             <button
               type="button"
               onClick={() => void copyCommand()}
-              className="shrink-0 rounded border border-neutral-300 px-2 py-0.5 text-xs text-neutral-900 hover:bg-neutral-100"
+              className="shrink-0 rounded border border-border px-2 py-0.5 text-xs text-text hover:bg-surface-2"
             >
               {copyState === 'copied' ? 'Copied' : 'Copy'}
             </button>
           </div>
           {copyState === 'failed' && (
-            <p role="alert" className="mt-2 text-xs text-red-700">
+            <p role="alert" className="mt-2 text-xs text-error">
               Copy failed: select the command and copy it
             </p>
           )}

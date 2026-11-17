@@ -48,11 +48,11 @@ export function SubscriptionRowView({ row, now, pending, onTrack }: Subscription
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
         <div className="flex flex-wrap items-baseline gap-x-2">
           <h3 className="font-medium">{sourceLabel(row.source)}</h3>
-          <span className="rounded bg-neutral-100 px-1.5 text-xs text-neutral-600">
+          <span className="rounded bg-surface-2 px-1.5 text-xs text-muted">
             {row.channel}
           </span>
           {row.tracked && row.measured_at !== null && (
-            <span className="text-xs text-neutral-500">
+            <span className="text-xs text-muted">
               {`as of ${formatInstant(row.measured_at, now)}`}
             </span>
           )}
@@ -69,9 +69,9 @@ export function SubscriptionRowView({ row, now, pending, onTrack }: Subscription
         </label>
       </div>
       {row.tracked && account !== null && (
-        <p className="mt-0.5 text-sm text-neutral-600">{account}</p>
+        <p className="mt-0.5 text-sm text-muted">{account}</p>
       )}
-      {content.kind === 'text' && <p className="mt-2 text-sm text-neutral-600">{content.text}</p>}
+      {content.kind === 'text' && <p className="mt-2 text-sm text-muted">{content.text}</p>}
       {content.kind === 'limits' && (
         <div className="mt-2 text-sm">
           <SubscriptionGauges limits={content.limits} now={now} />
@@ -132,20 +132,20 @@ export function SubscriptionsDialogView({
     <Dialog title="Subscriptions" onClose={onClose} widthClass="max-w-2xl">
       <div className="max-h-[60vh] overflow-auto py-2">
         {rows === null && error === null && (
-          <p className="px-4 py-2 text-sm text-neutral-500">Loading subscriptions…</p>
+          <p className="px-4 py-2 text-sm text-muted">Loading subscriptions…</p>
         )}
         {rows === null && error !== null && (
-          <p role="alert" className="px-4 py-2 text-sm text-red-600">
+          <p role="alert" className="px-4 py-2 text-sm text-error">
             Could not load the subscriptions. Retrying…
           </p>
         )}
         {rows !== null && rows.length === 0 && (
-          <p className="px-4 py-2 text-sm text-neutral-500">
+          <p className="px-4 py-2 text-sm text-muted">
             No source with a Subscription to read is indexed by this serve.
           </p>
         )}
         {rows !== null && rows.length > 0 && (
-          <ul className="divide-y divide-neutral-200">
+          <ul className="divide-y divide-border">
             {rows.map((row) => (
               <SubscriptionRowView
                 key={row.source}
@@ -158,7 +158,7 @@ export function SubscriptionsDialogView({
           </ul>
         )}
         {requestError !== null && (
-          <p role="alert" className="px-4 py-2 text-sm text-red-600">
+          <p role="alert" className="px-4 py-2 text-sm text-error">
             {requestError}
           </p>
         )}
@@ -167,7 +167,7 @@ export function SubscriptionsDialogView({
         <button
           type="button"
           onClick={onClose}
-          className="rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-50"
+          className="rounded border border-border px-3 py-1 hover:bg-surface-2"
         >
           Close
         </button>

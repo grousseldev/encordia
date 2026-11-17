@@ -67,7 +67,7 @@ export function RemoveWorktreeDialog({ projectId, worktree, onClose }: RemoveWor
       onDismiss={onClose}
     >
       {blockers.length > 0 && (
-        <ul className="list-disc space-y-1 px-8 pb-3 text-sm text-red-600">
+        <ul className="list-disc space-y-1 px-8 pb-3 text-sm text-error">
           {blockers.map((blocker, index) => (
             <li key={index}>
               {blocker.to === null ? (

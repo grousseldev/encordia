@@ -26,10 +26,10 @@ export function SubscriptionGauges({ limits, now }: SubscriptionGaugesProps) {
           <li
             key={limit.id}
             data-faded={gauge.faded}
-            className={gauge.faded ? 'text-neutral-400' : undefined}
+            className={gauge.faded ? 'text-muted' : undefined}
           >
             <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-              <span className={gauge.faded ? undefined : 'text-neutral-500'}>{gauge.label}</span>
+              <span className={gauge.faded ? undefined : 'text-muted'}>{gauge.label}</span>
               {gauge.figure !== null && (
                 <span
                   className={gauge.level === null ? undefined : GAUGE_TEXT_CLASS[gauge.level]}
@@ -38,7 +38,7 @@ export function SubscriptionGauges({ limits, now }: SubscriptionGaugesProps) {
                 </span>
               )}
             </div>
-            <div className="mt-1 h-1 overflow-hidden rounded bg-neutral-200">
+            <div className="mt-1 h-1 overflow-hidden rounded bg-surface-2">
               {gauge.level !== null && (
                 <div
                   className={`h-full ${GAUGE_BAR_CLASS[gauge.level]}`}

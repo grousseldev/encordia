@@ -32,7 +32,7 @@ export function StepTerminalPanel({
   onDone,
 }: StepTerminalPanelProps) {
   return (
-    <section className="flex min-h-0 flex-1 flex-col bg-violet-50 px-4 py-3 text-sm">
+    <section className="flex min-h-0 flex-1 flex-col bg-surface-2 px-4 py-3 text-sm">
       <Link
         to={workflowStepPath(workflow.id, workflow.step_id, workflow.item_id)}
         className="shrink-0 truncate font-medium underline"
