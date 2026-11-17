@@ -2,7 +2,21 @@
 
 A **Trigger** launches a Workflow of one template of the same repository when a condition is met, on a machine where the user armed it. It is a YAML file, versioned in the repository, at `.vibetrace/triggers/<name>.yaml` (`.yaml` only, directly in that directory, `<name>` in `a-z`, `0-9`, `-`). It launches nothing else than a Workflow: no bare session, no other action.
 
-This file is the format and the design guidance, written for AI models first. `vibetrace template check` is the judge and prints every error with its line. Design notes in French: `docs/triggers-design.md`. Full README section: `README.md` § Triggers. The template format is in `.agents/skills/vibetrace-template/REFERENCE.md`.
+This file is the format and the design guidance, written for AI models first. `vibetrace template check` is the judge and prints every error with its line. Full documentation: the Triggers section of the vibetrace README (https://github.com/grousseldev/vibetrace#triggers). The template format is in `../vibetrace-template/REFERENCE.md`.
+
+## Glossary
+
+- **Trigger**: a versioned file of a project (`.vibetrace/triggers/<name>.yaml`) that tells vibetrace when to launch a Workflow of one Template. It does nothing on a machine until armed there.
+- **Trigger kind**: what a Trigger watches: cron, Workflow end, command or agent.
+- **Arming**: the user accepting a Trigger on one machine, as its file, its template, its skills' `SKILL.md` and its command script are now, with the local choice of the Workflow directory. Any later change to those texts puts the trigger back in "needs review".
+- **Trigger check**: one evaluation of an armed Trigger's condition (a cron due time, a Workflow end, its command, its agent session). A **Manual check** is one the user asks for ("Check now").
+- **Baseline check**: the check made at Arming, which consumes the current Occurrences without launching anything.
+- **Occurrence**: one thing a check found that may launch a Workflow: a key, an optional Subject and values.
+- **Occurrence key**: the stable identity of an Occurrence. Once consumed, it never launches again.
+- **Subject**: what an Occurrence is about (a PR, the ended Workflow). At most one Workflow runs or waits per Subject.
+- **Firing**: what vibetrace decided and recorded for one Occurrence: launched, deferred or refused.
+
+Never say hook, schedule, automation, rule, watcher, event or poll for a Trigger, nor enable or activate for Arming.
 
 ## Rules
 

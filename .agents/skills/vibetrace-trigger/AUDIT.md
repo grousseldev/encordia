@@ -1,6 +1,6 @@
 # Auditing a vibetrace trigger
 
-A method to check that a Trigger, and the template it launches, spend as few tokens as possible for the same result. It has two parts: the Trigger itself (the cost of knowing when to fire), then the launched template, which is audited with the method of `.agents/skills/vibetrace-template/AUDIT.md` (read it now, do not copy it here).
+A method to check that a Trigger, and the template it launches, spend as few tokens as possible for the same result. It has two parts: the Trigger itself (the cost of knowing when to fire), then the launched template, which is audited with the method of `../vibetrace-template/AUDIT.md` (read it now, do not copy it here).
 
 Same rules as there: read-only analysis, ranked findings with an estimated saving, the user picks, then you apply the picks with the normal procedure of `SKILL.md` and the `vibetrace-template` skill. Never edit during the audit. Never invent a script, a model name or a skill: check it exists.
 
@@ -54,7 +54,7 @@ Walk the decision order of `REFERENCE.md` ("Choosing a kind") again, with the co
 
 ## Part 2: the launched template
 
-Run the audit of `.agents/skills/vibetrace-template/AUDIT.md` on it (inventory, prompt quality, factorisation, scripting, graph), with these changes of emphasis for an unattended launch:
+Run the audit of `../vibetrace-template/AUDIT.md` on it (inventory, prompt quality, factorisation, scripting, graph), with these changes of emphasis for an unattended launch:
 
 - **Weigh each finding by the firings per week**, not per run: a saving of 3 000 tokens in a step that fires 100 times a week outranks a 30 000-token saving in one that never fires.
 - **Scripting weighs more.** A trigger usually repeats the same deterministic start: check out the PR, create the branch, collect the failing test names, list the comments to handle. If the Subject or the inputs already give the identifier, a script that builds the starting state removes a reasoning pass from every Workflow. The trigger's own `command` can often print the data (a title, a base) as `values`, so the template does not re-fetch it: check that no template step runs the same `gh` query as the check did, and pass it as an input instead.

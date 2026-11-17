@@ -5,11 +5,11 @@ description: "Guide a user from "I want this to start by itself" to a vibetrace 
 
 # vibetrace-trigger
 
-Turns "I want this to happen by itself" into a vibetrace **Trigger**: a YAML file at `.vibetrace/triggers/<name>.yaml` that launches a Workflow of **one existing Template** of the same repository. The complete format is in [REFERENCE.md](REFERENCE.md), next to this file. Writing or changing the template itself is the job of the `vibetrace-template` skill (`.agents/skills/vibetrace-template/`).
+Turns "I want this to happen by itself" into a vibetrace **Trigger**: a YAML file at `.vibetrace/triggers/<name>.yaml` that launches a Workflow of **one existing Template** of the same repository. The complete format is in [REFERENCE.md](REFERENCE.md), next to this file. Writing or changing the template itself is the job of the `vibetrace-template` skill (`../vibetrace-template/`, next to this skill).
 
 A trigger is the easy half. The hard half is that a template written for a human at the Run box is often wrong for a machine: it asks questions nobody answers, waits on gates, or assumes a conversation. So this skill always compares the need with the existing workflows before it writes anything.
 
-Use the glossary terms exactly (`CONTEXT.md`): **Trigger**, **Trigger kind**, **Arming**, **Trigger check**, **Occurrence**, **Occurrence key**, **Subject**, **Firing**, **Baseline check**. Never say hook, schedule, automation, rule, watcher, event, poll, or enable/activate for Arming. Talk to the user in their language; the files stay in English.
+Use the glossary terms exactly (the Glossary of `REFERENCE.md`): **Trigger**, **Trigger kind**, **Arming**, **Trigger check**, **Occurrence**, **Occurrence key**, **Subject**, **Firing**, **Baseline check**. Never say hook, schedule, automation, rule, watcher, event, poll, or enable/activate for Arming. Talk to the user in their language; the files stay in English.
 
 ## Procedure
 
@@ -46,7 +46,7 @@ Use the glossary terms exactly (`CONTEXT.md`): **Trigger**, **Trigger kind**, **
 
 8. **Write `.vibetrace/triggers/<name>.yaml`**, with a `<name>` that says what is launched and when (`nightly-deps`, `spec-to-impl`), `a-z`, `0-9` and `-`. Follow the reference: exactly one kind under `when`, every template input given and no other, only markers the kind provides, no repetition of what vibetrace adds to an agent prompt. Do not put a directory in the file: it is chosen at Arming.
 
-9. **Run `vibetrace template check`** (`cargo run -- template check` in the vibetrace repository itself, `--project <dir>` elsewhere, or `template check <file>` for the trigger alone) and fix until the trigger and every template you touched say `ok`. The checker lists all errors at once: fix them all before running it again.
+9. **Run `vibetrace template check`** (`--project <dir>` from outside the repository, or `template check <file>` for the trigger alone; if `vibetrace` is not on the PATH, ask the user how to run it) and fix until the trigger and every template you touched say `ok`. The checker lists all errors at once: fix them all before running it again.
 
 10. **Sum up** in this order, short:
     - what launches what, and when (kind, `every`/cron, key, Subject);
@@ -57,7 +57,7 @@ Use the glossary terms exactly (`CONTEXT.md`): **Trigger**, **Trigger kind**, **
 
 ## Audit
 
-When the user asks to audit, optimise or reduce the cost of a trigger, or when a trigger runs often and costs more than expected, follow [AUDIT.md](AUDIT.md) (after `REFERENCE.md`). It covers the trigger (cheapest kind, check cost per day, key and Subject, inputs passed as identifiers) and then the launched template, with the method of `.agents/skills/vibetrace-template/AUDIT.md`, weighed by firings per week. It is read-only: report ranked findings with their estimated token savings, wait for the user's pick, then apply with the procedure above.
+When the user asks to audit, optimise or reduce the cost of a trigger, or when a trigger runs often and costs more than expected, follow [AUDIT.md](AUDIT.md) (after `REFERENCE.md`). It covers the trigger (cheapest kind, check cost per day, key and Subject, inputs passed as identifiers) and then the launched template, with the method of `../vibetrace-template/AUDIT.md`, weighed by firings per week. It is read-only: report ranked findings with their estimated token savings, wait for the user's pick, then apply with the procedure above.
 
 While designing a new trigger (steps 4 to 8), apply its principles without running the audit: the cheapest kind that can tell, a short deterministic `agent` prompt, a key that changes only when the thing does, ids rather than content in the inputs, and a `command` script instead of an `agent` check wherever a script can decide.
 

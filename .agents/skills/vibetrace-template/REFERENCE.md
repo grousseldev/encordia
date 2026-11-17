@@ -2,7 +2,7 @@
 
 A **template** describes a **workflow**: the steps of an agent workflow, each with its Source (the agent program that runs it), model, effort, skills, prompt and deliverable, and the steps it needs. It is a YAML file, versioned in the repository, at `.vibetrace/workflows/<name>.yaml`.
 
-This file is the complete format, written for AI models first. It is checked by `vibetrace template check`, which prints every error with its line: the checker is the final judge, this file is how to get it right the first time. Runtime behaviour (statuses, gates in the UI, merges, the parallel queue, conflicts) is out of scope here: see [README § Workflows](https://github.com/grousseldev/vibetrace#workflows).
+This file is the complete format, written for AI models first. It is checked by `vibetrace template check`, which prints every error with its line: the checker is the final judge, this file is how to get it right the first time. Runtime behaviour (statuses, gates in the UI, merges, the parallel queue, conflicts) is out of scope here: see the vibetrace README, section Workflows (https://github.com/grousseldev/vibetrace#workflows).
 
 ## Rules
 
@@ -15,7 +15,7 @@ MUST:
 - Quote a number you want as text: `id: "12"`. YAML reads an unquoted `12` or `0x10` as a number, and a number is refused where text is expected.
 - List only skills that exist in the repository (`.agents/skills/<name>/SKILL.md` or `.claude/skills/<name>/SKILL.md`).
 - Say in `deliverable` what a step hands to the steps after it.
-- Run `vibetrace template check` until it says `ok` (in the vibetrace repository itself: `cargo run -- template check`).
+- Run `vibetrace template check` until it says `ok` (with `--project <dir>` from outside the repository).
 
 NEVER:
 
@@ -362,4 +362,4 @@ The file format of a trigger, with an example for the `cron` kind, one for the `
 - [ ] `deliverables_from` names ancestors only; each step whose deliverable a later step needs has a `deliverable` that says what it is.
 - [ ] No prompt repeats what vibetrace adds by itself.
 - [ ] Every skill listed exists in the repository.
-- [ ] `vibetrace template check` (`cargo run -- template check` in the vibetrace repository) says `ok` for the file. Run it again after every fix until it does.
+- [ ] `vibetrace template check` says `ok` for the file. Run it again after every fix until it does.
