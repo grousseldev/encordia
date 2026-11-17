@@ -16,7 +16,7 @@ export function Tabs<T extends string>({
   className?: string
 }) {
   return (
-    <div role="tablist" className={`flex gap-1 border-b border-neutral-200 ${className}`}>
+    <div role="tablist" className={`flex gap-1 border-b border-border ${className}`}>
       {tabs.map(([tab, label]) => (
         <button
           key={tab}
@@ -24,10 +24,10 @@ export function Tabs<T extends string>({
           role="tab"
           aria-selected={value === tab}
           onClick={() => onChange(tab)}
-          className={`-mb-px border-b-2 px-3 py-1 ${
+          className={`relative px-3 py-1 ${
             value === tab
-              ? 'border-neutral-900 font-medium'
-              : 'border-transparent text-neutral-500 hover:text-neutral-900'
+              ? 'font-medium text-text after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 after:bg-gradient-to-r after:from-accent-from after:to-accent-to'
+              : 'text-muted hover:text-text'
           }`}
         >
           {label}

@@ -19,12 +19,12 @@ export interface ProjectTerminalsProps {
 
 export function ProjectTerminals({ terminals, onClose, closing }: ProjectTerminalsProps) {
   if (terminals.length === 0) {
-    return <p className="mt-2 text-sm text-neutral-500">No terminal open in this project.</p>
+    return <p className="mt-2 text-sm text-muted">No terminal open in this project.</p>
   }
   return (
     <table className="mt-2 w-full text-left text-sm">
       <thead>
-        <tr className="border-b border-neutral-200 text-neutral-500">
+        <tr className="border-b border-border text-muted">
           <th className="py-2 pr-4 font-medium">Source</th>
           <th className="py-2 pr-4 font-medium">Working directory</th>
           <th className="py-2 pr-4 font-medium">Session</th>
@@ -34,12 +34,12 @@ export function ProjectTerminals({ terminals, onClose, closing }: ProjectTermina
       </thead>
       <tbody>
         {terminals.map((terminal) => (
-          <tr key={terminal.id} className="border-b border-neutral-100">
+          <tr key={terminal.id} className="border-b border-border/50">
             <td className="py-2 pr-4">{sourceLabel(terminal.source)}</td>
             <td className="py-2 pr-4 font-mono text-xs">{terminal.cwd}</td>
             <td className="py-2 pr-4">
               {terminal.current_session === null ? (
-                <span className="text-neutral-500">waiting for session</span>
+                <span className="text-muted">waiting for session</span>
               ) : (
                 <Link
                   to={sessionPath(terminal.source, terminal.current_session)}
@@ -59,7 +59,7 @@ export function ProjectTerminals({ terminals, onClose, closing }: ProjectTermina
                 type="button"
                 disabled={closing}
                 onClick={() => onClose(terminal.id)}
-                className="rounded border border-neutral-300 px-2 text-sm hover:bg-neutral-50 disabled:opacity-50"
+                className="rounded border border-border px-2 text-sm hover:bg-surface-2 disabled:opacity-50"
               >
                 Close
               </button>

@@ -70,7 +70,7 @@ export function StepCost({ stats, items = [] }: StepCostProps) {
         <>
           <h3 className="mt-4 font-medium">By model</h3>
           <table className="mt-1 w-full text-left">
-            <thead className="text-neutral-500">
+            <thead className="text-muted">
               <tr>
                 <th className="pr-2 font-normal">Model</th>
                 <th className="pr-2 font-normal">Provider</th>
@@ -120,7 +120,7 @@ export function StepCost({ stats, items = [] }: StepCostProps) {
         <>
           <h3 className="mt-4 font-medium">Per item</h3>
           <table className="mt-1 w-full text-left">
-            <thead className="text-neutral-500">
+            <thead className="text-muted">
               <tr>
                 <th className="pr-2 font-normal">Item</th>
                 <th className="pr-2 font-normal">Status</th>

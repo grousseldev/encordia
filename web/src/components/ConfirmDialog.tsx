@@ -31,8 +31,8 @@ export interface ConfirmDialogProps {
 }
 
 const CONFIRM_CLASSES: Record<ConfirmDialogProps['tone'], string> = {
-  default: 'bg-neutral-900 hover:bg-neutral-700',
-  danger: 'bg-red-600 hover:bg-red-700',
+  default: 'btn-primary',
+  danger: 'btn-danger',
 }
 
 export function ConfirmDialog({
@@ -60,7 +60,7 @@ export function ConfirmDialog({
       <p className="px-4 py-3 text-sm">{message}</p>
       {children}
       {error !== null && (
-        <p role="alert" className="px-4 pb-3 text-sm text-red-600">
+        <p role="alert" className="px-4 pb-3 text-sm text-error">
           {error}
         </p>
       )}
@@ -70,7 +70,7 @@ export function ConfirmDialog({
           {...safe}
           disabled={pending}
           onClick={onDismiss}
-          className="rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-50 disabled:opacity-50"
+          className="btn-secondary px-3 py-1 disabled:opacity-50"
         >
           {dismissLabel}
         </button>
@@ -78,7 +78,7 @@ export function ConfirmDialog({
           type="button"
           disabled={pending || confirmDisabled}
           onClick={onConfirm}
-          className={`rounded px-3 py-1 text-white disabled:opacity-50 ${CONFIRM_CLASSES[tone]}`}
+          className={`px-3 py-1 disabled:opacity-50 ${CONFIRM_CLASSES[tone]}`}
         >
           {pending ? pendingLabel : confirmLabel}
         </button>

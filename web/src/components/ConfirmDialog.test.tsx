@@ -47,8 +47,8 @@ describe('ConfirmDialog', () => {
     const danger = buttonTag(render({ tone: 'danger' }), 'Cancel workflow')
     const plain = buttonTag(render({ tone: 'default' }), 'Cancel workflow')
 
-    expect(danger).toContain('bg-red-600')
-    expect(plain).not.toContain('bg-red-600')
+    expect(danger).toContain('btn-danger')
+    expect(plain).not.toContain('btn-danger')
   })
 
   it('does not disable the buttons nor show the pending label while idle', () => {
