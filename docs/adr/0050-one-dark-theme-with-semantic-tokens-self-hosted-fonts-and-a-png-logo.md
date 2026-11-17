@@ -13,15 +13,33 @@ The web UI was a light, unstyled Tailwind page: raw `neutral-*` greys, 11 px bad
 
 ## Considered Options
 
-1. Keep Tailwind's `neutral-*` and add a `dark:` variant for a light and a dark theme. Rejected: two themes double every contrast check for a tool used next to a terminal; nobody asked for a light one.
-2. Fonts from a CDN (Google Fonts). Rejected: Encordia is local and must look the same offline or behind a firewall, with no call to a third party.
-3. An SVG logo. Rejected: the logo is a raster illustration; a redrawn pictogram is only a fallback if the 16 and 32 px favicon is illegible (open point of milestone 11).
-4. Status colours chosen per component. Rejected: it is how `stopped` became orange in one place and grey in another.
-5. **Chosen**: one dark theme, semantic tokens, fonts bundled by Vite, PNG logo, one `statusTone` table.
+Theme:
+
+1. Dark only. **Chosen.**
+2. Dark and light, following `prefers-color-scheme` (`neutral-*` plus a `dark:` variant). Rejected: two themes double every contrast check for a tool used next to a terminal, and nobody asked for a light one.
+3. A manual theme switch. Rejected: it adds a control and a stored setting for a choice nobody asked to make.
+
+Fonts:
+
+1. Google Fonts from a CDN. Rejected: Encordia is local and must look the same offline or behind a firewall, with no call to a third party.
+2. Self-hosted, bundled by Vite. **Chosen.**
+3. System fonts only. Rejected: the brand's look (DM Sans, Space Grotesk) would differ from one machine to the next.
+
+Logo:
+
+1. A PNG everywhere. **Chosen.**
+2. A PNG plus a simplified SVG pictogram. Rejected for now: the logo is a raster illustration, and a redrawn pictogram is only a fallback if the 16 and 32 px favicon is illegible (open point of milestone 11).
+
+Colours:
+
+1. Semantic tokens in `@theme`. **Chosen.**
+2. A redefined `neutral` palette. Rejected: the class names would keep saying "neutral" while meaning surface, border or text, and a status colour would stay a palette colour with no meaning.
+3. Status colours chosen per component. Rejected: it is how `stopped` became orange in one place and grey in another. One `statusTone` table replaces it.
 
 ## Consequences
 
 - Nothing changes in Rust, the API, the Archive or the bindings: the change stays in `web/` and docs.
+- One theme to maintain: one set of contrast checks and one set of token values.
 - No light theme. Adding one later means a second set of token values, not a change in the components.
 - The web bundle grows by six woff2 files, served by the existing `rust-embed` fallback.
 - At the end of milestone 11, no `neutral-*` class and no hard-coded colour remain outside the stylesheet and `chartPalette`.
