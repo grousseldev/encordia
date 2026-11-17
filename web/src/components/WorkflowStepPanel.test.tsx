@@ -1540,10 +1540,10 @@ describe('WorkflowStepPanel, Diff tab', () => {
 
   it('draws a colored glyph with a tooltip for each status', () => {
     const statuses = [
-      ['added', '+', 'text-green-'],
-      ['modified', '●', 'text-yellow-'],
-      ['deleted', '−', 'text-red-'],
-      ['renamed', '→', 'text-blue-'],
+      ['added', '+', 'text-success'],
+      ['modified', '●', 'text-warning'],
+      ['deleted', '−', 'text-error'],
+      ['renamed', '→', 'text-info'],
     ] as const
     const files = statuses.map(([status]) => fileDiff({ path: `${status}.rs`, status }))
 
@@ -1588,9 +1588,9 @@ describe('WorkflowStepPanel, Diff tab', () => {
 
     const markup = renderDiff(ready(stepDiff({}, [file])))
 
-    expect(markup).toMatch(/<div class="[^"]*text-neutral-500[^"]*">@@ -1,2 \+1,2 @@<\/div>/)
-    expect(markup).toMatch(/<div class="[^"]*text-red-[^"]*">-gone &lt;b&gt;x&lt;\/b&gt;<\/div>/)
-    expect(markup).toMatch(/<div class="[^"]*text-green-[^"]*">\+new &lt;script&gt;/)
+    expect(markup).toMatch(/<div class="[^"]*text-muted[^"]*">@@ -1,2 \+1,2 @@<\/div>/)
+    expect(markup).toMatch(/<div class="[^"]*text-error[^"]*">-gone &lt;b&gt;x&lt;\/b&gt;<\/div>/)
+    expect(markup).toMatch(/<div class="[^"]*text-success[^"]*">\+new &lt;script&gt;/)
     expect(markup).toMatch(/<div class="[^"]*">\s*context<\/div>/)
     expect(markup).not.toContain('<script')
     expect(markup).not.toContain('<b>')

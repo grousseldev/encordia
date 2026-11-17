@@ -51,7 +51,7 @@ export interface ArmTriggerDialogProps {
   onClose: () => void
 }
 
-const FIELD = 'rounded border border-neutral-300 px-2 py-1 text-sm'
+const FIELD = 'rounded border border-border px-2 py-1 text-sm'
 
 export function ArmTriggerDialog({ name, target, onClose, ...rest }: ArmTriggerDialogProps) {
   const rearm =
@@ -60,10 +60,10 @@ export function ArmTriggerDialog({ name, target, onClose, ...rest }: ArmTriggerD
   return (
     <Dialog title={`${rearm ? 'Re-arm' : 'Arm'} ${name}`} widthClass="max-w-3xl" onClose={onClose}>
       {target.state === 'loading' && (
-        <p className="px-4 py-3 text-sm text-neutral-500">Loading the trigger…</p>
+        <p className="px-4 py-3 text-sm text-muted">Loading the trigger…</p>
       )}
       {target.state === 'unavailable' && (
-        <p role="alert" className="px-4 py-3 text-sm text-red-600">
+        <p role="alert" className="px-4 py-3 text-sm text-error">
           {target.message}
         </p>
       )}
@@ -109,22 +109,22 @@ function ArmForm({
     <form onSubmit={submit}>
       <div className="px-4 py-3">
         {detail.template !== null && (
-          <p className="text-sm text-neutral-600">
+          <p className="text-sm text-muted">
             {`Launches Workflows of the template ${detail.template}.`}
           </p>
         )}
         {detail.errors.length > 0 && (
           <section className="mt-3">
-            <h3 className="font-semibold text-red-700">
+            <h3 className="font-semibold text-error">
               {`Invalid trigger · ${plural(detail.errors.length, 'error')}`}
             </h3>
             <ul className="mt-2 flex flex-col gap-1">
               {detail.errors.map((problem, index) => (
                 <li
                   key={index}
-                  className="flex gap-3 rounded border border-red-200 bg-red-50 px-3 py-1 text-sm"
+                  className="flex gap-3 rounded border border-error/40 bg-error/10 px-3 py-1 text-sm"
                 >
-                  <span className="w-16 shrink-0 font-mono text-xs text-red-700">
+                  <span className="w-16 shrink-0 font-mono text-xs text-error">
                     {problem.line === null ? '' : `line ${problem.line}`}
                   </span>
                   <span className="whitespace-pre-wrap">{problem.message}</span>
@@ -138,9 +138,9 @@ function ArmForm({
       <div className="max-h-[45vh] overflow-y-auto px-4 pb-3 text-sm">
         <DiffFiles files={files} empty="Nothing changed since it was armed." />
       </div>
-      <div className="border-t border-neutral-200 px-4 py-3">
+      <div className="border-t border-border px-4 py-3">
         {unchanged > 0 && files.length > 0 && (
-          <p className="mb-3 text-sm text-neutral-500">{`${plural(unchanged, 'file')} unchanged.`}</p>
+          <p className="mb-3 text-sm text-muted">{`${plural(unchanged, 'file')} unchanged.`}</p>
         )}
         <div className="flex flex-wrap items-end gap-4">
           <label className="flex flex-col gap-1 text-sm">
@@ -167,7 +167,7 @@ function ArmForm({
           )}
         </div>
         {!choice.available && (
-          <p className="mt-2 text-xs text-neutral-500">{`New Workflow worktree: ${choice.reason}`}</p>
+          <p className="mt-2 text-xs text-muted">{`New Workflow worktree: ${choice.reason}`}</p>
         )}
         {detail.baseline_check && (
           <label className="mt-4 flex items-start gap-2 text-sm">
@@ -179,11 +179,11 @@ function ArmForm({
             />
             <span>
               Include current occurrences
-              <span className="block text-xs text-neutral-500">
+              <span className="block text-xs text-muted">
                 {`Arming consumes what ${detail.kind === 'agent' ? 'the agent finds' : 'the command prints'} now without launching anything, so it never sets off a burst of Workflows. Tick this to launch them instead.`}
               </span>
               {detail.kind === 'agent' && (
-                <span className="block text-xs text-amber-800">
+                <span className="block text-xs text-warning">
                   The Baseline check of an agent is a paid session: arming starts an agent session at
                   once, and every later check is a paid session too.
                 </span>
@@ -191,7 +191,7 @@ function ArmForm({
             </span>
           </label>
         )}
-        <p className="mt-3 text-sm text-amber-800">
+        <p className="mt-3 text-sm text-warning">
           Teammates who arm the same trigger launch their own Workflows: it runs once per machine
           that armed it.
         </p>
@@ -199,20 +199,20 @@ function ArmForm({
           <button
             type="submit"
             disabled={armDisabled(detail, pending)}
-            className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
+            className="rounded border border-border px-3 py-1 text-sm hover:bg-surface-2 disabled:opacity-50"
           >
             {rearm ? 'Re-arm' : 'Arm'}
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
+            className="rounded border border-border px-3 py-1 text-sm hover:bg-surface-2"
           >
             Cancel
           </button>
         </div>
         {error !== null && (
-          <p role="alert" className="mt-2 whitespace-pre-wrap text-sm text-red-600">
+          <p role="alert" className="mt-2 whitespace-pre-wrap text-sm text-error">
             {error}
           </p>
         )}

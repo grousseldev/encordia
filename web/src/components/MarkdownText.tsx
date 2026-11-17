@@ -12,7 +12,7 @@ export function MarkdownText({ text, className = '' }: { text: string; className
     // Typography wraps inline code in literal backticks: a grey chip
     // instead (not inside a code block, which keeps its dark style).
     <div
-      className={`prose prose-sm prose-neutral max-w-none break-words prose-code:font-normal prose-code:before:content-none prose-code:after:content-none [&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-neutral-100 [&_:not(pre)>code]:px-1 ${className}`}
+      className={`prose prose-sm prose-invert max-w-none break-words prose-code:font-normal prose-code:before:content-none prose-code:after:content-none [&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-surface-2 [&_:not(pre)>code]:px-1 ${className}`}
     >
       <Markdown
         remarkPlugins={REMARK_PLUGINS}
