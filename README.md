@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/design/encordia-logo-256.png" alt="Encordia logo" width="256" height="256"></p>
+
 # Encordia
 
 *Encordia — rope your AI agents into one team*
