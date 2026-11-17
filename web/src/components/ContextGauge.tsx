@@ -50,8 +50,8 @@ export interface ContextGaugeProps {
 export function ContextGauge({ context, contextWindow }: ContextGaugeProps) {
   const gauge = contextGauge(context.tokens, contextWindow)
   return (
-    <div className="flex flex-wrap items-baseline justify-between gap-x-2 border-b border-neutral-100 py-1">
-      <dt className="text-neutral-500">Context window</dt>
+    <div className="flex flex-wrap items-baseline justify-between gap-x-2 border-b border-border py-1">
+      <dt className="text-muted">Context window</dt>
       {gauge === null || contextWindow === undefined ? (
         <dd>{formatTokens(context.tokens)}</dd>
       ) : (
@@ -61,7 +61,7 @@ export function ContextGauge({ context, contextWindow }: ContextGaugeProps) {
         </dd>
       )}
       {gauge !== null && (
-        <dd className="mt-1 h-1 basis-full overflow-hidden rounded bg-neutral-200">
+        <dd className="mt-1 h-1 basis-full overflow-hidden rounded bg-surface-2">
           <div
             className={`h-full ${GAUGE_BAR_CLASS[gauge.level]}`}
             style={{ width: `${gauge.fill}%` }}

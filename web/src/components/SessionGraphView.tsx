@@ -106,8 +106,8 @@ export function SessionGraphView({
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className="min-h-0 min-w-0 flex-1">
-        {isPending && <p className="p-8 text-neutral-500">Loading session…</p>}
-        {isError && <p className="p-8 text-red-600">Could not load this session. Retrying…</p>}
+        {isPending && <p className="p-8 text-muted">Loading session…</p>}
+        {isError && <p className="p-8 text-error">Could not load this session. Retrying…</p>}
         {data && !data.found && notFound}
         {currentLaidOut && (
           <FlowGraph

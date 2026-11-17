@@ -25,7 +25,7 @@ export function TerminalSessions({
   return (
     <nav
       aria-label="Sessions"
-      className="flex shrink-0 flex-col gap-1 border-b border-neutral-200 px-4 py-3 text-sm"
+      className="flex shrink-0 flex-col gap-1 border-b border-border px-4 py-3 text-sm"
     >
       {currentSession !== null && (
         <Link to={sessionPath(source, currentSession)} className="underline">
@@ -34,7 +34,7 @@ export function TerminalSessions({
       )}
       {previousSessions.length > 0 && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="text-neutral-500">Previous sessions</span>
+          <span className="text-muted">Previous sessions</span>
           {previousSessions.map((sessionId) => (
             <Link
               key={sessionId}

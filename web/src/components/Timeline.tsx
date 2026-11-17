@@ -39,7 +39,7 @@ export interface TimelineProps {
 
 export function Timeline({ entries, session, agentId, onSelectAgent }: TimelineProps) {
   if (entries.length === 0) {
-    return <p className="mt-2 text-neutral-500">No timeline entry.</p>
+    return <p className="mt-2 text-muted">No timeline entry.</p>
   }
 
   return (
@@ -86,8 +86,8 @@ function TimelineEntryView({
 function EntryHeader({ label, timestamp }: { label: string; timestamp: string | null }) {
   return (
     <div className="flex items-baseline justify-between gap-2 text-xs">
-      <span className="font-medium text-neutral-700">{label}</span>
-      <span className="shrink-0 text-neutral-500">{formatTimestamp(timestamp)}</span>
+      <span className="font-medium text-text">{label}</span>
+      <span className="shrink-0 text-muted">{formatTimestamp(timestamp)}</span>
     </div>
   )
 }
@@ -102,7 +102,7 @@ function TextEntry({
   text: string
 }) {
   return (
-    <div className="border-b border-neutral-100 py-2">
+    <div className="border-b border-border py-2">
       <EntryHeader label={label} timestamp={timestamp} />
       <Cuttable text={text} markdown />
     </div>
@@ -111,10 +111,10 @@ function TextEntry({
 
 function ThinkingEntry({ timestamp, text }: { timestamp: string | null; text: string }) {
   return (
-    <details className="border-b border-neutral-100 py-2">
+    <details className="border-b border-border py-2">
       <summary className="flex cursor-pointer items-baseline justify-between gap-2 text-xs">
-        <span className="font-medium text-neutral-700">Thinking</span>
-        <span className="shrink-0 text-neutral-500">{formatTimestamp(timestamp)}</span>
+        <span className="font-medium text-text">Thinking</span>
+        <span className="shrink-0 text-muted">{formatTimestamp(timestamp)}</span>
       </summary>
       <div className="mt-1">
         <Cuttable text={text} />
@@ -125,7 +125,7 @@ function ThinkingEntry({ timestamp, text }: { timestamp: string | null; text: st
 
 function CompactionEntry({ timestamp, text }: { timestamp: string | null; text: string }) {
   return (
-    <div className="rounded border border-amber-300 bg-amber-50 p-2">
+    <div className="rounded border border-warning bg-warning/10 p-2">
       <EntryHeader label="Compaction summary" timestamp={timestamp} />
       <Cuttable text={text} />
     </div>
@@ -146,31 +146,31 @@ function ToolCallEntry({
   const subagents = spawnedSubagents(session, agentId, entry.id)
 
   return (
-    <div className="border-b border-neutral-100 py-2">
+    <div className="border-b border-border py-2">
       <details>
         <summary className="flex cursor-pointer items-baseline justify-between gap-2 text-xs">
-          <span className="truncate font-medium text-neutral-700" title={entry.name}>
+          <span className="truncate font-medium text-text" title={entry.name}>
             {entry.name}
           </span>
           <span className="flex shrink-0 items-center gap-2">
             {entry.result?.is_error && (
-              <span className="rounded bg-red-100 px-1.5 py-0.5 text-red-800">error</span>
+              <span className="rounded bg-error/15 px-1.5 py-0.5 text-error">error</span>
             )}
             {entry.result === null && (
-              <span className="rounded bg-neutral-100 px-1.5 py-0.5 text-neutral-600">no result</span>
+              <span className="rounded bg-surface-2 px-1.5 py-0.5 text-muted">no result</span>
             )}
-            <span className="text-neutral-500">{formatTimestamp(entry.timestamp)}</span>
+            <span className="text-muted">{formatTimestamp(entry.timestamp)}</span>
           </span>
         </summary>
         <div className="mt-1 flex flex-col gap-2">
           <div>
-            <div className="text-xs font-medium text-neutral-500">Arguments</div>
+            <div className="text-xs font-medium text-muted">Arguments</div>
             <Cuttable text={formatArguments(entry.arguments)} mono />
           </div>
           {entry.result && (
             <div>
-              <div className="text-xs font-medium text-neutral-500">Result</div>
-              <div className={entry.result.is_error ? 'text-red-700' : undefined}>
+              <div className="text-xs font-medium text-muted">Result</div>
+              <div className={entry.result.is_error ? 'text-error' : undefined}>
                 <Cuttable text={entry.result.content} mono />
               </div>
             </div>
@@ -199,7 +199,7 @@ function SubagentLink({
     <li>
       <a
         href={`?agent=${encodeURIComponent(subagent.id)}`}
-        className="text-xs text-blue-600 underline"
+        className="text-xs text-info underline"
         onClick={(event) => {
           event.preventDefault()
           onSelectAgent(subagent.id)
@@ -233,7 +233,7 @@ function Cuttable({ text, mono, markdown }: { text: string; mono?: boolean; mark
       {showCut && (
         <button
           type="button"
-          className="mt-1 text-xs text-blue-600 underline"
+          className="mt-1 text-xs text-info underline"
           onClick={() => setExpanded(true)}
         >
           Show all

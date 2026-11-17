@@ -3,6 +3,7 @@
 // backoff. `TerminalView` owns the `WebSocket` and xterm themselves, which
 // are checked by hand.
 
+import type { ITheme } from '@xterm/xterm'
 import type { SessionRow } from '../bindings/SessionRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 
@@ -121,4 +122,24 @@ export function runningTerminalFor(
       terminal.source === source &&
       terminal.current_session === sessionId,
   )
+}
+
+/** The xterm theme taken from the colour tokens (ADR 0050): `read` gives a
+ * CSS variable's computed value. The 16 ANSI colours stay xterm's defaults,
+ * and a missing token leaves its xterm default. */
+export function terminalTheme(read: (name: string) => string): ITheme {
+  const background = read('--color-canvas').trim()
+  const foreground = read('--color-text').trim()
+  const accent = read('--color-accent').trim()
+  const theme: ITheme = {}
+  if (background !== '') {
+    theme.background = background
+    theme.cursorAccent = background
+  }
+  if (foreground !== '') theme.foreground = foreground
+  if (accent !== '') {
+    theme.cursor = accent
+    theme.selectionBackground = `${accent}66`
+  }
+  return theme
 }

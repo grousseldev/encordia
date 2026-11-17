@@ -73,7 +73,7 @@ export function TerminalSessionPanel({
                 onChoose={onChoose}
               />
             ) : sessionId === null ? (
-              <p className="mt-4 text-neutral-500">Waiting for session…</p>
+              <p className="mt-4 text-muted">Waiting for session…</p>
             ) : (
               <TerminalDiff source={source} sessionId={sessionId} />
             )

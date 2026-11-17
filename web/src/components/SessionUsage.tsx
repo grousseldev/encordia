@@ -38,7 +38,7 @@ export function SessionUsage({ source, sessionId, running }: SessionUsageProps) 
     return <p className="mt-2 text-muted">Waiting for session…</p>
   }
   if (detail.isError) {
-    return <p className="mt-2 text-red-600">Could not load the session. Retrying…</p>
+    return <p className="mt-2 text-error">Could not load the session. Retrying…</p>
   }
   if (detail.isPending) return <p className="mt-2 text-muted">Loading…</p>
   const used = sessionUsage(detail.data.detail.session)

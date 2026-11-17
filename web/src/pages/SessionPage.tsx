@@ -71,7 +71,7 @@ export function SessionPage() {
     return (
       <main className="mx-auto max-w-3xl p-8">
         <h1 className="text-2xl font-semibold">Session not found</h1>
-        <p className="mt-2 text-neutral-500">
+        <p className="mt-2 text-muted">
           No session {sessionId} under source {source}.
         </p>
         <p className="mt-4">
@@ -98,11 +98,11 @@ export function SessionPage() {
 
   return (
     <div className="flex h-full flex-col">
-      <header className="flex shrink-0 flex-wrap items-center gap-4 border-b border-neutral-200 px-4 py-2">
+      <header className="flex shrink-0 flex-wrap items-center gap-4 border-b border-border px-4 py-2">
         <Link to={backLink.to} className="text-sm underline">
           {backLink.label}
         </Link>
-        <span className="text-sm text-neutral-500">
+        <span className="text-sm text-muted">
           {source === undefined ? '' : sourceLabel(source)} / {sessionId}
         </span>
         {data?.found && (

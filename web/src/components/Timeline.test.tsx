@@ -75,7 +75,7 @@ describe('Timeline', () => {
 
     expect(markup).toContain('Compaction summary')
     expect(markup).toContain('Kept the last 10 messages.')
-    expect(markup).toContain('border-amber-300')
+    expect(markup).toContain('border-warning')
   })
 
   it('renders a tool call with its name, arguments and result in a closed details element', () => {
@@ -127,8 +127,8 @@ describe('Timeline', () => {
 
     expect(markup).toContain('error')
     expect(markup).toContain('command failed')
-    expect(markup).toContain('text-red-700')
-    expect(markup).toContain('text-red-800')
+    expect(markup).toContain('text-error')
+    expect(markup).toContain('bg-error/15')
   })
 
   it('shows a "no result" note for a tool call with no result', () => {
