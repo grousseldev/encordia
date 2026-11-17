@@ -61,11 +61,11 @@ function DirectoryDiffBody({
 }) {
   switch (diff.status) {
     case 'loading':
-      return <p className="mt-4 text-neutral-500">Loading the diff…</p>
+      return <p className="mt-4 text-muted">Loading the diff…</p>
     case 'error':
-      return <p className="mt-4 text-red-600">Could not load the diff. Retrying…</p>
+      return <p className="mt-4 text-error">Could not load the diff. Retrying…</p>
     case 'missing':
-      return <p className="mt-4 text-neutral-500">{missing}</p>
+      return <p className="mt-4 text-muted">{missing}</p>
     case 'ready':
       return <ReadyDirectoryDiff {...diff} showBases={showBases} onPreview={onPreview} />
   }
@@ -96,15 +96,15 @@ function ReadyDirectoryDiff({
         <RefreshButton refreshing={refreshing} onRefresh={refresh} />
       </div>
       {diff.branch_unavailable !== null && (
-        <p className="mt-1 break-words text-xs text-neutral-500">
+        <p className="mt-1 break-words text-xs text-muted">
           Branch is not offered: {diff.branch_unavailable}
         </p>
       )}
       {diff.base !== null && (
-        <p className="mt-1 text-neutral-600">{`Against ${baseLabel(diff.base)}`}</p>
+        <p className="mt-1 text-muted">{`Against ${baseLabel(diff.base)}`}</p>
       )}
       {diff.base === null ? (
-        <p className="mt-2 break-words text-neutral-500">{diff.reason}</p>
+        <p className="mt-2 break-words text-muted">{diff.reason}</p>
       ) : (
         <DiffBody diff={diff} against={baseLabel(diff.base)} onPreview={onPreview} />
       )}
@@ -130,10 +130,10 @@ function DiffBody({
       : `No tracked changes against ${against}.`
   return (
     <>
-      <p className="mt-1 text-xs text-neutral-500">
+      <p className="mt-1 text-xs text-muted">
         This holds the changes of this directory now, not only this session&apos;s.
       </p>
-      <p className="mt-2 text-neutral-600">{diffSummary(tracked)}</p>
+      <p className="mt-2 text-muted">{diffSummary(tracked)}</p>
       <DiffFiles files={tracked.files} empty={empty} onPreview={onPreview} />
       {untracked.files.length > 0 && (
         <UntrackedSection untracked={untracked} onPreview={onPreview} />
@@ -155,7 +155,7 @@ function UntrackedSection({
     <details className="mt-4">
       <summary className="flex cursor-pointer items-baseline gap-2">
         <span className="font-medium">{`Untracked (${untracked.files.length})`}</span>
-        <span className="font-mono text-xs text-neutral-600">
+        <span className="font-mono text-xs text-muted">
           {`+${untracked.additions} −${untracked.deletions}`}
         </span>
       </summary>
@@ -186,8 +186,8 @@ function BaseSwitch({
           onClick={() => onSelectBase(base)}
           className={`rounded border px-2 py-0.5 ${
             base === selected
-              ? 'border-neutral-900 bg-neutral-900 text-white'
-              : 'border-neutral-300 hover:bg-neutral-50'
+              ? 'btn-primary border-transparent'
+              : 'btn-secondary'
           }`}
         >
           {BASE_LABELS[base]}

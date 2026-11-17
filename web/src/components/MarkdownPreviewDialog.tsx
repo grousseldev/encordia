@@ -58,19 +58,19 @@ export function MarkdownPreviewView({
     <Dialog title={path} onClose={onClose} widthClass="max-w-4xl">
       <div className="max-h-[70vh] overflow-y-auto px-4 py-3 text-sm">
         {state.status === 'loading' ? (
-          <p className="text-neutral-500">Loading the file…</p>
+          <p className="text-muted">Loading the file…</p>
         ) : 'text' in state.content ? (
           <MarkdownText text={state.content.text} />
         ) : (
-          <p className="break-words text-neutral-500">{state.content.reason}</p>
+          <p className="break-words text-muted">{state.content.reason}</p>
         )}
       </div>
-      <div className="flex justify-end border-t border-neutral-200 px-4 py-2 text-sm">
+      <div className="flex justify-end border-t border-border px-4 py-2 text-sm">
         <button
           type="button"
           {...safe}
           onClick={onClose}
-          className="rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-50"
+          className="rounded border border-border px-3 py-1 hover:bg-surface-2"
         >
           Close
         </button>

@@ -22,10 +22,10 @@ export const COLLAPSE_ABOVE_LINES = 400
 
 /** Each status as a colored glyph and its tooltip. */
 const GLYPHS: Record<FileStatus, { glyph: string; color: string }> = {
-  added: { glyph: '+', color: 'text-green-700' },
-  modified: { glyph: '●', color: 'text-yellow-600' },
-  deleted: { glyph: '−', color: 'text-red-700' },
-  renamed: { glyph: '→', color: 'text-blue-700' },
+  added: { glyph: '+', color: 'text-success' },
+  modified: { glyph: '●', color: 'text-warning' },
+  deleted: { glyph: '−', color: 'text-error' },
+  renamed: { glyph: '→', color: 'text-info' },
 }
 
 export function DiffTab({ diff, loadBlob }: { diff: LoadedStepDiff; loadBlob?: LoadBlob }) {
@@ -53,11 +53,11 @@ export function OpenPreview({ preview }: { preview: MarkdownPreview }) {
 function DiffTabBody({ diff, onPreview }: { diff: LoadedStepDiff; onPreview?: OnPreview }) {
   switch (diff.status) {
     case 'loading':
-      return <p className="mt-4 text-neutral-500">Loading the diff…</p>
+      return <p className="mt-4 text-muted">Loading the diff…</p>
     case 'error':
-      return <p className="mt-4 text-red-600">Could not load the diff. Retrying…</p>
+      return <p className="mt-4 text-error">Could not load the diff. Retrying…</p>
     case 'missing':
-      return <p className="mt-4 text-neutral-500">This step or item no longer exists.</p>
+      return <p className="mt-4 text-muted">This step or item no longer exists.</p>
     case 'ready':
       return (
         <ReadyDiff
@@ -86,16 +86,16 @@ function ReadyDiff({
     <div className="mt-4">
       <div className="flex items-center gap-2">
         {!unavailable && (
-          <span className="rounded bg-neutral-100 px-1.5 py-0.5 text-[11px] font-medium">
+          <span className="rounded bg-surface-2 px-1.5 py-0.5 text-xs font-medium">
             {diff.state === 'live' ? 'Live' : 'Frozen'}
           </span>
         )}
-        {!unavailable && <span className="text-neutral-600">{diffSummary(diff)}</span>}
+        {!unavailable && <span className="text-muted">{diffSummary(diff)}</span>}
         <RefreshButton refreshing={refreshing} onRefresh={onRefresh} />
       </div>
       {diff.overlaps.length > 0 && <OverlapBanner overlaps={diff.overlaps} />}
       {unavailable ? (
-        <p className="mt-2 break-words text-neutral-500">{diff.reason}</p>
+        <p className="mt-2 break-words text-muted">{diff.reason}</p>
       ) : (
         <DiffFiles files={diff.files} onPreview={onPreview} />
       )}
@@ -116,7 +116,7 @@ export function RefreshButton({
       type="button"
       disabled={refreshing}
       onClick={onRefresh}
-      className="ml-auto rounded border border-neutral-300 px-2 py-0.5 hover:bg-neutral-50 disabled:text-neutral-400"
+      className="ml-auto rounded border border-border px-2 py-0.5 hover:bg-surface-2 disabled:text-muted"
     >
       Refresh
     </button>
@@ -141,7 +141,7 @@ export function DiffFiles({
   badge?: string
   onPreview?: OnPreview
 }) {
-  if (files.length === 0) return <p className="mt-2 text-neutral-500">{empty}</p>
+  if (files.length === 0) return <p className="mt-2 text-muted">{empty}</p>
   return (
     <div className="mt-2 space-y-2">
       {files.map((file) => (
@@ -159,7 +159,7 @@ export function DiffFiles({
 /** One line per other unit that worked in the same directory meanwhile. */
 function OverlapBanner({ overlaps }: { overlaps: DiffOverlap[] }) {
   return (
-    <div className="mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-amber-900">
+    <div className="mt-2 rounded border border-warning/40 bg-warning/10 p-2 text-warning">
       {overlaps.map((overlap) => (
         <p key={`${overlap.step_id}\n${overlap.item_id ?? ''}`}>{overlapMessage(overlap)}</p>
       ))}
@@ -189,7 +189,7 @@ function FileBlock({
   return (
     <details
       open={file.additions + file.deletions <= COLLAPSE_ABOVE_LINES}
-      className="rounded border border-neutral-200"
+      className="rounded border border-border"
     >
       <summary className="flex cursor-pointer items-baseline gap-2 px-2 py-1">
         <span className={`font-bold ${color}`} title={file.status}>
@@ -197,7 +197,7 @@ function FileBlock({
         </span>
         <span className="min-w-0 flex-1 break-all font-mono text-xs">{path}</span>
         {badge !== undefined && (
-          <span className="shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-[11px] font-medium">
+          <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-xs font-medium">
             {badge}
           </span>
         )}
@@ -209,7 +209,7 @@ function FileBlock({
               event.preventDefault()
               onPreview(file)
             }}
-            className="shrink-0 rounded border border-neutral-300 px-1.5 text-[11px] hover:bg-neutral-50"
+            className="shrink-0 rounded border border-border px-1.5 text-xs hover:bg-surface-2"
           >
             Preview
           </button>
@@ -217,7 +217,7 @@ function FileBlock({
         <span className="shrink-0 font-mono text-xs">{`+${file.additions} −${file.deletions}`}</span>
       </summary>
       {file.binary ? (
-        <p className="px-2 py-1 text-xs text-neutral-500">binary</p>
+        <p className="px-2 py-1 text-xs text-muted">binary</p>
       ) : (
         <Patch patch={file.patch} />
       )}
@@ -231,7 +231,7 @@ function Patch({ patch }: { patch: string }) {
   // The patch ends with a newline: no last empty line.
   if (lines[lines.length - 1] === '') lines.pop()
   return (
-    <div className="overflow-x-auto border-t border-neutral-200 py-1 font-mono text-xs">
+    <div className="overflow-x-auto border-t border-border py-1 font-mono text-xs">
       {lines.map((line, index) => (
         <div key={index} className={`whitespace-pre px-2 ${lineColor(line)}`}>
           {line === '' ? ' ' : line}
@@ -242,8 +242,8 @@ function Patch({ patch }: { patch: string }) {
 }
 
 function lineColor(line: string): string {
-  if (line.startsWith('@@') || line.startsWith('\\')) return 'text-neutral-500'
-  if (line.startsWith('+')) return 'bg-green-50 text-green-800'
-  if (line.startsWith('-')) return 'bg-red-50 text-red-800'
+  if (line.startsWith('@@') || line.startsWith('\\')) return 'text-muted'
+  if (line.startsWith('+')) return 'bg-success/15 text-success'
+  if (line.startsWith('-')) return 'bg-error/15 text-error'
   return ''
 }
