@@ -167,28 +167,28 @@ export function ProjectView({
     <main className="mx-auto max-w-5xl p-8">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold">
+          <h1 className="font-display text-2xl font-semibold">
             {formatProject(project.root)}
             {project.hidden && (
-              <span className="ml-3 rounded bg-neutral-200 px-1.5 py-0.5 align-middle text-xs font-normal text-neutral-700">
+              <span className="ml-3 rounded bg-surface-2 px-1.5 py-0.5 align-middle text-xs font-normal text-text">
                 hidden
               </span>
             )}
           </h1>
-          {project.root !== null && <p className="mt-1 text-neutral-500">{project.root}</p>}
+          {project.root !== null && <p className="mt-1 text-muted">{project.root}</p>}
         </div>
         {canHide && (
           <button
             type="button"
             disabled={pending}
             onClick={() => onSetHidden(!project.hidden)}
-            className="shrink-0 rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
+            className="shrink-0 btn-secondary px-3 py-1 text-sm disabled:opacity-50"
           >
             {project.hidden ? 'Unhide project' : 'Hide project'}
           </button>
         )}
       </div>
-      {error !== null && <p className="mt-2 text-red-600">{error}</p>}
+      {error !== null && <p className="mt-2 text-error">{error}</p>}
 
       <p className="mt-4 flex gap-6 text-sm">
         <span>{`${count} session${count === 1 ? '' : 's'}`}</span>
@@ -203,7 +203,7 @@ export function ProjectView({
       )}
       {project.id === null || tab === 'sessions' ? (
         sessions.length === 0 ? (
-          <p className="mt-6 text-neutral-500">
+          <p className="mt-6 text-muted">
             No session in this project yet. Sessions run in it show up here as serve indexes them.
           </p>
         ) : (
@@ -221,12 +221,12 @@ export function ProjectView({
           {project.root !== null && (
             <section className="mt-6">
               <div className="flex items-center justify-between gap-4">
-                <h2 className="text-lg font-semibold">Terminals</h2>
+                <h2 className="font-display text-lg font-semibold">Terminals</h2>
                 {!formOpen && (
                   <button
                     type="button"
                     onClick={() => setFormOpen(true)}
-                    className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
+                    className="btn-secondary px-3 py-1 text-sm"
                   >
                     New session
                   </button>
@@ -319,8 +319,8 @@ export function ProjectView({
 export function ProjectNotFound({ projectId }: { projectId: string }) {
   return (
     <main className="mx-auto max-w-3xl p-8">
-      <h1 className="text-2xl font-semibold">Project not found</h1>
-      <p className="mt-2 text-neutral-500">No project {projectId}.</p>
+      <h1 className="font-display text-2xl font-semibold">Project not found</h1>
+      <p className="mt-2 text-muted">No project {projectId}.</p>
       <p className="mt-4">
         <Link to="/projects" className="underline">
           Back to the project list

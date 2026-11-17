@@ -39,13 +39,13 @@ export interface NewSessionFormProps {
   onCancel: () => void
 }
 
-const FIELD = 'rounded border border-neutral-300 px-2 py-1 text-sm'
+const FIELD = 'rounded border border-border bg-surface-2 px-2 py-1 text-sm text-text'
 
 /** The form a Source expects its model in, when it is not just an id:
  * OpenCode takes `provider/model`. Nothing for the other Sources. */
 export function ModelHint({ source }: { source: TerminalSource }) {
   if (source !== 'opencode') return null
-  return <span className="text-xs text-neutral-500">provider/model</span>
+  return <span className="text-xs text-muted">provider/model</span>
 }
 
 export function NewSessionForm({
@@ -73,7 +73,7 @@ export function NewSessionForm({
   }
 
   return (
-    <form onSubmit={submit} className="mt-4 rounded border border-neutral-200 p-4">
+    <form onSubmit={submit} className="mt-4 rounded-lg border border-border bg-surface p-4">
       <div className="flex flex-wrap items-end gap-4">
         <label className="flex flex-col gap-1 text-sm">
           Source
@@ -151,26 +151,26 @@ export function NewSessionForm({
         </label>
       </div>
       {!choice.available && (
-        <p className="mt-2 text-xs text-neutral-500">{`New Session worktree: ${choice.reason}`}</p>
+        <p className="mt-2 text-xs text-muted">{`New Session worktree: ${choice.reason}`}</p>
       )}
       <div className="mt-4 flex gap-2">
         <button
           type="submit"
           disabled={pending}
-          className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
+          className="btn-secondary px-3 py-1 text-sm disabled:opacity-50"
         >
           Start
         </button>
         <button
           type="button"
           onClick={onCancel}
-          className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
+          className="btn-secondary px-3 py-1 text-sm"
         >
           Cancel
         </button>
       </div>
       {error !== null && (
-        <p role="alert" className="mt-2 text-sm text-red-600">
+        <p role="alert" className="mt-2 text-sm text-error">
           {error}
         </p>
       )}

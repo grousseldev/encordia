@@ -42,12 +42,12 @@ export function CheckNowButton({
         title={button.title}
         aria-label={button.title}
         onClick={() => void click()}
-        className="rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-50 disabled:opacity-50"
+        className="btn-secondary px-3 py-1 disabled:opacity-50"
       >
         {button.label}
       </button>
       {error !== null && (
-        <p role="alert" className="w-full text-sm text-red-600">
+        <p role="alert" className="w-full text-sm text-error">
           {error}
         </p>
       )}
