@@ -906,7 +906,7 @@ describe('WorkflowStepPanel, Context window gauge', () => {
     const markup = renderRow(running, null, clientWith({ s1: gaugeDetail(40_000) }))
 
     expect(gaugeRow(markup)).toBe('40.0k')
-    expect(markup).not.toContain('bg-(--success)')
+    expect(markup).not.toContain('bg-success')
   })
 
   it('shows no gauge while the step has no session', () => {

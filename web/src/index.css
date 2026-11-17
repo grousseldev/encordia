@@ -1,10 +1,48 @@
 @import 'tailwindcss';
 @plugin '@tailwindcss/typography';
 
-/* The three levels of a status, from fine to bad: the Context window gauge
-   colors its bar and percentage with them (spec #206). */
+@import '@fontsource/dm-sans/latin-400.css';
+@import '@fontsource/dm-sans/latin-500.css';
+@import '@fontsource/dm-sans/latin-700.css';
+@import '@fontsource/space-grotesk/latin-500.css';
+@import '@fontsource/space-grotesk/latin-600.css';
+@import '@fontsource/space-grotesk/latin-700.css';
+
+/* The one dark theme (ADR 0050). The values are the validated mockup's
+   (`docs/design/mockup/styles.css`). `success`, `warning` and `error` are also
+   the three levels of the Context window gauge (spec #206). */
+@theme {
+  --color-canvas: #0b1020;
+  --color-surface: #111827;
+  --color-surface-2: #1e293b;
+  --color-border: #334155;
+
+  --color-text: #f8fafc;
+  --color-muted: #94a3b8;
+  /* decorative only, never text: it fails AA */
+  --color-subtle: #64748b;
+
+  --color-accent: #f97316;
+  --color-accent-to: #dc2626;
+  /* the primary button's gradient starts here, so its white text stays AA */
+  --color-accent-from: #c2410c;
+
+  --color-success: #4ade80;
+  --color-warning: #fbbf24;
+  --color-error: #f87171;
+  --color-info: #60a5fa;
+
+  --font-sans: 'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-display: 'Space Grotesk', 'DM Sans', ui-sans-serif, system-ui, sans-serif;
+}
+
 :root {
-  --success: var(--color-green-600);
-  --warning: var(--color-amber-600);
-  --error: var(--color-red-600);
+  color-scheme: dark;
+}
+
+body {
+  background-color: var(--color-canvas);
+  color: var(--color-text);
+  font-size: 14px;
+  line-height: 1.5;
 }

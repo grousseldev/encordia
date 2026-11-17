@@ -46,7 +46,7 @@ describe('SubscriptionGauges', () => {
     )
 
     expect(markup).toContain('25%')
-    expect(markup).toMatch(/class="[^"]*bg-\(--success\)[^"]*" style="width:25%"/)
+    expect(markup).toMatch(/class="[^"]*bg-success[^"]*" style="width:25%"/)
     expect(markup).toContain('resets 14:30')
   })
 
@@ -56,8 +56,8 @@ describe('SubscriptionGauges', () => {
   ])('colours a window used at %s with the %s colour of the Context window gauge', (used, level) => {
     const markup = item(render([subscriptionLimit({ used_fraction: used })]), '5-hour window')
 
-    expect(markup).toContain(`bg-(--${level})`)
-    expect(markup).toContain(`text-(--${level})`)
+    expect(markup).toContain(`bg-${level}`)
+    expect(markup).toContain(`text-${level}`)
   })
 
   it('shows a spend as an amount over its limit in its currency, with no reset time when it has none', () => {
@@ -65,7 +65,7 @@ describe('SubscriptionGauges', () => {
 
     expect(markup).toContain('$352.63 / $400.00')
     expect(markup).not.toContain('resets')
-    expect(markup).toContain('bg-(--error)')
+    expect(markup).toContain('bg-error')
   })
 
   it('greys out a limit reset since the measurement: no figure, no filled bar, and why', () => {
@@ -83,7 +83,7 @@ describe('SubscriptionGauges', () => {
     expect(markup).toContain('reset since 08:15, no newer measurement')
     expect(markup).toContain('data-faded="true"')
     expect(markup).not.toContain('%')
-    expect(markup).not.toMatch(/bg-\(--(success|warning|error)\)/)
+    expect(markup).not.toMatch(/bg-(success|warning|error)/)
     expect(markup).not.toContain('style=')
   })
 
