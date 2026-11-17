@@ -13,7 +13,7 @@ from the browser (Terminals), reads and validates workflow Templates versioned
 in a repository, runs them as Workflows inside `serve`, shows each step's diff
 and the Repository status (read from git, never written), tracks cost, time and
 Context size over time, shows Subscription limits (indication only) and starts
-Workflows from Triggers (`.vibetrace/triggers/<name>.yaml`, armed per machine).
+Workflows from Triggers (`.encordia/triggers/<name>.yaml`, armed per machine).
 
 Vocabulary is defined in `CONTEXT.md` (use its terms exactly). For a Trigger,
 code, UI and docs never say hook, schedule, automation, rule or watcher, nor
@@ -29,10 +29,10 @@ enable or activate for Arming.
   or milestone before changing that area; keep it updated when behaviour changes.
 - `docs/architecture.md`, `docs/besoin-fonctionnel.md`, `docs/triggers-design.md`
   (French design notes), `docs/roadmap.md` (milestones and status).
-- Workflow Template: use the `vibetrace-template` skill
-  (`.agents/skills/vibetrace-template/`, format in `REFERENCE.md`, token-efficiency
+- Workflow Template: use the `encordia-template` skill
+  (`.agents/skills/encordia-template/`, format in `REFERENCE.md`, token-efficiency
   audit in `AUDIT.md`).
-- Trigger: use the `vibetrace-trigger` skill (`.agents/skills/vibetrace-trigger/`,
+- Trigger: use the `encordia-trigger` skill (`.agents/skills/encordia-trigger/`,
   format in `REFERENCE.md`, cost audit in `AUDIT.md`). It also adapts the templates a Trigger launches.
 
 ## Conventions

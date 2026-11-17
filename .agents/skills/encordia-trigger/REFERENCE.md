@@ -1,12 +1,12 @@
-# vibetrace trigger: reference
+# encordia trigger: reference
 
-A **Trigger** launches a Workflow of one template of the same repository when a condition is met, on a machine where the user armed it. It is a YAML file, versioned in the repository, at `.vibetrace/triggers/<name>.yaml` (`.yaml` only, directly in that directory, `<name>` in `a-z`, `0-9`, `-`). It launches nothing else than a Workflow: no bare session, no other action.
+A **Trigger** launches a Workflow of one template of the same repository when a condition is met, on a machine where the user armed it. It is a YAML file, versioned in the repository, at `.encordia/triggers/<name>.yaml` (`.yaml` only, directly in that directory, `<name>` in `a-z`, `0-9`, `-`). It launches nothing else than a Workflow: no bare session, no other action.
 
-This file is the format and the design guidance, written for AI models first. `vibetrace template check` is the judge and prints every error with its line. Full documentation: the Triggers section of the vibetrace README (https://github.com/grousseldev/vibetrace#triggers). The template format is in `../vibetrace-template/REFERENCE.md`.
+This file is the format and the design guidance, written for AI models first. `encordia template check` is the judge and prints every error with its line. Full documentation: the Triggers section of the encordia README (https://github.com/grousseldev/vibetrace#triggers). The template format is in `../encordia-template/REFERENCE.md`.
 
 ## Glossary
 
-- **Trigger**: a versioned file of a project (`.vibetrace/triggers/<name>.yaml`) that tells vibetrace when to launch a Workflow of one Template. It does nothing on a machine until armed there.
+- **Trigger**: a versioned file of a project (`.encordia/triggers/<name>.yaml`) that tells encordia when to launch a Workflow of one Template. It does nothing on a machine until armed there.
 - **Trigger kind**: what a Trigger watches: cron, Workflow end, command or agent.
 - **Arming**: the user accepting a Trigger on one machine, as its file, its template, its skills' `SKILL.md` and its command script are now, with the local choice of the Workflow directory. Any later change to those texts puts the trigger back in "needs review".
 - **Trigger check**: one evaluation of an armed Trigger's condition (a cron due time, a Workflow end, its command, its agent session). A **Manual check** is one the user asks for ("Check now").
@@ -14,7 +14,7 @@ This file is the format and the design guidance, written for AI models first. `v
 - **Occurrence**: one thing a check found that may launch a Workflow: a key, an optional Subject and values.
 - **Occurrence key**: the stable identity of an Occurrence. Once consumed, it never launches again.
 - **Subject**: what an Occurrence is about (a PR, the ended Workflow). At most one Workflow runs or waits per Subject.
-- **Firing**: what vibetrace decided and recorded for one Occurrence: launched, deferred or refused.
+- **Firing**: what encordia decided and recorded for one Occurrence: launched, deferred or refused.
 
 Never say hook, schedule, automation, rule, watcher, event or poll for a Trigger, nor enable or activate for Arming.
 
@@ -22,11 +22,11 @@ Never say hook, schedule, automation, rule, watcher, event or poll for a Trigger
 
 MUST:
 
-- Start with `version: 1`. Give `when` (exactly one kind) and `template` (a valid template of `.vibetrace/workflows/` of the same repository).
+- Start with `version: 1`. Give `when` (exactly one kind) and `template` (a valid template of `.encordia/workflows/` of the same repository).
 - Give, under `inputs`, **every** Workflow input id the template declares, each as a text, and no other id. A template with no inputs takes no `inputs` key or `inputs: {}`.
 - Quote a number or any text YAML would read as another type: `spec-issue: "42"`. A number under `inputs` is refused.
 - Use only markers that the kind provides (tables below).
-- Run `vibetrace template check` until the trigger says `ok`.
+- Run `encordia template check` until the trigger says `ok`.
 
 NEVER:
 
@@ -107,7 +107,7 @@ when:
     on: failure                          # edge only: failure or success
 ```
 
-`run` is a non-empty list, one value per item; vibetrace never runs a shell (write `sh -c` yourself if you want one: it is armed too). The program is looked up on `serve`'s `PATH`, or relative to the project root when it holds a `/`. It runs in the project root with `serve`'s environment, stdin closed, stdout and stderr read up to 64 KiB each. The first check runs at once after Arming, then every `every` since the last start (without `every` the trigger is manual only: the timer never checks it, it has no Next due time and no Baseline check); a check due while the previous runs is skipped. A repository script named in `run` is an **Arming text**: changing it puts the trigger in "needs review". The files that script reads or runs in turn are not covered. A missing program or a timeout is a Trigger check failure (recorded, the trigger stays armed).
+`run` is a non-empty list, one value per item; encordia never runs a shell (write `sh -c` yourself if you want one: it is armed too). The program is looked up on `serve`'s `PATH`, or relative to the project root when it holds a `/`. It runs in the project root with `serve`'s environment, stdin closed, stdout and stderr read up to 64 KiB each. The first check runs at once after Arming, then every `every` since the last start (without `every` the trigger is manual only: the timer never checks it, it has no Next due time and no Baseline check); a check due while the previous runs is skipped. A repository script named in `run` is an **Arming text**: changing it puts the trigger in "needs review". The files that script reads or runs in turn are not covered. A missing program or a timeout is a Trigger check failure (recorded, the trigger stays armed).
 
 - **edge** (`on: failure | success` required): fires once on the transition into that result, or on the first result after Arming if it matches. Key `exit:<n>@<check date>`, no Subject, markers `{{stdout}}`, `{{exit-code}}`. No Baseline check.
 - **structured** (`values: [...]` required, `[]` for none, instead of `on`: an `on` is an error): the command prints one JSON line per Occurrence on stdout:
@@ -134,7 +134,7 @@ when:
 
 `source`, `model`, `effort`, `permissions`, `skills` follow the rules of a step (OpenCode: `provider/model` with no `#`, `permissions` `default` or `all`; skills must exist). The session is always autonomous, in the project root, **outside any Workflow**, with **no `timeout`** (a check runs until its process exits; stopping `serve`, the Trigger pause and disarming kill it). The `SKILL.md` of its skills are Arming texts.
 
-vibetrace appends to the `prompt` by itself: the path of each skill, the deliverable instruction, the format of the `occurrences` block, the declared `values`. The keys already consumed are never sent to the agent: deduplication is vibetrace's. So the prompt says only **what to look for, how to decide, what not to touch, and how to build the key, the Subject and the values**. It never describes the block syntax. The agent answers with one fenced `occurrences` block in its deliverable, one JSON line each; an empty block means nothing found. A non-zero exit, no Marked reply, no block, several blocks and a bad line are Trigger check failures (good lines still count).
+encordia appends to the `prompt` by itself: the path of each skill, the deliverable instruction, the format of the `occurrences` block, the declared `values`. The keys already consumed are never sent to the agent: deduplication is encordia's. So the prompt says only **what to look for, how to decide, what not to touch, and how to build the key, the Subject and the values**. It never describes the block syntax. The agent answers with one fenced `occurrences` block in its deliverable, one JSON line each; an empty block means nothing found. A non-zero exit, no Marked reply, no block, several blocks and a bad line are Trigger check failures (good lines still count).
 
 Write the prompt so it is deterministic and read-only: name the exact commands when they exist (`gh pr list --json ...`), the filter in plain rules, and end with "Change nothing: no checkout, no push, no comment". Each check is billed to the trigger's page ("trigger check" sessions); the Baseline check at Arming is a paid session too.
 
@@ -172,14 +172,14 @@ For the template the trigger would launch, check each point. A gap is worth repo
 | **Shared template** | Edits change the Run box (a new input is a new question) and put every trigger that launches it in "needs review". | Prefer a dedicated template when manual and automatic uses differ. |
 | **Cost and model** | A trigger launches work repeatedly. | Check the models and efforts of the steps are intended for repeated runs. |
 
-After the analysis offer: reuse as is, adapt the template (minimal edit), or create a dedicated template (via `vibetrace-template`).
+After the analysis offer: reuse as is, adapt the template (minimal edit), or create a dedicated template (via `encordia-template`).
 
 ## Full examples
 
 Each passes `check` in a repository with the templates it launches.
 
 ```yaml
-# .vibetrace/triggers/nightly-deps.yaml (cron)
+# .encordia/triggers/nightly-deps.yaml (cron)
 version: 1
 description: Update the Rust and npm dependencies every weeknight
 when:
@@ -191,7 +191,7 @@ inputs:
 ```
 
 ```yaml
-# .vibetrace/triggers/spec-to-impl.yaml (workflow_end)
+# .encordia/triggers/spec-to-impl.yaml (workflow_end)
 version: 1
 description: Implement each spec as soon as feature-spec has published it
 when:
@@ -205,7 +205,7 @@ inputs:
 ```
 
 ```yaml
-# .vibetrace/triggers/tests-red.yaml (command, edge)
+# .encordia/triggers/tests-red.yaml (command, edge)
 version: 1
 description: Start a fix workflow when the checks go red
 when:
@@ -221,7 +221,7 @@ inputs:
 ```
 
 ```yaml
-# .vibetrace/triggers/rebase-my-prs.yaml (command, structured)
+# .encordia/triggers/rebase-my-prs.yaml (command, structured)
 version: 1
 description: Rebase my pull requests that are behind their base
 when:
@@ -238,7 +238,7 @@ inputs:
 ```
 
 ```yaml
-# .vibetrace/triggers/rebase-my-prs-agent.yaml (agent)
+# .encordia/triggers/rebase-my-prs-agent.yaml (agent)
 version: 1
 description: Rebase my open pull requests that are behind or in conflict
 when:
@@ -271,7 +271,7 @@ inputs:
 |---|---|
 | `unknown key "…"` | A typo: use the keys of this file. |
 | `"when" must have exactly one kind` | Keep one of `cron`, `workflow_end`, `command`, `agent`. |
-| `unknown template "x"` / `template is invalid` | Name an existing, valid template of `.vibetrace/workflows/`; run the check on it. |
+| `unknown template "x"` / `template is invalid` | Name an existing, valid template of `.encordia/workflows/`; run the check on it. |
 | `template uses a Step input` | Migrate it to a top-level `inputs` entry (see the fit table). |
 | `missing input "x"` / `unknown input "y"` | `inputs` must give exactly the template's input ids. |
 | `inputs.x must be a string` | Quote it: `"42"`. |
@@ -283,12 +283,12 @@ inputs:
 | `edge` mode without `on` / `on` on structured / `values` missing | `edge` needs `on: failure|success`; `structured` needs `values:` and no `on`. |
 | `every` / `timeout` out of range | `every` ≥ 1 min; `timeout` 1 s to 10 min. |
 | `run` empty or not a list of strings | A list, one argument per item, no shell string. |
-| agent `source`, `model`, `effort`, `permissions`, `skills` | Same rules as a step: see `vibetrace-template` REFERENCE. |
+| agent `source`, `model`, `effort`, `permissions`, `skills` | Same rules as a step: see `encordia-template` REFERENCE. |
 | `invalid YAML` | Indentation, or an unquoted `: ` or ` #` in text. |
 
 ## Final checklist
 
-- [ ] The file is `.vibetrace/triggers/<name>.yaml`, `<name>` follows the id rule; `version: 1`.
+- [ ] The file is `.encordia/triggers/<name>.yaml`, `<name>` follows the id rule; `version: 1`.
 - [ ] Exactly one kind under `when`, chosen for its cost (`agent` only when a script cannot tell).
 - [ ] `template` exists, is valid, has no Step `input`; every input id is given, none is unknown, numbers are quoted.
 - [ ] Every marker belongs to the kind's table; `name` reads well after substitution.
@@ -298,5 +298,5 @@ inputs:
 - [ ] `agent`: prompt is read-only, deterministic, states key, Subject and values, and does not repeat the block format; Source, model, effort and permissions confirmed with the user.
 - [ ] The launched template has no unsafe unattended ending (a gate before any push or PR) and every skill it names exists.
 - [ ] Template changes were agreed, validated (`check`), and their effect on manual launches and on other triggers stated.
-- [ ] `vibetrace template check` says `ok` for the trigger and for every template touched.
+- [ ] `encordia template check` says `ok` for the trigger and for every template touched.
 - [ ] The user knows the trigger is not armed, and what Arming will show (diff, directory, Baseline check).

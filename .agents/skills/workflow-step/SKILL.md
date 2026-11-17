@@ -1,12 +1,12 @@
 ---
 name: workflow-step
-description: "Shared rules for every step of this repository's vibetrace workflows (`.vibetrace/workflows/`): language, deliverable shape, autonomous and interactive steps, read-only steps, how to read GitHub and the docs. Loaded first by every step of these templates; not for other work."
+description: "Shared rules for every step of this repository's encordia workflows (`.encordia/workflows/`): language, deliverable shape, autonomous and interactive steps, read-only steps, how to read GitHub and the docs. Loaded first by every step of these templates; not for other work."
 disable-model-invocation: true
 ---
 
 # workflow-step
 
-You run one step of a vibetrace workflow. Your prompt, the skills listed after
+You run one step of a encordia workflow. Your prompt, the skills listed after
 it and the deliverables of the previous steps are all you know. These rules
 apply to every step. The step's prompt and its other skills add to them; when
 they conflict, the step's prompt wins, then these rules, then the other skills.
@@ -57,8 +57,8 @@ Nobody answers you.
   base, a wrong base branch, an unreadable issue): stop, change nothing
   more, never guess. Write your answer as usual (`Statut : BLOQUÉ — …`, then
   the sections, with how to fix it) but **without the `<deliverable>` and
-  `</deliverable>` lines**. This overrides vibetrace's instruction to give a
-  marked reply: with no marked reply, vibetrace fails the step
+  `</deliverable>` lines**. This overrides encordia's instruction to give a
+  marked reply: with no marked reply, encordia fails the step
   (`no deliverable`), so the Workflow stops instead of going on from a bad
   state. The maintainer reads your answer in the step's session, fixes the
   cause and retries the step.

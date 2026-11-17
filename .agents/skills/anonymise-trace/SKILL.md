@@ -7,7 +7,7 @@ disable-model-invocation: true
 # anonymise-trace
 
 Produces a **real fixture** (see `CONTEXT.md`) from a session actually
-written by Claude Code, oh-my-pi or OpenCode, so vibetrace's tests run
+written by Claude Code, oh-my-pi or OpenCode, so encordia's tests run
 against the format each tool really writes, not just a hand-written
 approximation.
 
@@ -67,7 +67,7 @@ id of one **root** session (`parent_id` null); without `--session`, or with
 the id of a child session, the script lists the root sessions and stops. It
 opens the database read only (`mode=ro`, `PRAGMA query_only`, never
 `immutable=1`: the newest rows live in the WAL file), reads the root and
-every descendant by `parent_id` from the two v2 tables vibetrace reads,
+every descendant by `parent_id` from the two v2 tables encordia reads,
 `session_v2` and `session_message`, and writes **SQL text**,
 `fixtures/opencode/real-session.sql` (the two `CREATE TABLE`s as OpenCode
 creates them, then one `INSERT` per table); no binary `.db` is committed, the
@@ -128,7 +128,7 @@ every time you re-run it. Before committing its output:
    `crates/encordia-core/tests/claude_code.rs` (it walks the whole
    `fixtures/` tree, so it covers every format, the OpenCode `.sql` included)
    fails if any real home path slipped through, and the relevant snapshot
-   test shows what vibetrace makes of the session. A new OpenCode fixture is
+   test shows what encordia makes of the session. A new OpenCode fixture is
    read by `crates/encordia-core/tests/opencode.rs` (model snapshot) and
    `OpenCodeStore` / `fixture_cases` in the API tests
    (`crates/encordia/src/opencode_store.rs`, `crates/encordia/src/api.rs`).

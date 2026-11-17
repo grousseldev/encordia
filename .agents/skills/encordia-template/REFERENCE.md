@@ -1,21 +1,21 @@
-# vibetrace workflow template: reference
+# encordia workflow template: reference
 
-A **template** describes a **workflow**: the steps of an agent workflow, each with its Source (the agent program that runs it), model, effort, skills, prompt and deliverable, and the steps it needs. It is a YAML file, versioned in the repository, at `.vibetrace/workflows/<name>.yaml`.
+A **template** describes a **workflow**: the steps of an agent workflow, each with its Source (the agent program that runs it), model, effort, skills, prompt and deliverable, and the steps it needs. It is a YAML file, versioned in the repository, at `.encordia/workflows/<name>.yaml`.
 
-This file is the complete format, written for AI models first. It is checked by `vibetrace template check`, which prints every error with its line: the checker is the final judge, this file is how to get it right the first time. Runtime behaviour (statuses, gates in the UI, merges, the parallel queue, conflicts) is out of scope here: see the vibetrace README, section Workflows (https://github.com/grousseldev/vibetrace#workflows).
+This file is the complete format, written for AI models first. It is checked by `encordia template check`, which prints every error with its line: the checker is the final judge, this file is how to get it right the first time. Runtime behaviour (statuses, gates in the UI, merges, the parallel queue, conflicts) is out of scope here: see the encordia README, section Workflows (https://github.com/grousseldev/vibetrace#workflows).
 
 ## Rules
 
 MUST:
 
-- Put the file directly in `.vibetrace/workflows/`, named `<name>.yaml` (`.yml` files and subdirectories are ignored). The name uses `a-z`, `0-9` and `-`, and does not start with `-`.
+- Put the file directly in `.encordia/workflows/`, named `<name>.yaml` (`.yml` files and subdirectories are ignored). The name uses `a-z`, `0-9` and `-`, and does not start with `-`.
 - Start with `version: 1`. Give `steps`, a non-empty list.
 - Give every step `id`, `source`, `model`, `effort`, `interactive` and `prompt`. Nothing else is required.
 - Use `true` and `false` for booleans. `yes`, `no`, `on` and `off` are strings and are refused.
 - Quote a number you want as text: `id: "12"`. YAML reads an unquoted `12` or `0x10` as a number, and a number is refused where text is expected.
 - List only skills that exist in the repository (`.agents/skills/<name>/SKILL.md` or `.claude/skills/<name>/SKILL.md`).
 - Say in `deliverable` what a step hands to the steps after it.
-- Run `vibetrace template check` until it says `ok` (with `--project <dir>` from outside the repository).
+- Run `encordia template check` until it says `ok` (with `--project <dir>` from outside the repository).
 
 NEVER:
 
@@ -23,7 +23,7 @@ NEVER:
 - Write `parallel` on a step without `for_each`, whatever its value.
 - Point `for_each` at a step that has a `for_each` itself.
 - Declare which steps run at the same time. Parallelism comes from `needs` alone: steps that do not need each other run together.
-- Repeat in a `prompt` what vibetrace adds by itself (see "What vibetrace adds to the prompt by itself").
+- Repeat in a `prompt` what encordia adds by itself (see "What encordia adds to the prompt by itself").
 - Write `permissions: edits` or a `#` in `model` on an `opencode` step, or `permissions: all` on an interactive `opencode` step.
 - Use `permissions: all` out of habit: it lets the step run any command with nobody to approve it.
 - Invent a model name. Nothing checks that a model exists: a wrong name only fails when the step runs.
@@ -74,11 +74,11 @@ Optional list of the **Workflow inputs** the template asks for when the workflow
 - `id`: `a-z`, `0-9` and `-`, not starting with `-`, unique among the inputs. Input ids and step ids are separate namespaces: an input and a step may share an id. The id `input` is reserved (it keeps meaning the step `input`) and is an error.
 - `question`: a non-empty string, shown as the label of the field.
 
-An entry that is not a mapping, an unknown key, a missing key, a malformed, duplicate or reserved `id`, and a blank or non-string `question` are each an error on their line, and so is an `inputs` that is not a list. vibetrace never interprets a text: `branch` is text handed to the agents, never a checkout.
+An entry that is not a mapping, an unknown key, a missing key, a malformed, duplicate or reserved `id`, and a blank or non-string `question` are each an error on their line, and so is an `inputs` that is not a list. encordia never interprets a text: `branch` is text handed to the agents, never a checkout.
 
 Each `{{id}}` in the `prompt` of a step is replaced by the text given for that input, as often as it appears (inner spaces and tabs are accepted: `{{ id }}`). Only a `prompt` is substituted, never a `deliverable`, an item's `prompt` or a skill, and there is no fallback section: a text that no `prompt` places is never sent. The substitution is one pass: a text that itself holds `{{branch}}` or `{{input}}` is inserted as written.
 
-A placeholder is `{{`, optional spaces or tabs, a name that follows the id syntax (`a-z`, `0-9` and `-`, not starting with `-`), optional spaces or tabs, `}}`, case-sensitive, on one line. Anything else between braces (`{{ x y }}`, `{{Branch}}`, JSON, quoted mustache) is plain text. `vibetrace template check` refuses, in a new template:
+A placeholder is `{{`, optional spaces or tabs, a name that follows the id syntax (`a-z`, `0-9` and `-`, not starting with `-`), optional spaces or tabs, `}}`, case-sensitive, on one line. Anything else between braces (`{{ x y }}`, `{{Branch}}`, JSON, quoted mustache) is plain text. `encordia template check` refuses, in a new template:
 
 - a placeholder in a step's `prompt` that is neither `input` nor the id of a declared input, as an error on the `prompt` line (`"prompt" uses {{brnach}}, which names no input`): a typo never reaches an agent;
 - a declared input that no step's `prompt` uses, as an error on its entry's line (`input "branch" is used by no step prompt`), so the user is never asked a question whose answer goes nowhere. A placeholder in a `deliverable` is neither checked nor a use.
@@ -118,7 +118,7 @@ One of `low`, `medium`, `high`, `xhigh`, `max`. Required on every step, `opencod
 
 ### `input`
 
-**Deprecated**: declare the question in the top-level `inputs` list instead and write its `{{id}}` in the `prompt`. `vibetrace template check` prints a `warning:` line, with its line number, for each step that still has an `input`, and the template page shows the same warnings. A warning never makes the template invalid: the step keeps working as described here, and a launch, a Retry and a Resume are unchanged.
+**Deprecated**: declare the question in the top-level `inputs` list instead and write its `{{id}}` in the `prompt`. `encordia template check` prints a `warning:` line, with its line number, for each step that still has an `input`, and the template page shows the same warnings. A warning never makes the template invalid: the step keeps working as described here, and a launch, a Retry and a Resume are unchanged.
 
 A non-empty string: the question asked to the user when the workflow is launched. The answer is frozen with the workflow. Allowed on any step; a repeated step shares its text between its items.
 
@@ -134,7 +134,7 @@ The step's initial prompt: a non-empty string, usually a block scalar (`prompt: 
 
 ### `skills`
 
-A list of skill names. Each must exist as `.agents/skills/<name>/SKILL.md` or `.claude/skills/<name>/SKILL.md` in the repository (`.agents/skills/` is looked at first). No empty or duplicate entry. For each skill, vibetrace adds one line to the prompt naming the skill's `SKILL.md`: do not write "read the skill" yourself.
+A list of skill names. Each must exist as `.agents/skills/<name>/SKILL.md` or `.claude/skills/<name>/SKILL.md` in the repository (`.agents/skills/` is looked at first). No empty or duplicate entry. For each skill, encordia adds one line to the prompt naming the skill's `SKILL.md`: do not write "read the skill" yourself.
 
 ### `needs`
 
@@ -157,14 +157,14 @@ The id of a step whose deliverable lists **items**; this step then runs once per
 - `for_each: x` implies `needs: [x]`. Listing `x` in `needs` too is valid, and useless.
 - `x` must be a step that runs once: naming a step that has a `for_each` itself is an error. Add a step that needs it and lists the items.
 - Items run one at a time, in the order their `needs` allow, in the workflow's directory, unless the step is `parallel`.
-- Write in the listing step's `deliverable` what an item is (one per ticket, say). Do not describe the `items` block format: vibetrace adds it.
+- Write in the listing step's `deliverable` what an item is (one per ticket, say). Do not describe the `items` block format: encordia adds it.
 - The steps after a repeated step receive every item's deliverable, in run order.
 
 ### `parallel`
 
 A boolean, allowed only on a step with `for_each`. On any other step, whatever its value, it is an error on the `parallel` line, and so is a value that is not a boolean.
 
-With `parallel: true`, the items run at the same time, each in its own git worktree and branch, and vibetrace merges each branch when its item is done (see "Valid but refused at launch" for what it needs). The number of items running at once is capped by `serve --max-parallel-items`, not by the template. Parallel items must not need to edit the same lines: a merge that conflicts is handled by vibetrace, but costs a session.
+With `parallel: true`, the items run at the same time, each in its own git worktree and branch, and encordia merges each branch when its item is done (see "Valid but refused at launch" for what it needs). The number of items running at once is capped by `serve --max-parallel-items`, not by the template. Parallel items must not need to edit the same lines: a merge that conflicts is handled by encordia, but costs a session.
 
 ### `deliverable`
 
@@ -198,18 +198,18 @@ So a late step, a review say, can also get the spec from the start of the chain,
 
 - Step ids and template names use `a-z`, `0-9` and `-`, and do not start with `-`. A template's name is its file name without `.yaml`.
 - A numeric-looking id or text must be quoted: `id: "12"`.
-- Templates are `*.yaml` files directly in `.vibetrace/workflows/`.
+- Templates are `*.yaml` files directly in `.encordia/workflows/`.
 
-## What vibetrace adds to the prompt by itself
+## What encordia adds to the prompt by itself
 
-vibetrace builds the final prompt of each session from yours. Do not repeat any of these six in `prompt`, `deliverable` or an item's `prompt`:
+encordia builds the final prompt of each session from yours. Do not repeat any of these six in `prompt`, `deliverable` or an item's `prompt`:
 
 1. **The marked-reply instruction**, in every prompt, after your text: "Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next." (an interactive step's adds "when the user ends this step"), followed by your `deliverable` text. The deliverable is the content between those two lines of the last reply that holds them; there is no fallback on the last reply. So `deliverable` describes the content only.
 2. **`## Deliverables of previous steps`**, with one `### <step id>` block per step of `deliverables_from` (for a repeated step, one `#### <item id>` block per item inside it). Do not paste or re-ask for them.
 3. **`## Input`**, with the user's answer, when the step has an `input` and its `prompt` has no `{{input}}`. It comes before `## Deliverables of previous steps`.
 4. **The `items` block instruction**, for a step that another step repeats over (`for_each`): the format of the `items` block, its keys, the id rule and an example, and "The items block goes inside the deliverable."
 5. **`## Item <id>`**, last, for each session of a repeated step: the item's own `prompt`, verbatim. The step's `prompt` is the common part.
-6. **The worktree instruction**, just before `## Item <id>`, for an item of a `parallel` step: the item works in its own git worktree, on its own branch, must commit all its work, must not switch branches and must not push; vibetrace merges the branch.
+6. **The worktree instruction**, just before `## Item <id>`, for an item of a `parallel` step: the item works in its own git worktree, on its own branch, must commit all its work, must not switch branches and must not push; encordia merges the branch.
 
 Besides, each skill in `skills` gets one line naming its `SKILL.md` (see `skills`). A Workflow input adds no section of its own: it exists only where you write its `{{id}}` in a `prompt`.
 
@@ -294,26 +294,26 @@ steps:                                       # required
 
 This repository's own templates are working examples (the links work from a copy of this file):
 
-- [`feature-spec.yaml`](https://github.com/grousseldev/vibetrace/blob/main/.vibetrace/workflows/feature-spec.yaml): from a feature idea to a spec issue (a preflight, an interactive grill, a gated spec).
-- [`feature-impl.yaml`](https://github.com/grousseldev/vibetrace/blob/main/.vibetrace/workflows/feature-impl.yaml): from a spec issue to a PR, with a repeated, parallel `implement` step.
-- [`improvement.yaml`](https://github.com/grousseldev/vibetrace/blob/main/.vibetrace/workflows/improvement.yaml): a lighter loop for a small change, on `opencode`.
-- [`bugfix.yaml`](https://github.com/grousseldev/vibetrace/blob/main/.vibetrace/workflows/bugfix.yaml): from a bug report to a PR, with a mandatory regression test, on `opencode`.
+- [`feature-spec.yaml`](https://github.com/grousseldev/vibetrace/blob/main/.encordia/workflows/feature-spec.yaml): from a feature idea to a spec issue (a preflight, an interactive grill, a gated spec).
+- [`feature-impl.yaml`](https://github.com/grousseldev/vibetrace/blob/main/.encordia/workflows/feature-impl.yaml): from a spec issue to a PR, with a repeated, parallel `implement` step.
+- [`improvement.yaml`](https://github.com/grousseldev/vibetrace/blob/main/.encordia/workflows/improvement.yaml): a lighter loop for a small change, on `opencode`.
+- [`bugfix.yaml`](https://github.com/grousseldev/vibetrace/blob/main/.encordia/workflows/bugfix.yaml): from a bug report to a PR, with a mandatory regression test, on `opencode`.
 
 ## Valid but refused at launch
 
-`vibetrace template check` only validates the file and the repository's skills. These cases pass it and are refused with a `422` when the workflow is launched (or retried, or resumed), before anything changes:
+`encordia template check` only validates the file and the repository's skills. These cases pass it and are refused with a `422` when the workflow is launched (or retried, or resumed), before anything changes:
 
 - **A skill the project's repository does not have.** The launch looks the skills up in `.agents/skills/` and `.claude/skills/` of the project, as `check` does, but `check` may have run against another repository (`--project`) or before the skill was removed. The session reads the skill by its path relative to the workflow's directory, so a workflow run in another worktree needs it there too; nothing checks this.
 - **A Source `serve` does not index.** `serve --source <one>` indexes that Source only. A template with a step on another Source is refused, naming the Source and its steps. Without `--source`, every Source is indexed.
 - **A `parallel` step with no `git`.** `git` must be on the `PATH` of the shell that started `serve`.
 - **A `parallel` step in a project with no git repository.**
-- **A `parallel` step in a directory that is not a git working tree** (the workflow's directory, or a bare repository). vibetrace never falls back to running the items one at a time.
+- **A `parallel` step in a directory that is not a git working tree** (the workflow's directory, or a bare repository). encordia never falls back to running the items one at a time.
 
 Nothing checks that a model exists, that a model name suits its Source, or that an `effort` suits a model: a wrong name fails when the step runs, not at launch. A Source's program (`claude`, `omp`, `opencode`) missing from `serve`'s `PATH` is not checked at launch either: the step fails when it runs, with `program … not found on PATH`.
 
 ## Launched by a Trigger
 
-A **Trigger** (`.vibetrace/triggers/<name>.yaml`) launches a Workflow of one template of the same repository when its condition is met, on a machine where the user armed it. The template does not change and carries no trigger key. A template that a Trigger launches must obey these rules, which `vibetrace template check` reports on the trigger file, not on the template:
+A **Trigger** (`.encordia/triggers/<name>.yaml`) launches a Workflow of one template of the same repository when its condition is met, on a machine where the user armed it. The template does not change and carries no trigger key. A template that a Trigger launches must obey these rules, which `encordia template check` reports on the trigger file, not on the template:
 
 - **Declare Workflow inputs, not a Step input.** A Trigger can only give Workflow inputs: it must give every id of `inputs` as a text and no other id. A template with a Step `input` is refused as a trigger target, so move the question to `inputs` and write its `{{id}}` in the prompt. A template with no inputs takes `inputs: {}` or no `inputs` key in the trigger.
 - **Gates and interactive steps are allowed.** The Workflow then waits for the user at that step, as one launched from the Run box does. While it waits it is `waiting`, and the Trigger launches no other Workflow for the same Subject.
@@ -321,7 +321,7 @@ A **Trigger** (`.vibetrace/triggers/<name>.yaml`) launches a Workflow of one tem
 - **Name the steps whose deliverable another Workflow reads.** A `workflow_end` trigger reads `{{deliverable-<step>}}` of the watched template, so the step's `deliverable` should say exactly what it holds (an issue number, not a sentence). A step with no deliverable gives an empty text, and a blank input is refused at launch.
 - **Any edit asks for a new review.** The trigger file, the launched template and the `SKILL.md` of every skill of its steps are part of the Arming: after a `git pull` that touches one, the trigger is "needs review" until it is armed again from a diff.
 
-The file format of a trigger, with an example for the `cron` kind, one for the `workflow_end` kind and one for a structured `command` (one Workflow per Subject, a Baseline check at arming) and one for an `agent` (a paid session at each check, whose `source`, `model`, `effort`, `permissions` and `skills` follow the rules of a step), is in the [Triggers section of the README](https://github.com/grousseldev/vibetrace/blob/main/README.md#triggers). `vibetrace template check` validates triggers too, and `vibetrace template check <file>` treats a file with a top-level `when` key as a trigger.
+The file format of a trigger, with an example for the `cron` kind, one for the `workflow_end` kind and one for a structured `command` (one Workflow per Subject, a Baseline check at arming) and one for an `agent` (a paid session at each check, whose `source`, `model`, `effort`, `permissions` and `skills` follow the rules of a step), is in the [Triggers section of the README](https://github.com/grousseldev/vibetrace/blob/main/README.md#triggers). `encordia template check` validates triggers too, and `encordia template check <file>` treats a file with a top-level `when` key as a trigger.
 
 ## Common errors
 
@@ -352,7 +352,7 @@ The file format of a trigger, with an example for the `cron` kind, one for the `
 
 ## Final checklist
 
-- [ ] The file is `.vibetrace/workflows/<name>.yaml`, `<name>` follows the id rule.
+- [ ] The file is `.encordia/workflows/<name>.yaml`, `<name>` follows the id rule.
 - [ ] `version: 1`, and every step has `id`, `source`, `model`, `effort`, `interactive` and `prompt`.
 - [ ] Every id is unique and uses `a-z`, `0-9`, `-`; numbers are quoted.
 - [ ] No `gate: true` on an interactive step; `parallel` only with `for_each`; `for_each` names a step that runs once.
@@ -360,6 +360,6 @@ The file format of a trigger, with an example for the `cron` kind, one for the `
 - [ ] `permissions: all` only where commands must run unattended.
 - [ ] `{{input}}` only in a step that has `input`; every other `{{name}}` is the id of a declared input, and every declared input is used by some step's `prompt`.
 - [ ] `deliverables_from` names ancestors only; each step whose deliverable a later step needs has a `deliverable` that says what it is.
-- [ ] No prompt repeats what vibetrace adds by itself.
+- [ ] No prompt repeats what encordia adds by itself.
 - [ ] Every skill listed exists in the repository.
-- [ ] `vibetrace template check` says `ok` for the file. Run it again after every fix until it does.
+- [ ] `encordia template check` says `ok` for the file. Run it again after every fix until it does.

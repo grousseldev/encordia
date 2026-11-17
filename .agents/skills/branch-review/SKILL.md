@@ -1,6 +1,6 @@
 ---
 name: branch-review
-description: "Review a vibetrace workflow branch with the maintainer: run the code-review skill against origin/main, put each finding to the maintainer with a proposed fix, apply the accepted ones as separate commits, then give a short manual test checklist. Used by the review step of this repository's workflows."
+description: "Review a encordia workflow branch with the maintainer: run the code-review skill against origin/main, put each finding to the maintainer with a proposed fix, apply the accepted ones as separate commits, then give a short manual test checklist. Used by the review step of this repository's workflows."
 disable-model-invocation: true
 ---
 
@@ -41,7 +41,7 @@ source (an issue) and the size of the manual checklist.
    minutes in total: the nominal path first, then at most two cheap edge
    cases. Each step is one copy-pastable action and its expected result:
    `cargo run -- …` on a file in `fixtures/` or on the maintainer's own
-   sessions, or `cd web && npm run dev` (with `VIBETRACE_TOKEN`), the page to
+   sessions, or `cd web && npm run dev` (with `ENCORDIA_TOKEN`), the page to
    open and what to click. When the step runs in a worktree, start with the
    `cd` to it. Leave out what is costly by hand (races, long `--watch` runs)
    and say in one line that the tests cover it. With no visible surface, give

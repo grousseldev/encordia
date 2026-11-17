@@ -32,7 +32,7 @@ done
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
 
-logs="${TMPDIR:-/tmp}/vibetrace-checks"
+logs="${TMPDIR:-/tmp}/encordia-checks"
 passed_dir="$logs/passed"
 mkdir -p "$passed_dir"
 summary="$logs/summary.tmp"

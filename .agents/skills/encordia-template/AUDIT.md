@@ -1,4 +1,4 @@
-# Auditing a vibetrace template
+# Auditing a encordia template
 
 A method to check that a template is as efficient as it can be, in two ways: the quality of its initial prompts, and the factorisation of what several steps repeat. Tokens are the common currency: every decision below is weighed by what it saves or costs in tokens, without losing the quality of the result.
 
@@ -41,7 +41,7 @@ Score each step against this list. Report only failures, with the quoted line.
 - [ ] One job per step. A prompt with "then also ... and finally ..." for unrelated jobs hides a missing step or a missing skill.
 
 **Economy of words**
-- [ ] No text vibetrace adds by itself (the six items of "What vibetrace adds to the prompt by itself"): marked-reply format, `## Deliverables of previous steps`, `## Input`, the `items` block format, the worktree rules, "read this skill".
+- [ ] No text encordia adds by itself (the six items of "What encordia adds to the prompt by itself"): marked-reply format, `## Deliverables of previous steps`, `## Input`, the `items` block format, the worktree rules, "read this skill".
 - [ ] No restating of a rule the model already follows, no motivational filler, no example the agent does not need. Keep an example only when the format is easy to get wrong.
 - [ ] No instruction that duplicates a loaded skill's `SKILL.md` (restate nothing: name the skill).
 - [ ] No instruction that duplicates the repository's always-loaded files (`CLAUDE.md`, `AGENTS.md`): the session already has them.
@@ -102,7 +102,7 @@ For each candidate, choose the cheapest option that applies:
 | **A script bundled in a skill** (`.agents/skills/<name>/scripts/`) | Several steps or templates need it | One copy; the skill says when to run it |
 | **Fold it into a neighbouring step** | The deterministic part was a whole step of its own | One session less, so one fixed cost less |
 | **A smaller model at low effort for the step** | It cannot be scripted but is routine | Same session, cheaper tier |
-| **A `command` Trigger** instead of an `agent` check, or a `command` pre-filter | The unattended detection is deterministic (see the `vibetrace-trigger` skill) | A check costs no tokens |
+| **A `command` Trigger** instead of an `agent` check, or a `command` pre-filter | The unattended detection is deterministic (see the `encordia-trigger` skill) | A check costs no tokens |
 
 Rules for a script that an agent will call:
 - Non-interactive, no prompt on stdin, deterministic, idempotent when it can be (running it twice is safe).
@@ -110,7 +110,7 @@ Rules for a script that an agent will call:
 - No secret and no absolute path in it: the repository is versioned. Take what varies from arguments.
 - Say in the prompt what to do with a failure of the script (stop and report, or fix and rerun), and give the exact command line.
 - Mind `permissions`: a step that runs a script runs a command. Do not raise it to `all` for this alone when the Source's own allowlist can cover the script; if `all` is the only way, say so and weigh it.
-- vibetrace has no step that runs a script without an agent: a step is always an agent session. So the real saving is to shrink or remove the session around the script, never to pretend the step runs for free. If a whole step is a script, fold the call into the neighbouring step, or keep it as the cheapest possible step (small model, `low` effort, a prompt of one line that runs the script and hands over its verdict).
+- encordia has no step that runs a script without an agent: a step is always an agent session. So the real saving is to shrink or remove the session around the script, never to pretend the step runs for free. If a whole step is a script, fold the call into the neighbouring step, or keep it as the cheapest possible step (small model, `low` effort, a prompt of one line that runs the script and hands over its verdict).
 - Writing the script is a task of its own. Propose it with its input, its output and where it lives, and write it with the user only after a go. Never invent an existing script: check that it exists.
 
 ### E. Structure of the graph

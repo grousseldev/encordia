@@ -1,6 +1,6 @@
 ---
 name: open-pr
-description: "Open the pull request of a vibetrace workflow branch: show the plan, wait for the maintainer's go, linearize on origin/main, run the local checks, push, create the PR with a fixed English body, report the local checks, CI (or that it did not run) and mergeability. Used by the pr step of this repository's workflows."
+description: "Open the pull request of a encordia workflow branch: show the plan, wait for the maintainer's go, linearize on origin/main, run the local checks, push, create the PR with a fixed English body, report the local checks, CI (or that it did not run) and mergeability. Used by the pr step of this repository's workflows."
 disable-model-invocation: true
 ---
 
