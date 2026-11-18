@@ -1579,7 +1579,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   files and the Untracked section.
   On the Terminal control screen (`/terminals/{id}`), apart from the diff, the
   header (`TerminalHeader`) carries a `CopyCommand`
-  (`command={cdCommand(terminal.cwd)}`, `label="Copy cd command"`) right
+  (`command={cdCommand(terminal.cwd)}`, `label="Copy cd command"`,
+  `openPath={terminal.cwd}`) right
   after the directory path and before the state, whatever the state
   (`running` or `exited`, the directory gone or not), on a Step terminal and
   on a launched session's Terminal; for an item of a parallel step
@@ -2337,6 +2338,12 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   click on the button, and stays open after a copy (ADR 0040, spec #371).
   The Terminal screen's header (`TerminalHeader`) carries the same
   `CopyCommand` for `terminal.cwd` (spec #437), its second place.
+  Under the command line the popover shows an "Open in VS Code" link (inline
+  VS Code logo, `aria-hidden`) when `CopyCommand` gets `openPath`
+  (`workflow.cwd`, `terminal.cwd`): `href` is `vscodeUrl(path)`
+  (`web/src/lib/vscodeUrl.ts`), `vscode://file/<path>` with each segment
+  encoded by `encodeURIComponent` (and `'` as `%27`), the `/` kept. The browser
+  hands it to the OS: the server launches nothing (spec #491, ADR 0040).
   Never a shell, never an application opened.
   `for_each: <step>` implies the dependency on that step (ADR 0010): the
   validated step's `needs` holds it, appended after the listed ones, once

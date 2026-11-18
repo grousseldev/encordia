@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkflowDetail } from '../bindings/WorkflowDetail'
 import { cdCommand } from '../lib/cdCommand'
+import { vscodeUrl } from '../lib/vscodeUrl'
 import { workflowDetail, workflowTriggerLink } from '../test-data'
 import { WorkflowHeader } from './WorkflowHeader'
 
@@ -169,6 +170,19 @@ describe('WorkflowHeader, the Directory command popover', () => {
       expect(trigger()).toBeTruthy()
     },
   )
+})
+
+describe('WorkflowHeader, the Open in VS Code link', () => {
+  it('sits in the popover with the vscode URL of the Workflow directory, its logo hidden', () => {
+    renderHeader()
+    fireEvent.click(trigger())
+
+    const link = screen.getByRole('link', { name: 'Open in VS Code' })
+
+    expect(link.getAttribute('href')).toBe(vscodeUrl(CWD))
+    expect(screen.getByRole('dialog').contains(link)).toBe(true)
+    expect(link.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+  })
 })
 
 const FAILURE = 'Copy failed: select the command and copy it'

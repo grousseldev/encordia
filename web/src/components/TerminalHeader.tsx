@@ -27,7 +27,7 @@ export function TerminalHeader({ terminal, close }: TerminalHeaderProps) {
         {terminal.cwd}
       </span>
       <span className="shrink-0">
-        <CopyCommand command={cdCommand(terminal.cwd)} label="Copy cd command" />
+        <CopyCommand command={cdCommand(terminal.cwd)} label="Copy cd command" openPath={terminal.cwd} />
       </span>
       <span className="text-sm font-medium">{terminalStateLabel(terminal)}</span>
       {close.error && <span className="text-sm text-error">Could not close. Try again.</span>}

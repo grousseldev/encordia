@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { SessionWorkflow } from '../bindings/SessionWorkflow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import { cdCommand } from '../lib/cdCommand'
+import { vscodeUrl } from '../lib/vscodeUrl'
 import { terminalRow } from '../test-data'
 import { TerminalHeader } from './TerminalHeader'
 
@@ -72,5 +73,16 @@ describe('TerminalHeader, the Directory command button', () => {
 
     const popover = screen.getByRole('dialog', { name: 'Copy cd command' })
     expect(popover.contains(screen.getByTitle(cdCommand(ITEM_CWD)))).toBe(true)
+  })
+})
+
+describe('TerminalHeader, the Open in VS Code link', () => {
+  it('opens the Terminal directory from the popover', () => {
+    renderHeader(terminalRow({ cwd: CWD }))
+    fireEvent.click(trigger())
+
+    const link = screen.getByRole('link', { name: 'Open in VS Code' })
+
+    expect(link.getAttribute('href')).toBe(vscodeUrl(CWD))
   })
 })
