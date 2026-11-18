@@ -110,11 +110,11 @@ export function Layout() {
           className={`flex items-center gap-2.5 px-2 pb-4 font-display text-xl font-bold ${collapsed ? 'justify-center px-0' : ''}`}
         >
           <img
-            src="/encordia-logo-32.png"
-            srcSet="/encordia-logo-64.png 2x"
+            src="/encordia-logo-64.png"
+            srcSet="/encordia-logo-256.png 2x"
             alt=""
-            width={32}
-            height={32}
+            width={collapsed ? 40 : 48}
+            height={collapsed ? 40 : 48}
             className="flex-none"
           />
           {!collapsed ? <span>Encordia</span> : <span className="sr-only">Encordia</span>}
