@@ -2,11 +2,12 @@
 // spec #371): an icon button that opens a speech-bubble popover centred just
 // below it, with the command and a Copy button on one line. It knows nothing
 // about `cd` or Workflows: the caller passes the text and the button's
-// accessible name. The
-// popover is a non-modal `role="dialog"` (no focus trap, the focus stays on
-// the button), hand-made: no library, no `popover` attribute, no `Dialog`
-// shell. No `document.execCommand('copy')` fallback: when the browser refuses,
-// the command stays selectable.
+// accessible name. With `openPath`, the popover also shows an "Open in VS
+// Code" link under the command line (`vscodeUrl`, spec #491); without it, no
+// link. The popover is a non-modal `role="dialog"` (no focus trap, the focus
+// stays on the button), hand-made: no library, no `popover` attribute, no
+// `Dialog` shell. No `document.execCommand('copy')` fallback: when the
+// browser refuses, the command stays selectable.
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { vscodeUrl } from '../lib/vscodeUrl'
