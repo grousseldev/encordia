@@ -391,7 +391,7 @@ _Avoid_: usage (that is a step's Usage tab), stats (that is a project's Stats ta
 ### Web UI
 
 **Theme**:
-The light or dark appearance of the web UI, chosen per browser: System (follows the operating system's preference), Light or Dark. The UI labels it "Theme", with the states System · Light · Dark.
+Which set of colours, light or dark, the web UI uses, chosen per browser: System (follows the operating system's preference), Light or Dark. The UI labels it "Theme", with the states System · Light · Dark.
 _Avoid_: mode, dark mode, skin, appearance, color scheme (that is the CSS property)
 
 ### Agents
