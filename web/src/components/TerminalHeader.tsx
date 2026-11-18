@@ -9,6 +9,7 @@ import { cdCommand } from '../lib/cdCommand'
 import { projectPath } from '../lib/format'
 import { sourceLabel, terminalStateLabel } from '../lib/terminal'
 import { CopyCommand } from './CopyCommand'
+import { OpenInVsCode } from './OpenInVsCode'
 
 export interface TerminalHeaderProps {
   terminal: TerminalRow
@@ -26,8 +27,9 @@ export function TerminalHeader({ terminal, close }: TerminalHeaderProps) {
       <span className="min-w-0 truncate text-sm text-muted" title={terminal.cwd}>
         {terminal.cwd}
       </span>
-      <span className="shrink-0">
-        <CopyCommand command={cdCommand(terminal.cwd)} label="Copy cd command" openPath={terminal.cwd} />
+      <span className="inline-flex shrink-0 items-center gap-1">
+        <CopyCommand command={cdCommand(terminal.cwd)} label="Copy cd command" />
+        <OpenInVsCode path={terminal.cwd} />
       </span>
       <span className="text-sm font-medium">{terminalStateLabel(terminal)}</span>
       {close.error && <span className="text-sm text-error">Could not close. Try again.</span>}

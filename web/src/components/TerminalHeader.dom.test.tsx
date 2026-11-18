@@ -77,12 +77,14 @@ describe('TerminalHeader, the Directory command button', () => {
 })
 
 describe('TerminalHeader, the Open in VS Code link', () => {
-  it('opens the Terminal directory from the popover', () => {
+  it('is an icon next to the button, outside the popover, for the Terminal directory', () => {
     renderHeader(terminalRow({ cwd: CWD }))
-    fireEvent.click(trigger())
 
     const link = screen.getByRole('link', { name: 'Open in VS Code' })
 
     expect(link.getAttribute('href')).toBe(vscodeUrl(CWD))
+    expect(link.getAttribute('title')).toBe('Open in VS Code')
+    expect(link.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })
