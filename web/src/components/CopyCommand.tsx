@@ -157,7 +157,7 @@ export function CopyCommand({ command, label, openPath }: CopyCommandProps) {
           {openUrl !== undefined && (
             <a
               href={openUrl}
-              className="mt-2 inline-flex items-center gap-1.5 text-xs text-text hover:underline"
+              className="mt-2 inline-flex items-center gap-1.5 rounded border border-border px-2 py-0.5 text-xs text-text hover:bg-surface-2"
             >
               <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
                 <path fill="#0065a9" d="M11.6 1.3 6.3 6.2 3.2 3.9 2 4.5v7l1.2.6 3.1-2.3 5.3 4.9 2.4-1.1V2.4z" />
