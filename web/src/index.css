@@ -156,10 +156,10 @@ tbody tr:hover {
   }
 }
 
-/* React Flow in both colour modes (ADRs 0050, 0051): the tokens for the
-   canvas, the edges and the controls follow the applied Theme. */
-.react-flow.dark,
-.react-flow.light {
+/* React Flow in both Themes (ADR 0050, 0051): its own `light` and `dark`
+   classes, with the tokens for the canvas, the edges and the controls. */
+.react-flow.light,
+.react-flow.dark {
   --xy-background-color: var(--color-canvas);
   --xy-edge-stroke: var(--color-muted);
   --xy-edge-stroke-selected: var(--color-accent);

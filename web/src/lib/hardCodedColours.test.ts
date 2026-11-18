@@ -48,7 +48,7 @@ describe('the hard-coded colours', () => {
     ])
   })
 
-  it('leave the React Flow colours to the tokens in both colour modes', () => {
+  it('leave the React Flow colours to the tokens in both Themes', () => {
     const css = readFileSync(join(SRC, 'index.css'), 'utf8')
     expect(css).toMatch(/\.react-flow\.light,\s*\.react-flow\.dark \{/)
     expect(css).not.toMatch(/(^|\})\s*\.react-flow\.dark \{/)
