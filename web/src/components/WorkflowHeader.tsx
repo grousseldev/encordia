@@ -167,7 +167,7 @@ export function WorkflowHeader({
           {'Directory '}
           <span className="font-mono text-xs">{workflow.cwd}</span>
           {' '}
-          <CopyCommand command={cdCommand(workflow.cwd)} label="Copy cd command" />
+          <CopyCommand command={cdCommand(workflow.cwd)} label="Copy cd command" openPath={workflow.cwd} />
         </span>
         {workflow.start !== null && (
           <span title={workflow.start.commit}>
