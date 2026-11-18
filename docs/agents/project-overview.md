@@ -80,8 +80,9 @@ notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`,
 milestones and their status: `docs/roadmap.md`. **Visual identity**
 (milestone 11, ADR 0050, spec #465; 11a is a frozen static mockup in
 `docs/design/mockup/` and the optimised logo in `docs/design/`, 11b applies it to the
-web UI ticket by ticket) gives the web UI one dark theme: semantic colour tokens in one
-`@theme` block, DM Sans and Space Grotesk bundled into the binary, the Encordia logo as
+web UI ticket by ticket; 11c, ADR 0051, spec #479, adds a light Theme and a
+System · Light · Dark switch kept per browser) gives the web UI a dark and a light
+Theme: semantic colour tokens in one `@theme` block (dark) and a light set, DM Sans and Space Grotesk bundled into the binary, the Encordia logo as
 favicon, orange reserved for the brand and actions; nothing changes in Rust, the API, the
 Archive or the bindings. To write or edit a workflow
 Template, use the `encordia-template` skill

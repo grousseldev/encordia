@@ -95,6 +95,13 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   that indexing and `rebuild_derived` never read, rebuild or delete; no row
   means not tracked; no measurement is ever stored. The web (`Layout`'s
   sidebar: logo and "Encordia", Home · Projects · Sessions with an icon each,
+  the Theme switch (milestone 11c, ADR 0051, spec #479: above "Subscriptions",
+  System · Light · Dark as three icon buttons when the sidebar is full, one
+  cycling button labelled "Theme: <state>" when icons only; the choice is kept
+  in `localStorage` `encordia.theme` (`system | light | dark`; absent, corrupt
+  or throwing storage gives System); System follows `prefers-color-scheme`
+  live; `data-theme="light|dark"` is set on `<html>` before the first paint by
+  an inline script of `index.html`; the Terminal stays dark in both Themes),
   the "Subscriptions" button and a collapse toggle at the bottom; the choice
   is kept in `localStorage` (`encordia.sidebar`), and from 800 to 1024 px wide
   the sidebar is icons only whatever the choice, the toggle hidden; the
@@ -123,7 +130,10 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `web/src/lib/statusTone.ts` is the only table from the seven statuses to a
   tone and a fill, and `StatusBadge` draws it: running `info`, done `success`,
   waiting `warning`, failed `error`, pending `muted`, stopped `muted` outlined,
-  cancelled `muted` solid; the accent is never a status colour.
+  cancelled `muted` solid; the accent is never a status colour. In the light
+  Theme the tokens take darker shades (`success` `#166534`, `warning`
+  `#92400e`, the 700 and 800 shades for the others) so each status stays
+  readable on its tint (AA).
   The Workflow and Template pages (headers, Step panel, Gate and deliverable
   areas) and the React Flow graph (`colorMode="dark"`, tokens for the canvas,
   edges and controls; a step node's border takes its status's tone, as its
