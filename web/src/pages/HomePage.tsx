@@ -39,8 +39,10 @@ import {
   triggerProjects,
   upcomingTriggers,
 } from '../lib/upcomingTriggers'
+import { useDocumentTitle } from '../lib/useDocumentTitle'
 
 export function HomePage() {
+  useDocumentTitle(['Home'])
   const workflows = useQuery(homeWorkflowsQuery())
   const [searchParams, setSearchParams] = useSearchParams()
   const period = activityPeriod(searchParams.get('period'))

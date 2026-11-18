@@ -34,6 +34,7 @@ import { endedWorkflowId } from '../lib/triggerFirings'
 import { type StepPanelTab, stepPanelTab } from '../lib/stepPanelTab'
 import { useTabParam } from '../lib/useTabParam'
 import { useStepActions } from '../lib/useStepActions'
+import { useDocumentTitle } from '../lib/useDocumentTitle'
 
 export function WorkflowPage() {
   const { workflowId = '' } = useParams<{ workflowId: string }>()
@@ -115,6 +116,8 @@ export function WorkflowPage() {
     },
     [setSearchParams, resetDecision, resetStepActions],
   )
+
+  useDocumentTitle([workflow.data?.found ? workflow.data.workflow.name : null])
 
   if (id === null) {
     return <WorkflowNotFound workflowId={workflowId} />

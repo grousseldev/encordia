@@ -8,8 +8,10 @@ import { AddProjectForm } from '../components/AddProjectForm'
 import { ProjectList } from '../components/ProjectList'
 import { declareProject, fetchProjects, projectKeys } from '../lib/api'
 import { projectPath } from '../lib/format'
+import { useDocumentTitle } from '../lib/useDocumentTitle'
 
 export function ProjectListPage() {
+  useDocumentTitle(['Projects'])
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()

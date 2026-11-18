@@ -6,8 +6,10 @@ import { useQuery } from '@tanstack/react-query'
 import { EmptyState } from '../components/EmptyState'
 import { SessionTable } from '../components/SessionTable'
 import { fetchSessions, sessionKeys } from '../lib/api'
+import { useDocumentTitle } from '../lib/useDocumentTitle'
 
 export function SessionListPage() {
+  useDocumentTitle(['Sessions'])
   const { data, isPending, isError } = useQuery({
     queryKey: sessionKeys.list(),
     queryFn: fetchSessions,

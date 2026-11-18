@@ -14,10 +14,12 @@ import { TriggerCheckBadge } from '../components/TriggerCheckBadge'
 import { WorkflowBadge } from '../components/WorkflowBadge'
 import { fetchTerminals, resumeTerminal, terminalKeys } from '../lib/api'
 import { formatProject, projectPath, terminalPath } from '../lib/format'
+import { sessionTitleParts } from '../lib/pageTitle'
 import { sessionPanelTab } from '../lib/sessionPanelTab'
 import { sourceLabel, type TerminalSource } from '../lib/terminal'
 import { useSessionDetail } from '../lib/useSessionDetail'
 import { useTabParam } from '../lib/useTabParam'
+import { useDocumentTitle } from '../lib/useDocumentTitle'
 
 export function SessionPage() {
   const { source, sessionId } = useParams<{
@@ -65,6 +67,12 @@ export function SessionPage() {
       )
     },
     [setSearchParams],
+  )
+
+  useDocumentTitle(
+    data?.found && sessionId !== undefined
+      ? sessionTitleParts(data.detail.name, data.detail.workflow, sessionId)
+      : [],
   )
 
   if (data && !data.found) {

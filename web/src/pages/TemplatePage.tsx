@@ -32,6 +32,7 @@ import {
 import { formatProject, projectPath, workflowPath } from '../lib/format'
 import { TEMPLATE_TABS, templateTab } from '../lib/templateTab'
 import { useTabParam } from '../lib/useTabParam'
+import { useDocumentTitle } from '../lib/useDocumentTitle'
 
 export function TemplatePage() {
   const { projectId = '', name = '' } = useParams<{ projectId: string; name: string }>()
@@ -91,6 +92,13 @@ export function TemplatePage() {
     },
     [setSearchParams],
   )
+
+  useDocumentTitle([
+    template.data?.found ? name : null,
+    template.data?.found && project.data?.found
+      ? formatProject(project.data.detail.project.root)
+      : null,
+  ])
 
   const backTo = `/projects/${encodeURIComponent(projectId)}`
 
