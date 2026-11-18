@@ -2344,7 +2344,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (`web/src/lib/vscodeUrl.ts`), `vscode://file/<path>` with each segment
   encoded by `encodeURIComponent` (and `'` as `%27`), the `/` kept. The browser
   hands it to the OS: the server launches nothing (spec #491, ADR 0040).
-  Never a shell, never an application opened.
+  The server never runs a shell and never opens an application.
   `for_each: <step>` implies the dependency on that step (ADR 0010): the
   validated step's `needs` holds it, appended after the listed ones, once
   (listing it too stays valid), so every consumer of `needs` (cycles, the
