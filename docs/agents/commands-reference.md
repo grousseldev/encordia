@@ -100,10 +100,12 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   the sidebar is icons only whatever the choice, the toggle hidden; the
   Subscriptions button shows the gauge of the most loaded limit among the
   Tracked Sources, none when nothing is measured; the favicon is the PNG logo;
-  the Home blocks and the project and session lists are dark cards (Space
-  Grotesk for headings and standalone figures, token colours only, `triggerBadge`
-  included) and an empty list shows the logo at reduced opacity above its text
-  (`EmptyState`);
+  each routed page sets the browser tab title to `<parts> · Encordia`
+  (`pageTitle`, `useDocumentTitle` in `web/src/lib/`, issue #488), `Encordia`
+  alone while loading or for an unknown id; the Home blocks and the project
+  and session lists are dark cards (Space Grotesk for headings and standalone
+  figures, token colours only, `triggerBadge` included) and an empty list
+  shows the logo at reduced opacity above its text (`EmptyState`);
   a project's page (header, Overview, Repository, Templates, Workflows,
   Terminals, Triggers and Stats tabs) uses the same dark cards, borders and
   token colours, with no change of text, route or field;
@@ -2559,14 +2561,3 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   binary and refuses to build without one: run `npm ci && npm run build` in
   `web/` first (a debug build serves a placeholder page instead).
 - Debug: `RUST_LOG=debug`, `RUST_BACKTRACE=1`.
-- Browser tab title (issue #488): each routed page of the web UI sets
-  `document.title` to `<parts> · Encordia` (`pageTitle` and `useDocumentTitle`
-  in `web/src/lib/`), so open tabs and the history tell the pages apart. Home,
-  Projects, Sessions and "Page not found" use their own name; a project its
-  name (last segment of `root`, "No project" for the virtual project); a
-  template or a trigger `<name> · <project>`; a Workflow its name; a Session
-  its name, else `<workflow> · <step_id>`, else `Session <first 8 chars of
-  id>`; a Terminal `<workflow> · <step_id>` for a step Terminal, else
-  `Terminal · <last cwd segment>`. While a page loads, or for an unknown id,
-  the title is `Encordia` alone. The title does not follow a Workflow's status
-  or the active tab; `NotAuthorizedPage` and the favicon are unchanged.
