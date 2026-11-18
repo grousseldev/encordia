@@ -28,6 +28,7 @@ import { NOT_RECORDED, WAITING_CAUSES, waitingMs } from '../lib/waiting'
 import { CostText } from './CostText'
 import { ConfirmDialog } from './ConfirmDialog'
 import { CopyCommand } from './CopyCommand'
+import { OpenInVsCode } from './OpenInVsCode'
 import { StatusBadge } from './StatusBadge'
 
 const STOP_REASONS: Record<StopReason, string> = {
@@ -167,7 +168,9 @@ export function WorkflowHeader({
           {'Directory '}
           <span className="font-mono text-xs">{workflow.cwd}</span>
           {' '}
-          <CopyCommand command={cdCommand(workflow.cwd)} label="Copy cd command" openPath={workflow.cwd} />
+          <CopyCommand command={cdCommand(workflow.cwd)} label="Copy cd command" />
+          {' '}
+          <OpenInVsCode path={workflow.cwd} />
         </span>
         {workflow.start !== null && (
           <span title={workflow.start.commit}>

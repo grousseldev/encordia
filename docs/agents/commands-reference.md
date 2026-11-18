@@ -1579,13 +1579,14 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   files and the Untracked section.
   On the Terminal control screen (`/terminals/{id}`), apart from the diff, the
   header (`TerminalHeader`) carries a `CopyCommand`
-  (`command={cdCommand(terminal.cwd)}`, `label="Copy cd command"`,
-  `openPath={terminal.cwd}`) right
+  (`command={cdCommand(terminal.cwd)}`, `label="Copy cd command"`) right
   after the directory path and before the state, whatever the state
   (`running` or `exited`, the directory gone or not), on a Step terminal and
   on a launched session's Terminal; for an item of a parallel step
-  `terminal.cwd` is its Item worktree (spec #437). It is `shrink-0`, so the
-  truncated path does not squash it.
+  `terminal.cwd` is its Item worktree (spec #437). Right after the
+  `CopyCommand` the header carries an `OpenInVsCode` icon
+  (`path={terminal.cwd}`). Both are `shrink-0`, so the truncated path does not
+  squash them.
   The Terminal control screen (`/terminals/{id}`) shows the same Directory
   diff beside the terminal: under the session links, its panel has the tabs
   "Step" (only on a Terminal that runs a Workflow step or item, first and
@@ -2338,9 +2339,10 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   click on the button, and stays open after a copy (ADR 0040, spec #371).
   The Terminal screen's header (`TerminalHeader`) carries the same
   `CopyCommand` for `terminal.cwd` (spec #437), its second place.
-  Under the command line the popover shows an "Open in VS Code" link (inline
-  VS Code logo, `aria-hidden`) when `CopyCommand` gets `openPath`
-  (`workflow.cwd`, `terminal.cwd`): `href` is `vscodeUrl(path)`
+  Next to the `CopyCommand` button, both headers (`WorkflowHeader`,
+  `TerminalHeader`) show an `OpenInVsCode` icon link (inline VS Code logo,
+  `aria-hidden`, tooltip and accessible name "Open in VS Code", outside the
+  popover) for `workflow.cwd` / `terminal.cwd`: `href` is `vscodeUrl(path)`
   (`web/src/lib/vscodeUrl.ts`), `vscode://file/<path>` with each segment
   encoded by `encodeURIComponent` (and `'` as `%27`), the `/` kept. The browser
   hands it to the OS: the server launches nothing (spec #491, ADR 0040).

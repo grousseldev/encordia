@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkflowDetail } from '../bindings/WorkflowDetail'
@@ -173,15 +173,22 @@ describe('WorkflowHeader, the Directory command popover', () => {
 })
 
 describe('WorkflowHeader, the Open in VS Code link', () => {
-  it('sits in the popover with the vscode URL of the Workflow directory, its logo hidden', () => {
+  it('is an icon next to the button, with the vscode URL of the Workflow directory, its logo hidden', () => {
     renderHeader()
-    fireEvent.click(trigger())
 
     const link = screen.getByRole('link', { name: 'Open in VS Code' })
 
     expect(link.getAttribute('href')).toBe(vscodeUrl(CWD))
-    expect(screen.getByRole('dialog').contains(link)).toBe(true)
+    expect(link.getAttribute('title')).toBe('Open in VS Code')
     expect(link.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('is not in the popover', () => {
+    renderHeader()
+    fireEvent.click(trigger())
+
+    expect(within(screen.getByRole('dialog')).queryByRole('link')).toBeNull()
   })
 })
 

@@ -2,15 +2,13 @@
 // spec #371): an icon button that opens a speech-bubble popover centred just
 // below it, with the command and a Copy button on one line. It knows nothing
 // about `cd` or Workflows: the caller passes the text and the button's
-// accessible name. With `openPath`, the popover also shows an "Open in VS
-// Code" link under the command line (`vscodeUrl`, spec #491); without it, no
-// link. The popover is a non-modal `role="dialog"` (no focus trap, the focus
-// stays on the button), hand-made: no library, no `popover` attribute, no
-// `Dialog` shell. No `document.execCommand('copy')` fallback: when the
-// browser refuses, the command stays selectable.
+// accessible name. The
+// popover is a non-modal `role="dialog"` (no focus trap, the focus stays on
+// the button), hand-made: no library, no `popover` attribute, no `Dialog`
+// shell. No `document.execCommand('copy')` fallback: when the browser refuses,
+// the command stays selectable.
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { vscodeUrl } from '../lib/vscodeUrl'
 
 const COPIED_MS = 2000
 // The gap kept between the popover and either edge of the window.
@@ -23,8 +21,6 @@ export interface CopyCommandProps {
   command: string
   /** The accessible name of the button, and of the popover. */
   label: string
-  /** A directory to open in VS Code: without it, no "Open in VS Code" link. */
-  openPath?: string
 }
 
 type CopyState = 'idle' | 'copied' | 'failed'
@@ -39,8 +35,7 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(value, max))
 }
 
-export function CopyCommand({ command, label, openPath }: CopyCommandProps) {
-  const openUrl = openPath === undefined ? undefined : vscodeUrl(openPath)
+export function CopyCommand({ command, label }: CopyCommandProps) {
   const popoverId = useId()
   const [open, setOpen] = useState(false)
   const [copyState, setCopyState] = useState<CopyState>('idle')
@@ -154,19 +149,6 @@ export function CopyCommand({ command, label, openPath }: CopyCommandProps) {
               {copyState === 'copied' ? 'Copied' : 'Copy'}
             </button>
           </div>
-          {openUrl !== undefined && (
-            <a
-              href={openUrl}
-              className="mt-2 inline-flex items-center gap-1.5 rounded border border-border px-2 py-0.5 text-xs text-text hover:bg-surface-2"
-            >
-              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                <path fill="#0065a9" d="M11.6 1.3 6.3 6.2 3.2 3.9 2 4.5v7l1.2.6 3.1-2.3 5.3 4.9 2.4-1.1V2.4z" />
-                <path fill="#007acc" d="M11.6 1.3v13.4l2.4-1.1V2.4z" />
-                <path fill="#1f9cf0" d="M11.6 4.7 6.3 8l5.3 3.3z" />
-              </svg>
-              Open in VS Code
-            </a>
-          )}
           {copyState === 'failed' && (
             <p role="alert" className="mt-2 text-xs text-error">
               Copy failed: select the command and copy it
