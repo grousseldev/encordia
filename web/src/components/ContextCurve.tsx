@@ -16,7 +16,8 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { AXIS_PROPS, CHART_CHROME } from '../lib/chartPalette'
+import { chartPalette } from '../lib/chartPalette'
+import { useTheme } from '../lib/useTheme'
 import { contextCurve, curveAgents } from '../lib/contextCurve'
 import { formatTokens } from '../lib/format'
 import { mainAgent } from '../lib/mainAgent'
@@ -38,6 +39,7 @@ const CHART_HEIGHT = 160
 export function ContextCurve({ source, sessionId, peakContext }: ContextCurveProps) {
   const detail = useSessionDetail(source, sessionId)
   const [selected, setSelected] = useState<string | null>(null)
+  const { chrome, axisProps } = chartPalette(useTheme().theme)
   if (detail.data?.found !== true) return null
   const { session, agent_stats: stats } = detail.data.detail
   const agents = curveAgents(session)
@@ -73,18 +75,18 @@ export function ContextCurve({ source, sessionId, peakContext }: ContextCurvePro
         <div className="mt-2" style={{ height: CHART_HEIGHT }}>
           <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: CHART_HEIGHT }}>
             <LineChart data={curve.points} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke={CHART_CHROME.grid} />
+              <CartesianGrid strokeDasharray="3 3" stroke={chrome.grid} />
               <XAxis
                 dataKey="at"
                 type="number"
                 scale="time"
                 domain={[Math.min(...times), Math.max(...times)]}
                 tickFormatter={(at: number) => new Date(at).toLocaleTimeString()}
-                {...AXIS_PROPS}
+                {...axisProps}
               />
-              <YAxis width={44} tickFormatter={formatTokens} {...AXIS_PROPS} />
+              <YAxis width={44} tickFormatter={formatTokens} {...axisProps} />
               <Tooltip
-                contentStyle={CHART_CHROME.tooltip}
+                contentStyle={chrome.tooltip}
                 labelFormatter={(at) => new Date(Number(at)).toLocaleTimeString()}
                 formatter={(value, name) => [formatTokens(Number(value)), name]}
               />
