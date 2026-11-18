@@ -26,12 +26,16 @@ import {
 
 export function TerminalView({ terminalId }: { terminalId: string }) {
   const queryClient = useQueryClient()
+  // The frame carries `data-theme="dark"`: the Terminal stays dark in both
+  // Themes (ADR 0051), and xterm reads its colours from this scope.
+  const frameRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const [reconnecting, setReconnecting] = useState(false)
 
   useEffect(() => {
     const container = containerRef.current
-    if (container === null) return
+    const frame = frameRef.current
+    if (container === null || frame === null) return
 
     const term = new Terminal({
       cursorBlink: true,
@@ -39,7 +43,7 @@ export function TerminalView({ terminalId }: { terminalId: string }) {
       fontSize: 13,
       scrollback: 5000,
       theme: terminalTheme((name) =>
-        getComputedStyle(document.documentElement).getPropertyValue(name),
+        getComputedStyle(frame).getPropertyValue(name),
       ),
     })
     const fit = new FitAddon()
@@ -166,7 +170,7 @@ export function TerminalView({ terminalId }: { terminalId: string }) {
   }, [terminalId, queryClient])
 
   return (
-    <div className="relative h-full w-full">
+    <div ref={frameRef} data-theme="dark" className="relative h-full w-full bg-canvas p-2">
       <div ref={containerRef} className="h-full w-full" />
       {reconnecting && (
         <p className="absolute top-0 right-0 rounded bg-warning px-2 py-1 text-xs text-canvas">
