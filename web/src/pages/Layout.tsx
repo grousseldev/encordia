@@ -1,7 +1,8 @@
 // The frame of every page (spec #63, restyled by spec #465): a left sidebar
 // with the logo and "Encordia", then Home, Projects and Sessions (the active
-// one tinted with the brand gradient), and at the bottom the "Subscriptions"
-// button (milestone 4c, spec #353) with the gauge of the most loaded limit,
+// one tinted with the brand gradient), and at the bottom the Theme switch
+// (milestone 11c, spec #479: three icons, or one cycling button when icons
+// only), then the "Subscriptions" button (milestone 4c, spec #353) with the gauge of the most loaded limit,
 // then the collapse toggle. The routed page scrolls on its own beside it.
 // The sidebar is expanded or icons only: the user's choice is kept in
 // `localStorage`, and from 800 to 1024 px wide it is icons only whatever the
@@ -22,6 +23,8 @@ import {
   type SidebarState,
 } from '../lib/sidebarState'
 import { mostLoadedLimit } from '../lib/subscriptions'
+import { nextThemeChoice, type ThemeChoice } from '../lib/themeState'
+import { useTheme } from '../lib/useTheme'
 import { NotAuthorizedPage } from './NotAuthorizedPage'
 
 const ICON_CLASS = 'size-5 flex-none fill-none stroke-current stroke-[1.8]'
@@ -37,6 +40,81 @@ function Icon({ children }: { children: ReactNode }) {
     >
       {children}
     </svg>
+  )
+}
+
+const THEME_CHOICES: { choice: ThemeChoice; label: string; icon: ReactNode }[] = [
+  {
+    choice: 'system',
+    label: 'System',
+    icon: (
+      <Icon>
+        <rect x="3" y="4" width="18" height="12" rx="2" />
+        <path d="M8 20h8M12 16v4" />
+      </Icon>
+    ),
+  },
+  {
+    choice: 'light',
+    label: 'Light',
+    icon: (
+      <Icon>
+        <circle cx="12" cy="12" r="4" />
+        <path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+      </Icon>
+    ),
+  },
+  {
+    choice: 'dark',
+    label: 'Dark',
+    icon: (
+      <Icon>
+        <path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z" />
+      </Icon>
+    ),
+  },
+]
+
+function ThemeSwitch({ collapsed }: { collapsed: boolean }) {
+  const { choice, setChoice } = useTheme()
+  if (collapsed) {
+    const current = THEME_CHOICES.find((entry) => entry.choice === choice) ?? THEME_CHOICES[0]
+    const label = `Theme: ${current.label}`
+    return (
+      <button
+        type="button"
+        title={label}
+        aria-label={label}
+        onClick={() => setChoice(nextThemeChoice(choice))}
+        className="flex h-10 w-full items-center justify-center rounded-md border border-transparent px-2.5 text-muted hover:bg-surface-2 hover:text-text"
+      >
+        {current.icon}
+      </button>
+    )
+  }
+  return (
+    <div role="group" aria-label="Theme" className="flex gap-1">
+      {THEME_CHOICES.map((entry) => {
+        const pressed = entry.choice === choice
+        return (
+          <button
+            key={entry.choice}
+            type="button"
+            title={entry.label}
+            aria-label={entry.label}
+            aria-pressed={pressed}
+            onClick={() => setChoice(entry.choice)}
+            className={`flex h-10 flex-1 items-center justify-center rounded-md border ${
+              pressed
+                ? 'border-accent/35 bg-linear-to-r from-accent/20 to-accent-to/10 text-text'
+                : 'border-transparent text-muted hover:bg-surface-2 hover:text-text'
+            }`}
+          >
+            {entry.icon}
+          </button>
+        )
+      })}
+    </div>
   )
 }
 
@@ -148,6 +226,7 @@ export function Layout() {
           )}
         </nav>
         <div className="mt-auto flex flex-col gap-1">
+          <ThemeSwitch collapsed={collapsed} />
           <SubscriptionsControl
             open={subscriptionsOpen}
             onOpen={() => setSubscriptionsOpen(true)}
