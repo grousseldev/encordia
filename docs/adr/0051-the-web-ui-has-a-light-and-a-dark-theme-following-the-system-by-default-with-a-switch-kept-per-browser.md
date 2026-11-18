@@ -11,7 +11,7 @@ ADR 0050 chose one dark theme and no switch. Users on a light desktop, or in a b
 - **The switch lives in the sidebar**, right above "Subscriptions": three icons when the sidebar is full, one button cycling System → Light → Dark when it is icons only.
 - **What is outside the CSS follows the applied Theme through `useTheme`**: React Flow's `colorMode`, `prose-invert` on the Markdown, and a `chartPalette` per Theme.
 - **The Terminal stays dark in both Themes**, through a `data-theme="dark"` scope on its container, read by `terminalTheme` from that container's computed style.
-- **Light values** are Tailwind's slate scale for the neutrals and the 700 and 800 shades for the statuses, all WCAG AA (text 4.5:1, focus ring 3:1); `accent` is `#ea580c` in light so the focus ring keeps 3:1. `accent-from` and `accent-to` do not change, so the primary button keeps its white text.
+- **Light values** are Tailwind's slate scale for the neutrals and the 700 and 800 shades for the statuses, all WCAG AA (text 4.5:1, focus ring 3:1); `accent` is `#ea580c` in light so the focus ring keeps 3:1. `accent-from` and `accent-to` do not change, so the primary button keeps its white text. The values and their contrast ratios are in spec #479.
 
 ## Considered Options
 
