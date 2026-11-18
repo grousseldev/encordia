@@ -42,7 +42,8 @@ import { projectTab, type ProjectTab } from '../lib/projectTab'
 import { useTabParam } from '../lib/useTabParam'
 import { armTarget } from '../lib/triggerArming'
 import { runTemplate } from '../lib/workflowRun'
-import { terminalPath, workflowPath } from '../lib/format'
+import { formatProject, terminalPath, workflowPath } from '../lib/format'
+import { useDocumentTitle } from '../lib/useDocumentTitle'
 
 export function ProjectPage() {
   const { projectId = '' } = useParams<{ projectId: string }>()
@@ -172,6 +173,8 @@ export function ProjectPage() {
   // The project's cost over time, read only while its tab is on screen and
   // kept live by `live.ts` (a read in flight is neither cancelled nor doubled).
   const stats = useQuery(projectStatsQuery(id ?? 0, id !== null && tab === 'stats'))
+
+  useDocumentTitle([data?.found ? formatProject(data.detail.project.root) : null])
 
   if (isPending) {
     return <p className="p-8 text-muted">Loading project…</p>

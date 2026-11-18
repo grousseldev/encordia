@@ -10,6 +10,7 @@ import { Link, useParams } from 'react-router'
 import { TriggerView } from '../components/TriggerView'
 import { fetchProjectDetail, fetchTriggerDetail, projectKeys, triggerKeys } from '../lib/api'
 import { formatProject, projectPath } from '../lib/format'
+import { useDocumentTitle } from '../lib/useDocumentTitle'
 
 export function TriggerPage() {
   const { projectId = '', name = '' } = useParams<{ projectId: string; name: string }>()
@@ -25,6 +26,12 @@ export function TriggerPage() {
     queryKey: projectKeys.detail(projectId),
     queryFn: () => fetchProjectDetail(projectId),
   })
+
+  const triggerFound = id !== null && trigger.data !== null && trigger.data !== undefined
+  useDocumentTitle([
+    triggerFound ? name : null,
+    triggerFound && project.data?.found ? formatProject(project.data.detail.project.root) : null,
+  ])
 
   const backTo = projectPath(id)
   if (id !== null && trigger.isPending) {

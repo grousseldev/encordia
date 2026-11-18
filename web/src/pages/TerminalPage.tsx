@@ -26,10 +26,12 @@ import { TerminalSessions } from '../components/TerminalSessions'
 import { TerminalView } from '../components/TerminalView'
 import { closeTerminal, fetchTerminal, terminalKeys } from '../lib/api'
 import { projectPath } from '../lib/format'
+import { terminalTitleParts } from '../lib/pageTitle'
 import { completeStep } from '../lib/stepDone'
 import { terminalPanelTab } from '../lib/terminalPanelTab'
 import { useDeliverablePreview } from '../lib/useDeliverablePreview'
 import { useTabParam } from '../lib/useTabParam'
+import { useDocumentTitle } from '../lib/useDocumentTitle'
 
 export function TerminalPage() {
   const { terminalId = '' } = useParams<{ terminalId: string }>()
@@ -52,6 +54,10 @@ export function TerminalPage() {
       if (data?.found) navigate(projectPath(data.terminal.project_id))
     },
   })
+
+  useDocumentTitle(
+    data?.found ? terminalTitleParts(data.terminal.workflow, data.terminal.cwd) : [],
+  )
 
   if (isPending) {
     return <p className="p-8 text-muted">Loading terminal…</p>
