@@ -18,6 +18,7 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import type { AgentFlowNode, StepFlowNode } from '../lib/layout'
+import { useTheme } from '../lib/useTheme'
 import { statusTone, type Status, type Tone } from '../lib/statusTone'
 import { StatusBadge } from './StatusBadge'
 import { StepNodeBadges } from './StepNodeBadges'
@@ -92,6 +93,7 @@ export interface FlowGraphProps {
 }
 
 export function FlowGraph({ graphKey, nodes, edges, selectedId, onSelect }: FlowGraphProps) {
+  const { theme } = useTheme()
   const flowNodes = nodes.map((node) => ({ ...node, selected: node.id === selectedId }))
 
   const handleNodeClick: NodeMouseHandler<FlowNode> = (_event, node) => {
@@ -101,7 +103,7 @@ export function FlowGraph({ graphKey, nodes, edges, selectedId, onSelect }: Flow
   return (
     <ReactFlow
       key={graphKey}
-      colorMode="dark"
+      colorMode={theme}
       nodes={flowNodes}
       edges={edges}
       nodeTypes={nodeTypes}
