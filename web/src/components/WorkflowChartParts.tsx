@@ -4,7 +4,6 @@
 // workflow", "Time per workflow" and each "Per step" row draw them alike.
 
 import { ReferenceLine, type DotItemDotProps } from 'recharts'
-import { CHART_CHROME } from '../lib/chartPalette'
 import { formatTimestamp } from '../lib/format'
 import { pointStyle, type WorkflowBar } from '../lib/templateSeries'
 
@@ -39,14 +38,14 @@ export function workflowDot(radius: number, onOpen: (workflowId: number) => void
 /** A dotted vertical line at each Workflow of `data` that `marks` holds: its
  * frozen template differs from the previous Workflow's. Children of the
  * chart, not a component: Recharts reads its own children. */
-export function changeLines(data: ChartWorkflow[], marks: Set<number>) {
+export function changeLines(data: ChartWorkflow[], marks: Set<number>, color: string) {
   return data
     .filter((workflow) => marks.has(workflow.id))
     .map((workflow) => (
       <ReferenceLine
         key={workflow.id}
         x={workflow.label}
-        stroke={CHART_CHROME.changeLine}
+        stroke={color}
         strokeDasharray="2 3"
         ifOverflow="extendDomain"
       />

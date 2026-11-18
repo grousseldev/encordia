@@ -22,7 +22,8 @@ import {
   type StepMetric,
   type StepRow,
 } from '../lib/templateSeries'
-import { AXIS_PROPS, CHART_CHROME } from '../lib/chartPalette'
+import { chartPalette } from '../lib/chartPalette'
+import { useTheme } from '../lib/useTheme'
 import { Choice } from './Choice'
 import { changeLines, workflowDot, workflowTooltipHead, type ChartWorkflow } from './WorkflowChartParts'
 
@@ -115,6 +116,7 @@ function StepChart({
   showLabels: boolean
   onOpen: (workflowId: number) => void
 }) {
+  const { chrome, axisProps } = chartPalette(useTheme().theme)
   const data: Datum[] = shown.map((workflow, index) => ({
     ...workflowBar(workflow),
     label: `#${workflow.id}`,
@@ -129,14 +131,14 @@ function StepChart({
       initialDimension={{ width: 640, height: ROW_HEIGHT }}
     >
       <ComposedChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 8 }}>
-        <CartesianGrid strokeDasharray="3 3" stroke={CHART_CHROME.grid} vertical={false} />
-        <XAxis dataKey="label" {...AXIS_PROPS} hide={!showLabels} />
+        <CartesianGrid strokeDasharray="3 3" stroke={chrome.grid} vertical={false} />
+        <XAxis dataKey="label" {...axisProps} hide={!showLabels} />
         <YAxis hide domain={[-0.1, 1.1]} />
         <Tooltip content={<StepTooltip />} />
-        {changeLines(data, marks)}
+        {changeLines(data, marks, chrome.changeLine)}
         <Line
           dataKey="position"
-          stroke={CHART_CHROME.rowLine}
+          stroke={chrome.rowLine}
           strokeWidth={1}
           connectNulls={false}
           dot={workflowDot(4, onOpen)}
