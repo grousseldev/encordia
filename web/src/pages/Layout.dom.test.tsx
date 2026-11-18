@@ -24,15 +24,26 @@ function fakeStorage(initial: Record<string, string> = {}, throws = false) {
   }
 }
 
-/** A `matchMedia` whose `(prefers-color-scheme: light)` answer the test sets. */
+/**
+ * A `matchMedia` whose `(prefers-color-scheme: light)` answer the test sets;
+ * any other query does not match. The query is spelled out here on purpose, so
+ * a typo in the app fails the tests.
+ */
 function fakeMatchMedia(light: boolean) {
   const listeners = new Set<() => void>()
+  const otherMedia = {
+    matches: false,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }
   const media = {
     matches: light,
     addEventListener: (_type: string, listener: () => void) => void listeners.add(listener),
     removeEventListener: (_type: string, listener: () => void) => void listeners.delete(listener),
   }
-  vi.stubGlobal('matchMedia', () => media)
+  vi.stubGlobal('matchMedia', (query: string) =>
+    query === '(prefers-color-scheme: light)' ? media : otherMedia,
+  )
   return (nextLight: boolean) => {
     media.matches = nextLight
     listeners.forEach((listener) => listener())
