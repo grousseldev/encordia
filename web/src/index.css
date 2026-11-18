@@ -45,7 +45,7 @@
 }
 
 /* The applied Theme is `data-theme` on `<html>` (ADR 0051). Both blocks define
-   the same 13 colour names as `@theme`; the dark one repeats its values so a
+   the same 14 colour names as `@theme`; the dark one repeats its values so a
    dark scope (the Terminal) can live inside a light page. A test keeps the
    three in step. */
 [data-theme='light'] {
