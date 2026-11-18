@@ -125,7 +125,7 @@ export function runningTerminalFor(
 }
 
 /** The xterm theme taken from the colour tokens (ADR 0050): `read` gives a
- * CSS variable's computed value. The 16 ANSI colours stay xterm's defaults,
+ * CSS variable's computed value, read on the Terminal's dark scope (ADR 0051). The 16 ANSI colours stay xterm's defaults,
  * and a missing token leaves its xterm default. */
 export function terminalTheme(read: (name: string) => string): ITheme {
   const background = read('--color-canvas').trim()

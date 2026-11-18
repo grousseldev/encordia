@@ -78,7 +78,7 @@ export function TerminalPage() {
       />
 
       <div className="flex min-h-0 flex-1">
-        <div className="min-h-0 min-w-0 flex-1 bg-canvas p-2">
+        <div className="min-h-0 min-w-0 flex-1">
           <TerminalView terminalId={terminal.id} />
         </div>
         <ResizablePanel
