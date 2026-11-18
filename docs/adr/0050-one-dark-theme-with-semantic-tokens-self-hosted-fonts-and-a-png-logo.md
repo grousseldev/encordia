@@ -4,7 +4,7 @@ The web UI was a light, unstyled Tailwind page: raw `neutral-*` greys, 11 px bad
 
 ## Decision
 
-- **One dark theme, no light theme and no switch.** `color-scheme: dark` on the document.
+- **One dark theme, no light theme and no switch.** `color-scheme: dark` on the document. Superseded in part by ADR 0051.
 - **Semantic tokens in one `@theme` block** of `web/src/index.css`, which Tailwind turns into utilities (`bg-surface`, `text-muted`, `border-border`…). The values are the mockup's, copied one to one: `canvas`, `surface`, `surface-2`, `border`, `text`, `muted`, `subtle` (decorative only, it fails AA), `accent` and `accent-to` (the brand gradient), `accent-from` (the start of the primary button's gradient, so its white text stays AA), and `success`, `warning`, `error`, `info` (light variants readable as text on dark). The old `:root` variables `--success`, `--warning` and `--error` and the `bg-(--success)` classes are replaced by them; `gaugeColors` keeps its shape and level names.
 - **Self-hosted fonts.** `@fontsource/dm-sans` (400, 500, 700) and `@fontsource/space-grotesk` (500, 600, 700), latin subset, woff2, bundled by Vite into `web/dist`, which `rust-embed` already embeds. `--font-sans` is DM Sans, `--font-display` Space Grotesk (headings and standalone figures); the mono stack is untouched. Body text is 14 px, no text under 12 px. No external request, ever.
 - **A PNG logo.** The optimised variants of `docs/design/` (16, 32, 64, 256 px) are copied to `web/public/`: the favicon is a 16 and a 32 px PNG `<link rel="icon">`, and `favicon.svg` (purple) is deleted. The name is "Encordia" everywhere.

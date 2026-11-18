@@ -388,6 +388,12 @@ _Avoid_: window (reserved for the Context window and a Subscription window), ran
 The figures of a Period, every project together: the cost of the LLM calls dated in the Period, the sessions that made an LLM call in it, the Workflows launched in it.
 _Avoid_: usage (that is a step's Usage tab), stats (that is a project's Stats tab)
 
+### Web UI
+
+**Theme**:
+The light or dark appearance of the web UI, chosen per browser: System (follows the operating system's preference), Light or Dark. The UI labels it "Theme", with the states System · Light · Dark.
+_Avoid_: mode, dark mode, skin, appearance, color scheme (that is the CSS property)
+
 ### Agents
 
 **Main agent**:
