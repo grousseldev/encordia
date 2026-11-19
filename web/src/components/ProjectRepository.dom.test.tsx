@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RepositoryStatus } from '../bindings/RepositoryStatus'
 import { projectKeys } from '../lib/api'
+import { cdCommand } from '../lib/cdCommand'
+import { vscodeUrl } from '../lib/vscodeUrl'
 import { repositoryStatus } from '../test-data'
 import { ProjectRepository } from './ProjectRepository'
 
@@ -41,6 +43,34 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('ProjectRepository, directory shortcuts', () => {
+  const GONE = repositoryStatus({
+    name: 'gone',
+    path: '/code/my-app-gone',
+    state: 'unavailable',
+    reason: 'directory does not exist',
+  })
+
+  function blockOf(name: string) {
+    const block = screen.getByText(name).closest('div.rounded')
+    expect(block).not.toBeNull()
+    return within(block as HTMLElement)
+  }
+
+  it.each([
+    ['my-app', '/code/my-app'],
+    ['alpha', '/code/my-app-alpha'],
+    ['gone', '/code/my-app-gone'],
+  ])('shows the copy cd button and the VS Code link of %s', (name, path) => {
+    renderRepository([ROOT, ALPHA, GONE])
+    const block = blockOf(name)
+
+    expect(block.getByRole('link', { name: 'Open in VS Code' }).getAttribute('href')).toBe(vscodeUrl(path))
+    fireEvent.click(block.getByRole('button', { name: 'Copy cd command' }))
+    expect(block.getByRole('dialog').textContent).toContain(cdCommand(path))
+  })
+})
+
 describe('ProjectRepository, Remove worktree button', () => {
   it('has one button per worktree and none on the root', () => {
     renderRepository([ROOT, ALPHA, BETA])
@@ -48,7 +78,7 @@ describe('ProjectRepository, Remove worktree button', () => {
     expect(screen.getAllByRole('button', { name: /^Remove worktree/ })).toHaveLength(2)
     const root = screen.getByText('my-app').closest('div.rounded')
     expect(root).not.toBeNull()
-    expect(root?.querySelector('button')).toBeNull()
+    expect(within(root as HTMLElement).queryAllByRole('button', { name: /^Remove worktree/ })).toHaveLength(0)
   })
 
   it('names the worktree in the accessible name of its button', () => {

@@ -2342,7 +2342,10 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   Next to the `CopyCommand` button, both headers (`WorkflowHeader`,
   `TerminalHeader`) show an `OpenInVsCode` icon link (inline VS Code logo,
   `aria-hidden`, tooltip and accessible name "Open in VS Code", outside the
-  popover) for `workflow.cwd` / `terminal.cwd`: `href` is `vscodeUrl(path)`
+  popover) for `workflow.cwd` / `terminal.cwd`. The project page's Repository
+  cards (`DirectoryBlock` of `ProjectRepository`: the root and every
+  worktree, an `unavailable` one too) show the same pair right after the
+  path, for `status.path`, labels unchanged (issue #493). `href` is `vscodeUrl(path)`
   (`web/src/lib/vscodeUrl.ts`), `vscode://file/<path>` with each segment
   encoded by `encodeURIComponent` (and `'` as `%27`), the `/` kept. The browser
   hands it to the OS: the server launches nothing (spec #491, ADR 0040).

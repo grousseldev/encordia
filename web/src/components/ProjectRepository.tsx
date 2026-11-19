@@ -9,11 +9,16 @@
 // The read and Refresh belong to the page around it (`ProjectPage`); `null`
 // is a first read not answered yet. Each worktree's block, never the root's,
 // has a "Remove worktree" button (milestone 6n, ADR 0041) that opens its
-// confirmation, kept here so it outlives the block it was opened from.
+// confirmation, kept here so it outlives the block it was opened from. Right
+// after the path, every block (even an unavailable one) has the "Copy cd
+// command" button and the "Open in VS Code" link (spec #491, issue #493).
 
 import { useState } from 'react'
 import type { RepositoryStatus } from '../bindings/RepositoryStatus'
 import type { UncommittedKind } from '../bindings/UncommittedKind'
+import { cdCommand } from '../lib/cdCommand'
+import { CopyCommand } from './CopyCommand'
+import { OpenInVsCode } from './OpenInVsCode'
 import { RemoveWorktreeDialog } from './RemoveWorktreeDialog'
 
 export interface ProjectRepositoryState {
@@ -89,10 +94,16 @@ function DirectoryBlock({
   return (
     <div className="mt-3 rounded border border-border bg-surface p-3 text-sm">
       <div className="flex items-start justify-between gap-4">
-        <p>
-          <span className="font-medium">{status.name}</span>{' '}
-          <span className="font-mono text-xs text-muted">{status.path}</span>
-        </p>
+        <div className="flex flex-wrap items-center gap-x-2">
+          <p>
+            <span className="font-medium">{status.name}</span>{' '}
+            <span className="font-mono text-xs text-muted">{status.path}</span>
+          </p>
+          <span className="inline-flex shrink-0 items-center gap-1">
+            <CopyCommand command={cdCommand(status.path)} label="Copy cd command" />
+            <OpenInVsCode path={status.path} />
+          </span>
+        </div>
         {onRemove !== null && (
           <button
             type="button"
