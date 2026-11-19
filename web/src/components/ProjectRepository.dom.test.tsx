@@ -38,6 +38,12 @@ function renderRepository(statuses: RepositoryStatus[], client = new QueryClient
   return client
 }
 
+function blockOf(name: string) {
+  const block = screen.getByText(name).closest('div.rounded')
+  expect(block).not.toBeNull()
+  return within(block as HTMLElement)
+}
+
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
@@ -50,12 +56,6 @@ describe('ProjectRepository, the Directory command button and the Open in VS Cod
     state: 'unavailable',
     reason: 'directory does not exist',
   })
-
-  function blockOf(name: string) {
-    const block = screen.getByText(name).closest('div.rounded')
-    expect(block).not.toBeNull()
-    return within(block as HTMLElement)
-  }
 
   it.each([
     ['my-app', '/code/my-app'],
@@ -76,9 +76,7 @@ describe('ProjectRepository, Remove worktree button', () => {
     renderRepository([ROOT, ALPHA, BETA])
 
     expect(screen.getAllByRole('button', { name: /^Remove worktree/ })).toHaveLength(2)
-    const root = screen.getByText('my-app').closest('div.rounded')
-    expect(root).not.toBeNull()
-    expect(within(root as HTMLElement).queryAllByRole('button', { name: /^Remove worktree/ })).toHaveLength(0)
+    expect(blockOf('my-app').queryAllByRole('button', { name: /^Remove worktree/ })).toHaveLength(0)
   })
 
   it('names the worktree in the accessible name of its button', () => {
