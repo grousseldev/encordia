@@ -43,7 +43,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('ProjectRepository, directory shortcuts', () => {
+describe('ProjectRepository, the Directory command button and the Open in VS Code link', () => {
   const GONE = repositoryStatus({
     name: 'gone',
     path: '/code/my-app-gone',
@@ -61,7 +61,7 @@ describe('ProjectRepository, directory shortcuts', () => {
     ['my-app', '/code/my-app'],
     ['alpha', '/code/my-app-alpha'],
     ['gone', '/code/my-app-gone'],
-  ])('shows the copy cd button and the VS Code link of %s', (name, path) => {
+  ])('shows the Directory command button and the VS Code link of %s', (name, path) => {
     renderRepository([ROOT, ALPHA, GONE])
     const block = blockOf(name)
 
