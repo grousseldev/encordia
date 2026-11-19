@@ -41,7 +41,7 @@ steps:
     needs: [release]
     source: opencode
     model: anthropic/claude-sonnet-5-5
-    effort: low
+    effort: medium
     skills: [workflow-step]
     interactive: true
     permissions: default
