@@ -19,6 +19,17 @@ have() {
   command -v "$1" >/dev/null 2>&1
 }
 
+# Runs a command with its output in $logs/<name>.log; on failure, shows the
+# tail of the log and stops.
+run_logged() {
+  log="$logs/$1.log"
+  shift
+  "$@" >"$log" 2>&1 || {
+    tail -n 40 "$log" >&2
+    die "$* failed, full log: $log"
+  }
+}
+
 [ "$#" -eq 1 ] || die "usage: scripts/release.sh <version>"
 version=$1
 tag="v$version"
@@ -52,6 +63,9 @@ remote_tag=$(git ls-remote --tags origin "refs/tags/$tag") || die "could not rea
 target=$(rustc -vV | sed -n 's/^host: //p')
 [ -n "$target" ] || die "could not read the host target from rustc -vV"
 
+logs="${TMPDIR:-/tmp}/encordia-release"
+mkdir -p "$logs"
+
 echo "==> bumping the version to $version"
 tmp=$(mktemp)
 awk -v v="$version" '
@@ -65,16 +79,16 @@ awk -v v="$version" '
 }
 cat "$tmp" >Cargo.toml
 rm -f "$tmp"
-cargo update -w
+run_logged cargo-update cargo update -w
 git add Cargo.toml Cargo.lock
 git commit --quiet -m "chore(release): $tag"
 git tag -a "$tag" -m "$tag"
 
 echo "==> building the web front (web/)"
-(cd web && npm ci && npm run build)
+run_logged web sh -c 'cd web && npm ci && npm run build'
 
 echo "==> building the release binary"
-cargo build --release --locked
+run_logged cargo-build cargo build --release --locked
 
 echo "==> packing dist/"
 name="encordia-$tag-$target"
