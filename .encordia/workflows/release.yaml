@@ -19,7 +19,7 @@ steps:
   - id: release
     needs: [preflight]
     source: opencode
-    model: anthropic/claude-sonnet-5-5
+    model: anthropic/claude-haiku-5-5
     effort: low
     skills: [workflow-step]
     interactive: false
