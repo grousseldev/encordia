@@ -27,6 +27,9 @@ enable or activate for Arming.
   Terminals, Workflows, Repository status, Stats, Subscriptions, web UI
   behaviour) and `template check` (validation rules). Grep it by route, type
   or milestone before changing that area; keep it updated when behaviour changes.
+- `docs/guide.md`: user guide (formerly the README body: install, Archive,
+  Templates, Triggers, Workflows, Serve). The README is a short intro: keep it
+  short, put detail in the guide and keep both in sync when behaviour changes.
 - `docs/architecture.md`, `docs/besoin-fonctionnel.md`, `docs/triggers-design.md`
   (French design notes), `docs/roadmap.md` (milestones and status).
   `docs/architecture.md` opens with the component diagram ("Vue d'ensemble") and
