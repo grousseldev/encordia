@@ -2338,17 +2338,19 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `execCommand` fallback), closes on Escape, an outside click or a second
   click on the button, and stays open after a copy (ADR 0040, spec #371).
   The Terminal screen's header (`TerminalHeader`) carries the same
-  `CopyCommand` for `terminal.cwd` (spec #437), its second place.
-  Next to the `CopyCommand` button, both headers (`WorkflowHeader`,
-  `TerminalHeader`) show an `OpenInVsCode` icon link (inline VS Code logo,
-  `aria-hidden`, tooltip and accessible name "Open in VS Code", outside the
-  popover) for `workflow.cwd` / `terminal.cwd`. The project page's Repository
-  cards (`DirectoryBlock` of `ProjectRepository`: the root and every
-  worktree, an `unavailable` one too) show the same pair right after the
-  path, for `status.path`, labels unchanged (issue #493). `href` is `vscodeUrl(path)`
+  `CopyCommand` for `terminal.cwd` (spec #437), its second place; the project
+  page's Repository cards are the third (below). Next to the `CopyCommand`
+  button, both headers (`WorkflowHeader`, `TerminalHeader`) show an
+  `OpenInVsCode` icon link (inline VS Code logo, `aria-hidden`, tooltip and
+  accessible name "Open in VS Code", outside the popover) for `workflow.cwd` /
+  `terminal.cwd`. The Repository cards (`DirectoryBlock` of
+  `ProjectRepository`: the root and every worktree, an `unavailable` one too)
+  show the same pair right after the path, for `status.path`, labels unchanged
+  (issue #493). In all three, the link's `href` is `vscodeUrl(path)`
   (`web/src/lib/vscodeUrl.ts`), `vscode://file/<path>` with each segment
-  encoded by `encodeURIComponent` (and `'` as `%27`), the `/` kept. The browser
-  hands it to the OS: the server launches nothing (spec #491, ADR 0040).
+  encoded by `encodeURIComponent` (and `'` as `%27`), the `/` kept. The
+  browser hands it to the OS: the server launches nothing (spec #491, ADR
+  0040).
   The server never runs a shell and never opens an application.
   `for_each: <step>` implies the dependency on that step (ADR 0010): the
   validated step's `needs` holds it, appended after the listed ones, once
