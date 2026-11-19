@@ -96,6 +96,8 @@ git add Cargo.toml Cargo.lock
 git commit --quiet -m "chore(release): $tag"
 git tag -a "$tag" -m "$tag"
 
+trap 'status=$?; [ "$status" -eq 0 ] || printf "%s\n" "release.sh: the commit and the tag $tag were created locally; to retry, undo them with:" "  git tag -d $tag && git reset --hard $main_sha" >&2' EXIT
+
 echo "==> building the web front (web/)"
 run_logged web sh -c 'cd web && npm ci && npm run build'
 
