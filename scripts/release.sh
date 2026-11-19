@@ -123,6 +123,7 @@ echo "commit:  $(git rev-parse HEAD)"
 echo "tag:     $tag"
 echo "archive: $archive"
 echo "sha256:  $sha256"
+echo "         $(cat "$sha256")"
 echo
 echo "To publish:"
 echo "  git push origin HEAD:refs/heads/main"
