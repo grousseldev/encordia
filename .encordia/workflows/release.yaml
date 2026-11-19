@@ -30,8 +30,9 @@ steps:
       scripts/release.sh {{version}}
 
       The script is deterministic and stops at its first error: when it
-      fails, change nothing by hand, answer BLOQUÉ with its error. It
-      pushes nothing. Never create the GitHub Release here.
+      fails, change nothing by hand, answer BLOQUÉ with its error (with the
+      undo commands it prints, if any). It pushes nothing. Never create the
+      GitHub Release here.
     deliverable: |
       Sections: Tag, Commit (sha), Fichier tar.gz (path), Empreinte sha256
       (path and the checksum line), Publication (the three publish
