@@ -96,8 +96,9 @@ archive is built for the machine that cut the release). Download
 ```sh
 shasum -a 256 -c encordia-v<version>-<target>.tar.gz.sha256
 tar -xzf encordia-v<version>-<target>.tar.gz
+mkdir -p ~/.local/bin
 mv encordia-v<version>-<target>/encordia ~/.local/bin/   # a directory on your PATH
-xattr -d com.apple.quarantine ~/.local/bin/encordia      # macOS only
+xattr -d com.apple.quarantine ~/.local/bin/encordia 2>/dev/null || true   # macOS only
 encordia --version
 ```
 
