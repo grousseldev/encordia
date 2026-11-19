@@ -29,6 +29,9 @@ enable or activate for Arming.
   or milestone before changing that area; keep it updated when behaviour changes.
 - `docs/architecture.md`, `docs/besoin-fonctionnel.md`, `docs/triggers-design.md`
   (French design notes), `docs/roadmap.md` (milestones and status).
+  `docs/architecture.md` opens with the component diagram ("Vue d'ensemble") and
+  holds the Mermaid sequence diagrams, one per feature section: update them when
+  a flow changes.
 - Workflow Template: use the `encordia-template` skill
   (`.agents/skills/encordia-template/`, format in `REFERENCE.md`, token-efficiency
   audit in `AUDIT.md`).

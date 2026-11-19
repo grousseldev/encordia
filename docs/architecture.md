@@ -18,6 +18,186 @@ docs/               besoin fonctionnel, architecture
 .encordia/         workflows/ : templates de workflow du dépôt (feature-spec.yaml, de l'idée à la spec ; feature-impl.yaml, de la spec à la PR : cas de référence ; improvement.yaml, une petite amélioration de l'idée à la PR ; bugfix.yaml, un bug du signalement à la PR)
 ```
 
+## Vue d'ensemble
+
+Encordia est un seul processus, `encordia serve`, qui possède tout l'état vivant : l'Archive (un fichier SQLite), les Terminaux, les Workflows, les Triggers et les mesures de Subscription. Le navigateur n'a aucune logique métier : il lit l'API et se rafraîchit sur les événements SSE. Les diagrammes de séquence des fonctionnalités sont placés dans la section de chacune : indexation et affichage (« Serveur »), accès à l'API (« Sécurité »), Terminal (« Terminaux »), validation d'un template, Workflow autonome avec gate, étape interactive et items parallèles (« Workflows »), Trigger (« Déclencheurs »), état du dépôt, coûts et statistiques, Subscription.
+
+### Vue simplifiée (présentation)
+
+Version courte du diagramme de composants, pour une présentation. Export image : [`docs/images/architecture-simplified.png`](images/architecture-simplified.png).
+
+```mermaid
+flowchart TB
+    WEB["Interface web (React)<br/>graphes, coûts, Terminaux, Workflows"]
+
+    subgraph SERVE["encordia serve : un seul binaire Rust, local"]
+        direction TB
+        API["API REST + SSE + WebSocket"]
+        subgraph ENG["Moteurs"]
+            direction LR
+            TM["Terminaux"]
+            WF["Workflows"]
+            TG["Triggers"]
+            SB["Subscriptions"]
+        end
+        IDX["Indexeur<br/>surveillance des fichiers"]
+        DB[("Archive SQLite")]
+    end
+
+    SRC[("Sessions des agents<br/>Claude Code, oh-my-pi, OpenCode")]
+    CLI["CLI des agents"]
+    GIT[("Dépôt git<br/>templates et triggers")]
+
+    WEB <-->|"HTTP + événements"| API
+    API --> DB
+    API --> ENG
+    SRC -->|"lecture seule"| IDX
+    IDX -->|"seul écrivain"| DB
+    TM --> CLI
+    WF --> CLI
+    TG --> WF
+    WF --> GIT
+```
+
+### Composants (détaillé)
+
+```mermaid
+flowchart LR
+    subgraph NAV["Navigateur"]
+        WEB["Interface web<br/>React, TanStack Query, React Flow, Recharts"]
+        XT["xterm.js<br/>(écran d'un Terminal)"]
+    end
+
+    subgraph SERVE["Processus encordia serve (crate encordia)"]
+        direction TB
+        subgraph HTTP["Couche HTTP (tokio + axum)"]
+            GUARD["Garde : jeton, Origin, Host<br/>(security.rs, token.rs)"]
+            API["Routes REST /api<br/>(api.rs, api/triggers.rs)"]
+            SSE["SSE /api/events"]
+            WS["WebSocket des Terminaux<br/>(terminal/relay.rs)"]
+            FRONT["Front embarqué<br/>(rust-embed, front.rs)"]
+        end
+        subgraph MGR["Gestionnaires (un thread chacun, channels)"]
+            TERM["Terminals<br/>(terminal.rs)"]
+            WFE["Workflows : moteur<br/>(workflows.rs)"]
+            TRG["Triggers<br/>(triggers.rs, command_check.rs, agent_check.rs)"]
+            SUB["Subscriptions<br/>(subscription.rs)"]
+        end
+        WATCH["Surveillance des fichiers<br/>(watch.rs, notify)"]
+        WRITER["Thread écrivain<br/>unique chemin d'écriture<br/>(writer.rs, archive.rs)"]
+        READ["Lectures de l'API<br/>connexions SQLite en lecture seule"]
+        GITM["Lecteur / écrivain git<br/>(git.rs, repository.rs, worktree*.rs)"]
+        PRICES["Table de prix LiteLLM<br/>(prices.rs)"]
+    end
+
+    subgraph CORE["Crate encordia-core (bibliothèque, règles pures)"]
+        ADAPT["SourceAdapter :<br/>claude_code, omp, opencode"]
+        MODEL["Modèle commun (model.rs)"]
+        RULES["Règles pures : pricing, stats, execution,<br/>workflow, trigger, cron, firing, arming, diff,<br/>repository, subscription"]
+    end
+
+    DB[("Archive SQLite<br/>mode WAL")]
+
+    subgraph EXT["Hors d'Encordia"]
+        STORES[("Session stores<br/>fichiers Claude Code et oh-my-pi<br/>base opencode.db")]
+        CLIS["CLI des Sources<br/>claude, omp, opencode"]
+        REPO[("Dépôt git du projet<br/>.encordia/workflows, .encordia/triggers,<br/>.agents/skills")]
+        ANTH["api.anthropic.com<br/>/api/oauth/usage et /profile"]
+        LITELLM["Table de prix LiteLLM<br/>(téléchargée)"]
+        CJSON[("~/.claude.json")]
+    end
+
+    WEB -->|"HTTP + cookie ou Bearer"| GUARD
+    WEB -.->|"EventSource"| SSE
+    XT <-->|"octets + JSON resize, exit"| WS
+    FRONT -->|"index.html, JS, CSS"| WEB
+    GUARD --> API
+    GUARD --> SSE
+    GUARD --> WS
+
+    API --> READ
+    READ --> DB
+    API -->|"WriterRequest"| WRITER
+    WRITER --> DB
+    WATCH -->|"Batch de chemins"| WRITER
+    WATCH -.->|"surveille"| STORES
+    WRITER -->|"discover, read_session"| ADAPT
+    ADAPT -->|"lit"| STORES
+    ADAPT --> MODEL
+    WRITER -.->|"SessionChange"| SSE
+    WRITER -.->|"SessionChange + Agent turn"| WFE
+
+    API --> TERM
+    API --> WFE
+    API --> TRG
+    API --> SUB
+    WS <--> TERM
+    TERM -->|"PTY"| CLIS
+    WFE -->|"processus non interactifs"| CLIS
+    WFE -->|"Terminal d'étape"| TERM
+    TERM -->|"StepEvent"| WFE
+    WFE -->|"git worktree, merge"| GITM
+    GITM --> REPO
+    API -->|"état du dépôt, diffs"| GITM
+    API -->|"templates, triggers"| REPO
+    TRG -->|"lancement via launch.rs"| WFE
+    WFE -.->|"workflow-change"| TRG
+    TRG --> CLIS
+    TRG -->|"Firings, Arming"| WRITER
+    WFE -->|"CreateWorkflow, UpdateWorkflowStep…"| WRITER
+    TERM -->|"RecordLaunchedSession"| WRITER
+    TERM -.->|"terminal-change"| SSE
+    WFE -.->|"workflow-change"| SSE
+    TRG -.->|"trigger-change"| SSE
+    SUB -.->|"subscription-change"| SSE
+    SUB -->|"lit les Sources suivies"| DB
+    SUB -->|"canal cache"| CJSON
+    SUB -->|"canal jeton (opt-in)"| ANTH
+    PRICES --> LITELLM
+    API -->|"coûts estimés"| PRICES
+    RULES -.-> API
+    RULES -.-> WFE
+    RULES -.-> TRG
+```
+
+Lecture du diagramme : un trait plein est un appel ou une lecture, un trait pointillé une notification (broadcast, surveillance) ou une dépendance de code.
+
+### Règles de structure
+
+- `encordia-core` ne fait aucune entrée-sortie, sauf la lecture du Session store d'une Source (ADR 0022). Tout ce qui lance un processus, parle à git, au réseau ou au système de fichiers du projet est dans le binaire `encordia`.
+- Une seule connexion d'écriture à l'Archive, le thread écrivain : indexation, projets, Workflows, Triggers et Subscriptions passent par des `WriterRequest` à réponse par channel. L'API lit par des connexions en lecture seule, une transaction de lecture par requête.
+- Les gestionnaires (Terminaux, Workflows, Triggers, Subscriptions) possèdent leurs processus et leur état en mémoire ; l'API ne les touche que par un handle clonable qui envoie une requête sur leur channel. Aucun verrou partagé.
+- Le navigateur apprend les changements par `GET /api/events` (`session-change`, `terminal-change`, `workflow-change`, `trigger-change`, `subscription-change`, `resync`) et relit les routes concernées ; l'état du dépôt git, lui, est relu à la demande.
+
+### Threads et channels de `serve`
+
+```mermaid
+flowchart LR
+    CLICK["Ctrl-C"] --> SHUT["watch channel<br/>shutdown"]
+    NOTIFY["notify<br/>+ relecture toutes les 2 s"] -->|"WriterRequest::Batch"| RQ(["channel mpsc<br/>WriterRequest"])
+    HANDLERS["Handlers axum<br/>(tokio)"] -->|"DeclareProject, SetSourceTracked, ArmTrigger…"| RQ
+    TM["Thread Terminals"] --> RQ
+    WM["Thread Workflows"] --> RQ
+    TG["Thread Triggers"] --> RQ
+    RQ --> W["Thread écrivain<br/>(seule connexion d'écriture)"]
+    W --> DB[("Archive")]
+    W -->|"WriterEvent"| FWD["Thread de relais"]
+    FWD -->|"broadcast"| BC(["session changes"])
+    FWD -->|"mpsc : changement + Agent turn"| WM
+    BC --> EVT["Handlers SSE"]
+    TM -->|"broadcast terminal-change"| EVT
+    WM -->|"broadcast workflow-change"| EVT
+    WM -->|"broadcast workflow-change"| TG
+    TG -->|"broadcast trigger-change"| EVT
+    SM["Thread Subscriptions"] -->|"broadcast subscription-change"| EVT
+    TM -->|"mpsc StepEvent"| WM
+    WM -->|"requêtes Terminals"| TM
+    HANDLERS -->|"handles clonables"| TM
+    HANDLERS -->|"handles clonables"| WM
+    HANDLERS -->|"handles clonables"| TG
+    HANDLERS -->|"handles clonables"| SM
+```
+
 ## Serveur (Rust)
 | Besoin | Crate | Arrive au jalon |
 |---|---|---|
@@ -65,6 +245,48 @@ L'Archive compare les empreintes que `discover` donne à `raw_files` (`size` et 
 - **Lecture des enregistrements.** `parse_session` (pure) lit les enregistrements de façon tolérante : une table inconnue, un type de message inconnu ou un bloc de contenu inconnu est ignoré, une ligne qui n'est pas du JSON ou un `data` qui ne se lit pas est une `ParseIssue` (fichier, ligne) sans jamais être fatale. Un fichier dont le premier enregistrement n'est pas une ligne `session_v2` est `NotASession`. Le texte de `user`, `synthetic`, `system` et `skill` donne des Prompts ; dans un message `assistant`, `text` donne une Réponse et `reasoning` non vide une Réflexion. Un message `assistant` est un appel LLM : `model.id`, `model.providerID`, `time.created` et `time.completed` (pas de fin tant qu'il s'écrit), `input`, `output + reasoning`, `cache.read`, `cache.write`, et `cost` en coût enregistré (le total seul, 0 compris ; un agent dont un appel a des tokens et pas de `cost` est estimé en entier, ADR 0002).
 - **Subagents (ticket #255).** Chaque session descendante est un `Agent` dont l'id est son `ses_…` (affiché en entier : il n'est ni hexadécimal ni UUID) ; `parse_session` lit les Session files dans l'ordre (parents avant enfants) et rattache chaque descendante à l'agent de son `parent_id`, donc une sous-session d'une sous-session pend sous son propre parent. Son appel d'outil d'origine est l'appel `subagent` de ce parent dont `state.metadata.sessionID` la nomme (premier appel en cas de doublon, quel que soit son statut) : son id devient `spawned_by_tool_call`, `state.input.agent` son `agent_type` et `state.input.description` sa `description`. Une sous-session qu'aucun appel ne nomme garde son parent et n'a ni appel, ni type, ni description. Le Timeline, les appels LLM, le coût, la taille de contexte, le temps actif et la durée de chaque sous-agent suivent les règles de l'agent principal ; le coût d'une Session additionne ceux de tous ses agents.
 
+### Séquence : indexer, surveiller et afficher une session
+
+Au démarrage de `serve`, la surveillance est posée avant l'index complet, pour qu'aucune écriture ne passe entre les deux. Ensuite, chaque changement d'un Session store suit le même chemin jusqu'au navigateur.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SRC as Source (claude, omp, opencode)
+    participant ST as Session store
+    participant W as Surveillance (notify)
+    participant WR as Thread écrivain
+    participant AD as SourceAdapter
+    participant DB as Archive (SQLite)
+    participant FW as Thread de relais
+    participant SSE as GET /api/events
+    participant WEB as Interface web
+    participant API as API (lecture seule)
+
+    Note over WR,DB: Démarrage : backfill_projects puis index complet de chaque Source
+    SRC->>ST: écrit la session (fichier JSONL ou base opencode.db)
+    W-->>W: événement fichier (débattu 1 s) ou relecture toutes les 2 s
+    W->>WR: WriterRequest::Batch(chemins)
+    WR->>AD: discover(racine) : références et empreintes
+    WR->>DB: compare aux empreintes de raw_files
+    alt empreinte changée ou session nouvelle
+        WR->>AD: read_session(racine, référence)
+        AD->>ST: lit les Session files
+        AD-->>WR: fichiers bruts et ParseIssue
+        WR->>AD: parse_session(fichiers) (pure)
+        AD-->>WR: Session au modèle commun (agents, appels, tokens)
+        WR->>DB: transaction : lignes brutes, tables dérivées, projet
+        WR->>FW: WriterEvent::SessionChange (new ou updated)
+        FW->>SSE: broadcast session-change
+        SSE-->>WEB: event: session-change
+        WEB->>API: relit les requêtes concernées (sessions, projet, accueil)
+        API->>DB: lecture seule, transaction de lecture
+        API-->>WEB: JSON (coût calculé par pricing, jamais stocké)
+    else empreinte inchangée
+        WR-->>WR: rien à faire
+    end
+```
+
 ## Projets (jalon 3 bis a)
 - La résolution d'un répertoire de travail en projet vit dans le binaire `encordia` (`project.rs`), pas dans `encordia-core` : elle lit le système de fichiers. Elle remonte jusqu'au premier `.git` (dossier : racine du projet ; fichier : worktree ou sous-module, lu via `gitdir` et `commondir`), sans jamais lancer `git` : seul l'état du dépôt (jalon 6f, voir « État du dépôt » plus bas) lance `git`, à la demande, et jamais pendant la résolution. Sans dépôt git, le projet est le répertoire de travail lui-même. Une session sans `cwd` n'a pas de ligne : elle appartient au projet virtuel « No project ». Les worktrees d'un projet (`project_worktrees`, ADR 0029, tickets #299 et #300) sont ceux de ses sessions (nom de l'Archive) plus ceux que le dépôt enregistre (`project::registered_worktrees` : les fichiers `worktrees/*/gitdir` du gitdir de la racine, qui est son dossier `.git`, le gitdir que nomme son fichier `.git` comme dans le checkout d'un sous-module, ou la racine elle-même pour un dépôt nu ; lus comme des fichiers, nommés d'après leur entrée du registre ; les worktrees `locked` et `prunable` sont listés, un worktree hors du dossier parent du projet aussi ; un gitdir sans `worktrees/`, une entrée malformée ou illisible ou un répertoire disparu ne donnent rien, jamais d'erreur), un seul chemin par entrée, seulement les répertoires qui existent, jamais ceux des items : une seule liste pour `ProjectDetail.worktrees`, « New session », la boîte Run, les `cwd` acceptés et la section Repository, donc un worktree créé par `git worktree add` y apparaît avant toute session.
 - Deux tables de données utilisateur, à côté des tables dérivées de l'ADR 0003 : `projects` (`id`, `root` unique, `declared`, `hidden`) et `session_projects` (session → projet, avec le nom du worktree). Elles ne se déduisent pas des lignes brutes (le dépôt peut avoir disparu) : une réindexation n'y touche jamais, et le rattachement d'une session est figé à sa première indexation. Les ids de projet sont stables pour la vie de l'Archive.
@@ -75,6 +297,34 @@ L'Archive compare les empreintes que `discover` donne à `raw_files` (`size` et 
 - Toutes les routes `/api` (lectures, flux SSE compris) passent par un middleware : `Host` doit être `127.0.0.1:<port>` ou `localhost:<port>` et `Origin`, s'il est présent, l'un des deux mêmes hôtes (sinon `403`, protection contre le DNS rebinding et les requêtes d'un autre site) ; puis un jeton, en cookie `encordia_token` ou en `Authorization: Bearer`, comparé en temps constant (sinon `401`). Les routes des terminaux et le WebSocket passent par la même couche (jalon 3 bis b) ; le WebSocket exige en plus un en-tête `Origin` (`403` sans lui) : un navigateur en envoie toujours un et un WebSocket n'a pas de CORS, donc seule la page de Encordia peut s'y attacher.
 - Le jeton est un fichier `0600` (`<data dir>/encordia/token`, indépendant de `--db`), créé au premier `serve` et réutilisé ensuite ; `encordia token rotate` le remplace (fichier temporaire renommé), sans effet sur un `serve` en cours qui lit le jeton une seule fois au démarrage. `AppState` porte le jeton et le port.
 - Le front embarqué reste public (il ne contient aucune donnée de session). Une page demandée avec `?token=` reçoit un `303` vers la même adresse sans `token` ; si le jeton est valide, la réponse pose le cookie `HttpOnly; SameSite=Strict`. En développement, le proxy de `npm run dev` réécrit `Host` et `Origin` et ajoute le jeton (`ENCORDIA_TOKEN`).
+
+### Séquence : ouvrir une page sans jeton valide, puis lire l'API
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Utilisateur
+    participant B as Navigateur
+    participant F as Front embarqué
+    participant G as Garde (security.rs)
+    participant API as Routes /api
+
+    U->>B: ouvre http://127.0.0.1:PORT/?token=T
+    B->>F: GET /?token=T
+    F-->>B: 303 vers / , si T est valide : Set-Cookie encordia_token (HttpOnly, SameSite=Strict)
+    B->>F: GET /
+    F-->>B: index.html, JS, CSS (public, sans donnée de session)
+    B->>G: GET /api/... (cookie)
+    G->>G: Host et Origin = 127.0.0.1 ou localhost ? jeton égal en temps constant ?
+    alt Host ou Origin refusé
+        G-->>B: 403
+    else jeton absent ou faux
+        G-->>B: 401 (« Not authorized »)
+    else accepté
+        G->>API: requête
+        API-->>B: 200 JSON
+    end
+```
 
 ## Terminaux (jalon 3 bis b)
 - Un **Terminal** est l'interface interactive d'une Source (`claude`, `omp` ou `opencode`), lancée comme enfant direct d'un PTY côté serveur ; le module `terminal` du binaire `encordia` (`terminal.rs`, `terminal/relay.rs`, `terminal/state_files.rs`) la porte, pas `encordia-core` (il lance des processus et lit hors des fichiers de session). Un Terminal vit dans `serve`, jamais dans l'onglet ni dans l'Archive : à l'arrêt de `serve`, tous sont tués.
@@ -90,6 +340,52 @@ L'Archive compare les empreintes que `discover` donne à `raw_files` (`size` et 
 - Lancement dans un **Session worktree** (spec #200 partie 2, ADR 0029, tickets #302 à #305) : `POST /api/terminals` accepte `new_worktree: {name?}` à la place de `cwd` (les deux ou aucun : corps mal formé, `422`, comme un champ manquant ; `LaunchBody` en est la vue validée, `RawLaunchBody` la forme sur le fil). Le module `session_worktree.rs` du binaire (comme `repository.rs`, il lance `git`, donc pas `encordia-core`) porte les règles : `validate_slug` (nom nettoyé, lettres, chiffres, `-`, `_` et `.`, commence par une lettre ou un chiffre, ni `..` ni fin en `.` ou `.lock`, 60 caractères au plus : un seul composant de chemin et un nom de branche valide ; sinon `400`, avant la lecture du projet), `timestamp_slug` (l'heure UTC `AAAAMMJJ-HHMMSS` quand le nom est vide) et `create`. Le chemin est construit par Encordia, jamais pris de la requête : `<session_worktree_root>/<id du projet>/<slug>`, la racine étant `AppState.session_worktree_root` (`<data dir>/encordia/session-worktrees` dans `serve`, une valeur de test dans le seam ; le moteur de Workflow n'en a pas l'usage, il ne la porte donc pas), distincte de `worktree_root` des Item worktrees : `project_worktrees` garde donc les Session worktrees (nommés d'après leur répertoire) et ne les prend jamais pour des Item worktrees, et `allowed_cwd` les accepte ensuite. `create` refuse avant toute écriture, dans cet ordre : `422` `git` absent du `PATH` (`Git::is_available`, cherché à chaque requête), `422` pas de racine ou pas de dépôt (`project::has_repository`), `422` racine qui n'est pas un arbre de travail git (un dépôt nu, `Git::is_work_tree` : la raison même de l'état du dépôt de la racine, que le web lit, si bien que serveur et web le refusent tous deux), `422` pas de Branche par défaut (`Git::default_branch_ref`, rendue publique : la règle de l'état du dépôt, ADR 0015, `origin/HEAD`, sinon `origin/main`, sinon `origin/master`, au dernier fetch, jamais de fetch), `409` répertoire (n'importe quelle entrée, lien symbolique compris) ou branche `encordia/session/<slug>` déjà pris (`Git::branch_exists`), jamais un suffixe ; une erreur de git est un `500`. Puis `Git::add_worktree_from_ref` lance `git worktree add --no-track -b encordia/session/<slug> <dir> <ref>` depuis la racine du projet (une valeur par argument, jamais de shell ; `--no-track` : la branche est celle de l'utilisateur, pas une copie de la branche par défaut), si bien que le `HEAD` et les changements non commités de la racine n'y comptent pour rien. `api::launch_terminal` appelle `create` dans `spawn_blocking` (`create_session_worktree`) et répond `201 {terminal_id, cwd}` (`LaunchedTerminal`, dont le `cwd` est omis pour un lancement par `cwd`, qui garde `{terminal_id}`). Si le Terminal ne démarre pas (`422` programme ou répertoire, `500` PTY), `session_worktree::discard` retire ce que ce lancement vient de créer, le worktree (`--force`), la branche (`-D`) et le dossier `<id du projet>` s'il est vide, jamais ce qu'un `409` a nommé (il n'arrive pas jusque-là) ; un retrait qui échoue est journalisé (`warn`) et l'erreur du lancement reste la réponse. C'est le seul retrait que Encordia fait de lui-même : il ne fusionne ni ne retire de lui-même un Session worktree une fois sa session lancée (contrairement à un Item worktree, il ne le fusionne pas : ses commits peuvent n'exister nulle part ailleurs) ; l'utilisateur le retire depuis la section Repository (jalon 6n) ou avec `git`. Pas de table dans l'Archive, pas de migration, pas d'événement SSE de plus. Limite : un Session worktree n'a aucun des fichiers non suivis du dépôt (sorties de build, dépendances, réglages locaux), comme un Item worktree. Côté web (`lib/sessionWorktree.ts`, `NewSessionForm`) : `sessionWorktreeChoice(statuses, error)` décide d'après l'état du dépôt de la racine que la page lit déjà (`default_branch.ref`, la raison `unavailable` de la racine ; aucune route de plus) si le choix est offert (« New Session worktree (from <ref>) ») ou désactivé avec sa raison (état pas encore lu ou illisible, pas de dépôt, dépôt nu, `git` absent, pas de Branche par défaut), et `newSessionRequest` bâtit le corps (`new_worktree: {}` ou `{name}`, sans `cwd`) ; `CwdSelect` reçoit le choix en `children`, si bien que la boîte Run et les autres formulaires qui le partagent ne l'offrent pas ; les `400`, `409` et `422` du serveur s'affichent sous le formulaire (`launchTerminal`), et le nouveau worktree figure dans les choix après le refetch de la page.
 - Reprise et étapes (ticket #117) : `POST /api/terminals` avec `resume` consulte d'abord `workflow_sessions` (index `workflow_sessions_by_session`, jalon 6c ; `workflow_steps_by_session` avant) par `archive::session_workflow` (le dernier Workflow l'emporte, comme le badge), relit le Workflow par son modèle figé (`workflows::view`) et refuse par `409` et un message nommant l'étape (et l'item) et le Workflow (`api::step_writing_session`) quand l'étape, ou l'item, est `running` ou attend l'utilisateur (`execution::waiting_for`) : aucun second processus n'écrit la session d'une étape, on la rouvre depuis son Workflow (`reopen`). Une étape `pending`, `done`, `failed`, `stopped` ou en attente de sa validation se reprend comme avant (session lancée). La vérification précède la lecture de la cible : la session d'une étape en cours n'est pas encore forcément dans l'Archive. La page d'une session affiche ce message sous le formulaire de reprise (`resumeTerminal` traite le `409` comme un refus, pas comme une panne).
 - Terminal d'étape (jalon 6b, spec #109) : un Terminal peut exécuter une étape de Workflow. `LaunchRequest`/`ResumeRequest` portent alors un `step` optionnel (lien `StepLink` `{workflow_id, workflow_name, step_id, item_id}`, `item_id` étant l'item d'une étape répétée (jalon 6c), `Step`, et le prompt pour un lancement) ; c'est un Terminal ordinaire (PTY, vues, rejeu, suivi des fichiers d'état, fermeture, tué à l'arrêt de `serve`) avec trois différences. `TerminalRow.workflow` (forme `SessionWorkflow`) porte le lien, `null` pour tout autre Terminal. Ses sessions ne sont jamais des sessions lancées (celle d'une étape appartient à son Workflow) : ni `RecordLaunchedSession` ni attente de l'écrivain, le Terminal est annoncé tout de suite. Et il prévient son propriétaire par un channel `std::sync::mpsc` donné à `Terminals::start` (`StepEvent { terminal_id, link, kind }`, `kind` = `SessionChanged { session_id }` à chaque session courante, y compris celle du départ si elle est connue, `SourceExited { exit_code }`, `Closed` pour la fermeture et l'arrêt). Le moteur de Workflow tient ce côté réception (`serve` donne le `Receiver` à `Workflows::start`) et ouvre ces Terminaux pour les étapes interactives (section suivante) ; `Terminals::launch_step_blocking` lui sert à le faire depuis son thread, hors de tout contexte async. Les lignes de commande sont des fonctions pures à côté de celles des étapes autonomes (`workflows/args.rs`) : Claude Code neuf `--session-id <uuid> --model … --effort … [--permission-mode …] -- <prompt>`, reprise `--resume <id> --model … --effort … [--permission-mode …]`, oh-my-pi neuf `--model … --thinking … [--approval-mode …] -- <prompt>` (son id de session vient du fichier d'état, ADR 0005), reprise `--resume=<id> --model … --thinking … [--approval-mode …]` ; jamais de `-p`, de `--output-format` ni de `--name`, et pas de `--` sans prompt. Le prompt est le dernier argument, après `--` : `claude` 2.1.286 et `omp` 18.4.8 le respectent en mode interactif (vérifié à la main dans un PTY avec un prompt `--model=bogus …` : il arrive comme premier message et le modèle ne change pas).
+
+### Séquence : lancer une session dans un Terminal et la piloter
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Utilisateur
+    participant WEB as Interface web
+    participant API as API (serve)
+    participant TM as Thread Terminals
+    participant WR as Thread écrivain
+    participant PTY as PTY + CLI de la Source
+    participant SF as Fichier d'état de la Source
+    participant SSE as GET /api/events
+
+    U->>WEB: New session (Source, modèle, nom, répertoire)
+    WEB->>API: POST /api/terminals
+    API->>TM: Request::Launch (répertoire pris dans la liste autorisée)
+    TM->>PTY: démarre la Source sur un PTY (arguments séparés, jamais de shell)
+    opt session connue d'avance (Claude Code, OpenCode, reprise)
+        TM->>WR: RecordLaunchedSession
+        WR-->>TM: ok
+    end
+    TM-->>API: TerminalRow
+    API-->>WEB: 201
+    TM-)SSE: terminal-change
+    WEB->>API: GET /api/terminals/ID/ws (Origin exigé)
+    API->>TM: attache une vue
+    TM-->>WEB: rejeu (tampon de 256 Kio) puis sortie en direct (binaire)
+    U->>WEB: frappe au clavier (xterm.js)
+    WEB->>TM: octets de saisie et messages resize
+    TM->>PTY: écrit sur le PTY
+    loop chaque seconde (Poll)
+        TM->>SF: lit ~/.claude/sessions/PID.json ou terminal-sessions/TTY
+        opt la session courante a changé
+            TM->>WR: RecordLaunchedSession (nouvelle session)
+            TM-)SSE: terminal-change
+        end
+    end
+    Note over TM,PTY: la session elle-même arrive dans l'Archive par la séquence d'indexation
+    U->>WEB: Close
+    WEB->>API: DELETE /api/terminals/ID
+    API->>TM: Request::Close
+    TM->>PTY: SIGHUP, puis SIGKILL après 3 s
+    TM-)WEB: message JSON exit sur le WebSocket
+```
 
 ## Templates de workflow (jalon 5)
 - Un **Template** est un fichier `.encordia/workflows/<nom>.yaml` à la racine d'un dépôt (le nom du fichier sans `.yaml` est le nom du template ; `.yml` et les sous-dossiers sont ignorés) qui décrit un **Workflow** en **Étapes** (`version: 1`, `description` optionnelle, `steps`). Le jalon 5 décrit, valide et affiche ; le jalon 6a le lance (section suivante ; ADR 0006 : chaque étape tourne dans sa propre session).
@@ -153,6 +449,166 @@ L'Archive compare les empreintes que `discover` donne à `raw_files` (`size` et 
 - Archive en schéma v10 (spec #177, ADR 0014) : une migration v9 → v10, en une transaction, lignes conservées (un fichier neuf s'ouvre directement en v10). `workflow_steps` et `workflow_items` gagnent chacun trois colonnes texte nulles : `diff_base` (sha de l'arbre de la base, nul tant que l'unité n'a pas démarré et pour toute ligne migrée), `diff` (le texte brut de `git diff` figé, nul tant que le diff est en direct, avant le démarrage et sans base) et `diff_unavailable` (la raison pour laquelle aucun diff ne peut être donné). Aucune limite de taille. Données utilisateur : l'indexation ne les lit, ne les reconstruit ni ne les supprime.
 - Limites connues : les étapes qui ne dépendent pas l'une de l'autre partagent un seul répertoire, et les items d'une étape répétée non parallèle tournent un à la fois dans ce répertoire ; seuls les items d'une étape parallèle ont chacun leur worktree. Un worktree neuf n'a aucun fichier non suivi du dépôt (sorties de build, dépendances, réglages locaux) : chaque item compile de zéro. La session d'un item ne se reprend plus hors de son Workflow une fois son worktree retiré (les Sources rangent les sessions par répertoire de travail), et un Workflow arrêté puis jamais repris laisse ses Item worktrees sur disque (son Workflow worktree se retire depuis le jalon 6n, une fois le Workflow annulé). `serve --source <une seule>` n'indexe que cette Source, donc refuse (`422`) de lancer un template dont une étape tourne sur une autre Source.
 - Limites connues du diff (jalon 6e) : le diff d'une étape qui partage le répertoire du Workflow avec une étape indépendante peut mêler leurs changements (l'avertissement de chevauchement le signale, sans le résoudre : un worktree par étape reste une question ouverte du jalon 6) ; les modifications que l'utilisateur fait dans son IDE pendant une unité du répertoire du Workflow comptent comme les siennes ; les fichiers ignorés et ceux hors du dépôt sont invisibles ; chaque arbre en direct ou figé laisse des objets libres, non référencés, dans `.git/objects` jusqu'à `git gc` (`gc.pruneExpire`, deux semaines par défaut), donc une unité en direct plus vieille perd sa base (`unavailable`, raison enregistrée au gel) ; un arbre en direct repart d'un index sans données de `stat` (`read-tree HEAD`) et `git add -A` relit donc tous les fichiers suivis à chaque requête et à chaque gel, ce qui peut coûter des secondes sur un gros dépôt (copier l'index du dépôt, qui porte ces données, est l'alternative moins chère écartée pour garder le résultat identique, sauf pour un fichier ignoré ajouté de force) ; aucun diff pour un Workflow d'avant le jalon 6e ; le diff par agent, pour n'importe quelle session, reste le jalon 3c.
+
+### Séquence : valider un template (`template check` et page du template)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Utilisateur
+    participant CLI as encordia template check
+    participant WEB as Interface web
+    participant API as API (serve)
+    participant TPL as template.rs
+    participant FS as Dépôt (.encordia/workflows, skills)
+    participant CORE as encordia-core::workflow
+
+    alt en ligne de commande
+        U->>CLI: template check [--project DIR] [FICHIER]
+        CLI->>TPL: read_templates(dépôt courant)
+    else dans l'interface
+        U->>WEB: page projet, section Templates
+        WEB->>API: GET /api/projects/ID/templates
+        API->>TPL: read_templates(racine du projet)
+    end
+    TPL->>FS: liste *.yaml et les skills disponibles
+    loop chaque fichier
+        TPL->>CORE: check(texte, skills)
+        CORE-->>TPL: Template validé ou toutes ses erreurs (avec ligne)
+    end
+    TPL-->>CLI: sortie par template, code de sortie non nul si invalide
+    TPL-->>API: TemplateRow[] (jamais archivé, relu à chaque requête)
+    API-->>WEB: 200
+```
+
+### Séquence : lancer un Workflow et exécuter une étape autonome avec gate
+
+Le moteur raisonne en unités (une étape, ou un item d'une étape répétée). Le statut du Workflow n'est jamais stocké : il est dérivé des statuts des étapes.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Utilisateur
+    participant WEB as Interface web
+    participant API as API (serve)
+    participant L as launch.rs
+    participant WM as Thread Workflows
+    participant WR as Thread écrivain
+    participant P as Processus de la Source
+    participant H as Thread d'assistance
+    participant DB as Archive
+    participant SSE as GET /api/events
+
+    U->>WEB: Run (template, nom, répertoire, saisies)
+    WEB->>API: POST /api/projects/ID/workflows
+    API->>L: launch_workflow : nom, template relu et valide, Sources, skills, saisies, répertoire
+    L->>WM: Workflows::launch (texte du template figé)
+    WM->>WR: CreateWorkflow (Workflow, étapes, items)
+    WR->>DB: écrit workflows et workflow_steps
+    WM-)SSE: workflow-change
+    API-->>WEB: 201 {id}
+    loop tant qu'une étape peut démarrer (needs faits)
+        WM->>WM: execution::build_prompt (prompt, skills, livrables amont, saisies)
+        WM->>P: lance la Source en mode non interactif (prompt, ou stdin pour OpenCode)
+        WM->>WR: UpdateWorkflowStep (running, session)
+        WM-)SSE: workflow-change
+        P-->>WM: sortie du processus (thread d'attente)
+        WM->>H: lire le livrable
+        H->>WR: IndexNow (la Source de l'étape seulement)
+        WR->>DB: indexe la session
+        H->>DB: relit jusqu'à trouver la session
+        H-->>WM: dernière Réponse marquée (execution::deliverable)
+        alt aucun livrable, code non nul, session introuvable
+            WM->>WR: UpdateWorkflowStep (failed, raison)
+        else étape avec gate
+            WM->>WR: UpdateWorkflowStep (waiting, livrable)
+            WM-)SSE: workflow-change
+            U->>WEB: relit le livrable, Approuver ou Refuser
+            alt Approuver
+                WEB->>API: POST .../steps/ID/approve
+                API->>WM: approve
+                WM->>WR: UpdateWorkflowStep (done)
+            else Refuser avec un commentaire
+                WEB->>API: POST .../steps/ID/refuse
+                API->>WM: refuse(commentaire)
+                WM->>P: reprend la même session avec le commentaire
+                Note over WM,P: nouveau livrable attendu, sinon l'étape échoue
+            end
+        else sans gate
+            WM->>WR: UpdateWorkflowStep (done, livrable)
+        end
+        WM-)SSE: workflow-change
+    end
+    WM->>WR: fin : date de fin (statut dérivé : done, failed ou stopped)
+    SSE-->>WEB: workflow-change, relecture de GET /api/workflows/ID
+```
+
+### Séquence : étape interactive dans un Terminal d'étape
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Utilisateur
+    participant WEB as Interface web
+    participant API as API (serve)
+    participant WM as Thread Workflows
+    participant TM as Thread Terminals
+    participant PTY as PTY + Source
+    participant WR as Thread écrivain
+    participant AI as Indexation (session-change + Agent turn)
+
+    WM->>WM: étape interactive prête (needs faits) : build_prompt
+    WM->>TM: launch_step_blocking (StepLink, prompt, répertoire du Workflow)
+    TM->>PTY: ouvre le Terminal d'étape
+    TM-->>WM: StepEvent SessionChanged
+    WM->>WR: UpdateWorkflowStep (running, session)
+    Note over WM,AI: running tant que l'Agent turn de l'agent principal est en cours
+    AI-->>WM: turn Ended (la Source a fini son tour)
+    WM->>WR: UpdateWorkflowStep (waiting, waiting_for = user)
+    WEB->>API: GET /api/workflows/ID (lien « Open terminal »)
+    U->>WEB: échange avec l'agent dans le Terminal
+    U->>WEB: Step done
+    WEB->>API: POST .../steps/ID/done
+    API->>WM: étape terminée (Manager::complete)
+    WM->>WR: IndexNow
+    WM->>WM: dernière Réponse marquée = livrable
+    alt livrable trouvé
+        WM->>WR: UpdateWorkflowStep (done, livrable)
+        WM->>TM: ferme le Terminal de l'étape
+        API-->>WEB: 204
+    else aucune Réponse marquée
+        API-->>WEB: 409 avec le message du serveur
+    end
+```
+
+### Séquence : étape parallèle (items dans des Item worktrees)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant WM as Thread Workflows
+    participant G as git (git.rs)
+    participant WR as Thread écrivain
+    participant P as Session de l'item
+
+    Note over WM: étape parallel + for_each, au plus --max-parallel-items items actifs (global)
+    loop chaque item prêt, dans la limite des places
+        WM->>G: git worktree add (branche encordia/WORKFLOW/ITEM depuis HEAD)
+        WM->>WR: UpdateWorkflowStep (item running, worktree, branche)
+        WM->>P: lance la session de l'item dans son worktree
+        P-->>WM: fin de l'item
+        WM->>WM: livrable lu, puis gate éventuelle
+        WM->>G: git merge --no-ff dans le répertoire du Workflow
+        alt fusion propre ou rien à fusionner
+            WM->>G: retire le worktree, supprime la branche
+            WM->>WR: UpdateWorkflowStep (item done, merge)
+            WM->>WM: démarre les items qui en dépendent
+        else conflit
+            WM->>G: git merge --abort
+            WM->>P: ouvre une Conflict resolution : la session de l'item fusionne elle-même (jalon 6h)
+        end
+    end
+```
 
 ## Annulation d'un workflow (jalon 6g, ADR 0021, spec #238)
 - Annuler (**Cancel**) ferme un Workflow pour de bon. Le statut `cancelled` est dérivé de `workflows.cancelled_at` (Archive en schéma v13 : une migration v12 → v13 en une transaction, lignes conservées, colonne texte nulle, nulle pour tout Workflow migré ; donnée utilisateur, l'indexation ne la lit, ne la reconstruit ni ne la supprime) et prime sur tout autre : cancelled > stopped > waiting > running > failed > done. Règles pures de `encordia-core::execution` : `WorkflowStatus::Cancelled`, `workflow_status`, `retry_refusal`, `can_retry`, `takeover_refusal` et `can_take_over` prennent l'annulation en paramètre, `RetryRefusal::Cancelled` et `TakeoverRefusal::Cancelled` sont vérifiés avant tout autre refus (même avant `Stopped` : un Workflow annulé après un arrêt a aussi une raison d'arrêt). Aucun nouveau `StepStatus`, `UnitState` ni `StopReason`.
@@ -230,6 +686,53 @@ L'Archive compare les empreintes que `discover` donne à `raw_files` (`size` et 
 - **Vérification d'agent** (10c, tickets #402 et #403, ADR 0046) : `agent_check.rs` lance une session autonome par vérification, avec les arguments d'une étape (`workflows/args.rs`, règles par Source de l'ADR 0026 pour OpenCode) dans la racine du projet, avec un id de session choisi par Encordia pour Claude Code et OpenCode (oh-my-pi nomme le sien sur sa première ligne), sans `timeout` : l'arrêt de `serve`, la pause et le désarmement tuent le groupe de processus. À la sortie, la Source est indexée, la dernière réponse Marked de l'agent principal est lue (`workflows::read_deliverable`) et son bloc `occurrences` passe par `parse_occurrences` ; une sortie non nulle, aucune réponse Marked, aucun bloc ou plusieurs sont des Trigger check failures. Le gestionnaire traite les vérifications d'agent comme celles d'une commande (même `every`, mêmes règles de non-chevauchement et d'arrêt) et un agent a un Baseline check. **La session est hors workflow** : avant de lancer le processus (dès que l'id est connu pour oh-my-pi), `agent_check` envoie `WriterRequest::RecordTriggerCheckSession`, qui écrit la ligne de `trigger_check_sessions` (Source, id, trigger, date) ; la session n'étant dans aucune ligne de `workflow_sessions`, les Stats du projet et l'Activité de l'Accueil la comptent hors workflow (sessions « observed »), elle ne crée aucun Workflow et n'est ni dans la liste des Workflows, ni dans l'Accueil, ni dans la série d'un template. `SessionRow` et `SessionDetail` portent `trigger_check: {project_id, name} | null` (`archive::session_trigger_check`), et `TriggerDetail` donne `check_sessions` (source, id, date, coût de chaque session, du plus récent au plus ancien) et `check_cost`, la somme de leurs coûts par `CostSum` (Recorded avant Estimated, `+?` des appels non tarifés, ADR 0002 et 0017), `null` pour un trigger qui n'est pas un agent ; le coût est relu dans `llm_calls` à chaque lecture du détail.
 - Un Workflow lancé par un trigger est un Workflow ordinaire : même moteur, mêmes statistiques et même coût. Limites connues : des collègues qui arment le même trigger lancent des Workflows en double ; les autres fichiers d'un dossier de skill que `SKILL.md` ne sont pas couverts par l'Arming ; `gh pr checkout` échoue dans un Workflow worktree quand la branche de la PR est extraite ailleurs ; un Workflow terminé pendant une pause ne s'enchaîne pas ; clés et Firings sont gardés pour toujours.
 
+### Séquence : de l'Arming au Workflow lancé par un trigger
+
+Les séquences détaillées par genre (`cron`, `workflow_end`, `command`, `agent`, vérification manuelle) sont dans [`docs/triggers-design.md`](triggers-design.md). Ci-dessous, le fil commun.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Utilisateur
+    participant WEB as Interface web
+    participant API as API (serve)
+    participant TM as Gestionnaire des Triggers
+    participant FS as Dépôt (.encordia/triggers)
+    participant WR as Thread écrivain
+    participant L as launch.rs
+    participant WF as Moteur de Workflows
+
+    U->>WEB: Arm (diff relu, lieu : répertoire ou Workflow worktree)
+    WEB->>API: POST /api/projects/ID/triggers/NOM/arm (empreinte lue)
+    API->>FS: relit trigger, template, SKILL.md, script
+    alt empreinte changée depuis la lecture de la boîte
+        API-->>WEB: 409, rien armé
+    else
+        API->>WR: ArmTrigger (textes acceptés, choix local)
+        API-)TM: trigger-change
+        API-->>WEB: 200 TriggerDetail
+    end
+    loop échéance cron, fin d'un Workflow, ou toutes les every (command, agent), ou Check now
+        TM->>FS: relit les fichiers : empreinte différente ? alors needs_review, rien ne part
+        TM->>TM: capteur : cron_occurrence, workflow_end_occurrence, commande ou session d'agent
+        TM->>WR: RecordTriggerCheck (début et fin, Dernière vérification)
+        TM->>TM: retire les clés consommées, firing::decide (Subjects bloquants)
+        alt Occurrence prête
+            TM->>L: launch_workflow (mêmes contrôles que la route de lancement)
+            alt lancement accepté
+                L->>WF: Workflows::launch
+                TM->>WR: RecordFiring (launched, clés consommées)
+            else refus (skill, Source, répertoire...)
+                TM->>WR: RecordFiring (refused, une fois par raison)
+            end
+        else Subject déjà occupé par un Workflow running ou waiting
+            TM->>WR: RecordFiring (deferred) et Occurrence en attente
+        end
+        TM-)WEB: trigger-change (SSE)
+    end
+    WF-)TM: workflow-change (un Workflow se termine : relance des Occurrences en attente)
+```
+
 ## État du dépôt (jalon 6f, ADR 0015)
 - Le **Repository status** d'un répertoire du projet (sa racine ou un worktree) est lu dans git à chaque requête de la page projet, sur sa propre route, sans table dans l'Archive, sans migration, sans événement SSE et sans cache : une lenteur de git ne retarde jamais le reste de la page. Le module pur `repository` de `encordia-core` (sans I/O, sur le modèle de `diff::parse`) lit des chaînes : `parse_status` (`git status --porcelain=v2 --branch -z --untracked-files=normal` : HEAD, upstream, fichiers) et `parse_counts` (`git rev-list --left-right --count HEAD...<ref>`). Il est tolérant : une ligne d'en-tête ou d'entrée inconnue est ignorée, une sortie vide est un répertoire propre, une sortie illisible de `rev-list` donne `None`. Un upstream sans ligne `# branch.ab` est un upstream disparu (`gone`, compteurs `null`). Un fichier indexé puis modifié donne deux entrées (`staged` et `modified`), un renommage garde son nouveau chemin, `-z` laisse passer espaces et caractères non ASCII, un dossier non suivi est une seule entrée, les fichiers ignorés n'apparaissent jamais et la liste n'est pas plafonnée.
 - `git::Git` gagne des méthodes de lecture (`read_is_work_tree`, `read_status`, `read_operation`, `read_last_commit`, `read_default_branch`), toutes lancées par `git --no-optional-locks` (ni `index.lock`, ni rafraîchissement de l'index : aucune écriture dans l'index, les refs ou les objets, contrairement à `snapshot_tree` du Step diff, ADR 0014), un argument par valeur, jamais de shell. Chaque répertoire a un budget fixe de 5 s (`ReadBudget`, non configurable), partagé par toutes ses commandes : à l'échéance, la commande en cours est tuée avec tout son groupe de processus et le répertoire est `unavailable` avec `git timed out after 5 s`. Les appelants existants (Workflows, Step diff) gardent `Git::run`, sans limite. Encordia ne fait jamais `fetch` : l'avance et le retard se comptent contre les refs distantes locales, telles qu'au dernier fetch, et l'interface nomme toujours la ref comparée.
@@ -239,6 +742,29 @@ L'Archive compare les empreintes que `discover` donne à `raw_files` (`size` et 
 - Limites connues (jalon 6f) : les compteurs datent du dernier fetch (à faire dans un Terminal) ; seul le remote `origin` donne une branche par défaut, non configurable ; les répertoires se lisent à la suite, donc un projet aux nombreux worktrees illisibles peut attendre jusqu'à 5 s par répertoire (la section charge à part, sans retarder la page) ; un worktree dont le répertoire a été supprimé quitte la section comme il quitte « New session » et la boîte Run (`project_worktrees` ne garde que les worktrees existants, y compris ceux du registre du dépôt, dont l'entrée reste jusqu'à `git worktree prune` : `directory <path> does not exist` est la raison d'une racine disparue, ou d'un worktree supprimé entre la liste et sa lecture) ; les modifications faites dans l'IDE n'apparaissent qu'à la lecture suivante (événement, focus de la fenêtre ou « Refresh ») ; l'état du dépôt n'est ni dans la liste des projets, ni dans la boîte Run, ni en commande CLI.
 - Start points (jalon 6j, ADR 0032) : `encordia-core::repository` gagne l'analyse de la sortie d'un seul `git for-each-ref` sur `refs/heads/` (`parse_local_branches` : nom court, commit, upstream — vide quand il n'y en a pas —, `track` (`[ahead N]`, `[behind N]`, `[ahead N, behind M]`, `[gone]` ou vide) et chemin du worktree où la branche est extraite — vide quand elle ne l'est nulle part ; tolérante : une ligne illisible est ignorée) et la règle pure `start_point(branche, fichiers_non_commités)` qui rend le type `StartPoint { ref, commit, clean, reason }` (exporté par ts-rs ; `reason` seulement quand la branche n'est pas propre). Une **Clean branch** a un upstream, n'est ni en avance ni en retard sur lui (au dernier fetch) et n'a aucun fichier non commité (au sens du Repository status : indexé, modifié, non suivi non ignoré, en conflit) là où elle est extraite, s'il y en a un. Raisons, dans l'ordre des contrôles : `no upstream`, `upstream <upstream> is gone`, `<n> ahead of <upstream>`, `<n> behind <upstream>` ou `<a> ahead, <b> behind <upstream>`, `uncommitted files in <dir>`. La Default branch est un Start point toujours propre (`ref` : son nom court sans `refs/remotes/`).
 - Route `GET /api/projects/{id}/start-points` (`api::project_start_points`, même jeton, mêmes en-têtes `Origin` et `Host`, lecture seule) : `StartPoint[]`, la Default branch d'abord quand le dépôt en a une (la règle du Repository status, `Git::default_branch_ref`), puis chaque branche locale par nom. Lue dans git à chaque requête (`repository::read_start_points`, dans `spawn_blocking`, aucune table, aucun événement SSE, aucun cache), tout en `git --no-optional-locks` sous un budget unique de 5 s pour la requête (git tué à l'échéance, comme `run_read`) : un `for-each-ref`, puis un `status --porcelain=v2` par répertoire distinct où une branche est extraite ; un répertoire qui n'existe plus (worktree élagable) compte pour aucun fichier non commité. Jamais de `fetch` : « propre » vaut au dernier fetch, comme les compteurs du Repository status. `404` pour `none` et un id inconnu ; `200 []` sans racine, sans dépôt git, sans `git` sur le `PATH` ou pour une racine qui n'est pas un working tree (la raison que le web affiche vient du Repository status de la racine) ; `500` avec le message de git quand une commande échoue ou que le budget expire, et quand l'Archive ne se lit pas. La même fonction sert la route et le contrôle du lancement : la page et le serveur jugent un Start point par une seule règle.
+
+### Séquence : lire l'état du dépôt et le Step diff (git en lecture seule)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant WEB as Interface web
+    participant API as API (serve)
+    participant DB as Archive (lecture seule)
+    participant G as git::Git (spawn_blocking)
+
+    WEB->>API: GET /api/projects/ID/repository
+    API->>DB: racine et worktrees du projet (project_worktrees)
+    loop chaque répertoire, budget de 5 s
+        API->>G: git --no-optional-locks status --porcelain=v2 --branch -z
+        API->>G: rev-list --left-right --count HEAD...origin/BRANCHE
+        Note over API,G: jamais de fetch, jamais d'écriture , dépassement : git tué, répertoire unavailable
+        G-->>API: sorties brutes
+        API->>API: repository::parse_status, parse_counts (tolérants)
+    end
+    API-->>WEB: RepositoryStatus[]
+    Note over WEB: relu sur session-change, terminal-change, workflow-change du projet, resync, retour du focus, bouton Refresh
+```
 
 ## Remplissage du contexte (jalon 6 bis, ADR 0016)
 - La **Context size** d'un agent est `input + cache read + cache write` de son dernier appel LLM de taille non nulle, dans l'ordre du fichier ; jamais sommée (les totaux de l'ADR 0001 mesurent ce qui a été facturé, pas ce que le modèle voit, et ne changent pas). `encordia-core::model` gagne `ContextSize { tokens, model, provider }` (exporté par ts-rs) et `Agent.context: Option<ContextSize>`, `None` sans appel qualifiant ; `Usage`, `TimelineEntry`, `Session` et `SourceAdapter` ne changent pas. Aucune table de l'Archive, aucune migration : la valeur est recalculée à chaque lecture des lignes brutes.
@@ -277,6 +803,32 @@ Le jalon 7 livre en trois features (spec #214) ; cette section décrit ce que ch
 - `GET /api/projects/{id}/stats` rend `cost_points`, `time_points` et `templates`. Les points sont des **buckets de 15 minutes UTC** (`stats::BUCKET_SECONDS`, `at` est le début du bucket, les buckets vides sont omis) : tout décalage horaire réel est un multiple de 15 minutes, le navigateur regroupe donc exactement par jour, semaine ISO ou mois locaux sans que le serveur connaisse son fuseau. `stats::cost_points` somme le coût de chaque appel (règle de prix du cœur, historique de prix du serveur) par bucket de son début, « dans un Workflow » (la session est dans `workflow_sessions`) ou non, modèle et fournisseur. `stats::time_points` coupe la fenêtre de chaque Workflow aux buckets qu'elle rencontre et calcule dans chaque morceau l'Active time et le Waiting time par cause avec les règles de `waiting_time` (la somme des buckets d'un Workflow est donc son propre chiffre) ; un Workflow qui n'est pas fini va jusqu'à maintenant. `templates` liste les noms de template qui ont des Workflows, par nom, avec leur nombre, le coût du dernier et `in_repository` (le fichier existe encore). Lecture seule, sans table ni événement SSE.
 - Interface : Recharts dessine tous les graphiques ; le regroupement, les séries et les échelles sont des fonctions pures de `web/src/lib`, testées avec Vitest. Les tests de rendu des onglets (`renderToStaticMarkup`) ne vérifient que le texte autour des graphiques (sélecteurs, compteurs, notes, liens) : Recharts ne dessine rien hors d'un navigateur, et le dessin n'est pas testé. `costPeriods.ts` groupe les points par jour, semaine (ISO, lundi en premier) ou mois dans le fuseau du navigateur, sans arithmétique sur les timestamps (un jour de 23 ou 25 heures reste un jour), empile le coût « dans / hors Workflow », par modèle ou par type de token (`groupCostPoints`) et additionne l'Active et le Waiting time par période (`groupTimePoints`). `templateSeries.ts` porte la série d'un template : la plage « Last 20 / 50 / All », les séries par étape avec des trous, les barres de « Cost per workflow » empilées par étape, par modèle ou par type de token (`costChart`), celles de « Time per workflow », Active et Waiting time, celui-ci découpé par cause sur demande (`timeChart`), les lignes de la vue « Per step », chacune à sa propre échelle, avec la métrique choisie (Cost, Active, Waiting, Rework, Peak context, Cache hit) et les compteurs d'échecs, de relances, de reprises en main et de refus de gate de l'étape (`stepRows`), les marques de changement de template et le style d'un point selon le statut. `costSeries.ts` porte ce que partagent les graphiques de coût et l'onglet Usage (les types de token, les modèles du plus cher au moins cher) et `WorkflowChartParts.tsx` ce que partagent les graphiques de l'onglet Workflows (le point d'un Workflow, les marques de changement, l'en-tête de son infobulle). La page projet a les onglets « Overview » et « Stats » (`?tab=stats`, `projectTab.ts` ; « No project » n'a pas d'onglet) : l'onglet Stats (`ProjectStatsTab`) montre le coût dans le temps, le temps des Workflows et la liste des templates qui ont des Workflows, chacun avec un lien vers son onglet Workflows. La page d'un template a les onglets « Steps » et « Workflows » (`?tab=workflows`, `templateTab.ts`, `TemplateWorkflowsTab` : « Cost per workflow », « Time per workflow », puis « Per step », `TemplateStepRows`) ; un template que seule l'Archive connaît affiche « no longer in the repository », son dernier template figé et pas de bouton Run. Les trois pages à onglets partagent la barre `Tabs` et `useTabParam` (l'onglet par défaut hors de l'URL). L'onglet Usage d'une étape ou d'un item dessine la courbe de contexte (`ContextCurve`) ; l'en-tête de la page d'un Workflow montre `WorkflowStats`. Les requêtes Stats et Workflows ne se lisent que lorsque leur onglet est affiché et se rafraîchissent sur `session-change`, sur `workflow-change` du projet et sur `resync`, sans annuler ni doubler une lecture en cours (comme `projectKeys.repository`).
 
+### Séquence : coûts et statistiques d'un projet ou d'un Workflow
+
+Les coûts ne sont jamais stockés : ils sont recalculés à chaque lecture avec la table de prix en vigueur à la date de chaque appel.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant PR as prices.rs
+    participant LL as LiteLLM (réseau)
+    participant WEB as Interface web
+    participant API as API (serve)
+    participant DB as Archive (lecture seule)
+    participant CORE as encordia-core (pricing, stats)
+
+    Note over PR,LL: au démarrage de serve : table en cache ou téléchargée, historique PriceHistory
+    PR->>LL: télécharge la table (sauf --prices FICHIER)
+    LL-->>PR: prix par modèle
+    WEB->>API: GET /api/projects/ID/stats (ou /api/stats, détail d'un Workflow)
+    API->>DB: agents, appels LLM (LlmCallUsage), étapes, sessions, dates
+    API->>CORE: call_costs : coût enregistré s'il est complet, sinon price_at(modèle, date de l'appel)
+    CORE-->>API: CostSum (montant, estimé ?, appels inconnus)
+    API->>CORE: agrégation par étape, par modèle, par type de token, Cache hit rate
+    CORE-->>API: séries et totaux
+    API-->>WEB: JSON (le front n'a aucune règle de prix)
+```
+
 ## Page d'accueil (jalon 4a, ADR 0034 et 0035, spec #344)
 La **Home** (`/`) couvre tous les projets : les Workflows en cours et l'**Activity** d'une **Period** de 7 ou 30 jours. La liste des projets est passée de `/` à `/projects` (`?hidden=1` y montre les projets masqués) et le menu devient « Home · Projects · Sessions » (`Layout`, une barre latérale depuis le jalon 11 : Projects est actif sur `/projects` et sous `/projects/…`, Home seulement sur `/`). La ligne du jalon 3 bis a (liste des projets à `/`) est de l'histoire et n'est pas réécrite. Lecture seule : aucune migration, aucune table, aucun événement SSE, aucun nouveau type de modèle.
 - **`GET /api/workflows[?status=<liste>]`** (`api::list_all_workflows`, même jeton, mêmes en-têtes `Origin` et `Host` que toute route `/api`) : les Workflows des projets **non masqués** (`archive::list_visible_workflows`, une transaction de lecture, chaque Workflow avec la racine de son projet), chacun lu par `workflows::view` pour que son statut dérivé (`cancelled` d'abord), son `elapsed_ms` et son `cost` (le Step cost) soient ceux de l'en-tête de la page du Workflow (`workflow_stats`). `status` est une liste de noms séparés par des virgules parmi `running`, `waiting`, `failed`, `stopped`, `done`, `cancelled` ; sans paramètre, tous les statuts ; un nom inconnu donne `400` avec le premier fautif et la liste attendue (`unknown workflow status "x" (expected one of: …)`). Ordre : `waiting`, `running`, `stopped`, puis les autres, le plus récemment lancé d'abord dans chaque groupe (le tri est stable sur l'ordre de l'Archive). Une ligne (`InProgressWorkflowRow`) porte `id`, `name`, `template_name`, `status`, `project: {id, name}` (`name` : le dernier segment de la racine), `started_at`, `waiting` (les unités en attente, `{step_id, item_id, waiting_for: "gate" | "user"}`, par `execution::waiting_for`), `running` (`{step_id, item_id}`), `stopped` (`{reason: "user" | "serve", at}` seulement pour un Workflow `stopped`, sinon `null`), `elapsed_ms` et `cost`. Les unités sont dans l'ordre du template puis, pour une étape répétée, l'ordre d'exécution des items (`execution::item_order`) ; `item_id` est `null` pour une étape qui ne se répète pas. Le web demande `?status=running,waiting,stopped`.
@@ -311,6 +863,55 @@ Encordia montre, **à titre purement indicatif**, l'état instantané de la **Su
 - **Web.** `Layout` ajoute un bouton « Subscriptions » en bas de la barre latérale, sur toutes les pages (`SubscriptionsControl`, jauge de la limite la plus chargée sous son libellé depuis le jalon 11), qui ouvre `SubscriptionsDialog` dans la coque `Dialog` : fermer la modale laisse la page telle quelle. Une ligne par `SubscriptionRow` (une liste vide dit qu'il n'y a rien à suivre) : `sourceLabel`, le compte (email, organisation, type), le canal, « as of <heure> », les jauges ou « unknown: <raison> », et l'interrupteur « Track subscription », éteint par défaut. Activer le canal jeton (OpenCode) passe d'abord par une confirmation (`ConfirmDialog`) qui dit ce que Encordia fera (`OPENCODE_TRACKING_CONSENT` : il lit le jeton d'accès Claude OAuth d'OpenCode dans `opencode.db` à chaque relève et l'envoie à `api.anthropic.com/api/oauth/usage` et `/api/oauth/profile`, le texte de l'User Story 27 complété du profil que nomme la section Privacy ; jamais stocké, renouvelé ni écrit) ; annuler n'envoie rien. Activer le canal cache et éteindre n'importe quelle Source se font sans confirmation (`subscriptionTracking.ts`, règle pure). À son ouverture, la modale lit `GET /api/subscriptions?refresh=1`. `SubscriptionGauges`, partagé par la modale et la Home, dans l'esprit de `ContextGauge` : une barre fine par limite, en pourcentage pour une fenêtre et en montant et devise pour une dépense (« $352.63 / $400.00 »), avec l'heure de remise à zéro quand il y en a une, colorée par les tiers de `contextGauge` (sur la fraction utilisée) ; une limite `reset_since` est grisée, sans chiffre, avec « reset since <heure>, no newer measurement ». Les textes (« unknown: <raison> », « measuring… », les heures dans le fuseau du navigateur) sont des règles pures de `web/src/lib/subscriptions.ts`, testées avec Vitest. `HomePage` ajoute un bloc « Subscriptions » (`HomeSubscriptions`) **après « Top projects by cost »**, pour ne rien déplacer de 4a : les mêmes jauges, pour les seules Tracked Sources, absent quand aucune n'est suivie ; la Home lit la route sans `refresh`.
 - **Rafraîchissement en direct** (`live.ts`). `lib/api.ts` porte `fetchSubscriptions(refresh?)`, `setSourceTracked(source, tracked)` et la clé `subscriptionKeys.list()` (`['subscriptions']`, `SUBSCRIPTION_KEY_ROOT`), partagée par la modale et la Home. Seuls `subscription-change`, `resync` et la reconnexion l'invalident, par `invalidateWithoutCancelling` (une lecture en cours n'est ni annulée ni doublée) ; aucun autre événement ne la touche, et un `subscription-change` ne touche aucune autre clé. Pas de minuterie dans le navigateur : un `reset_since` n'apparaît qu'à la relecture suivante.
 - Limites connues : OpenCode n'est à jour que si OpenCode a tourné dans les dernières heures (son jeton expire, Encordia ne le renouvelle pas) ; l'endpoint d'usage d'Anthropic n'est pas documenté et peut changer ou refuser Encordia (la Source est alors « unknown », sans contournement) ; le risque de politique d'usage d'Anthropic sur les jetons d'abonnement est accepté pour la seule lecture de l'usage, sur opt-in avec consentement explicite (ADR 0036) ; un seul compte par Source (une Source utilisée sur plusieurs comptes ne montre que le compte courant) et un même compte suivi par deux Sources apparaît deux fois (ADR 0038) ; aucun historique des mesures (ADR 0037) ; la part du quota consommée par une session, une étape ou un Workflow n'est pas mesurée.
+
+### Séquence : suivre une Subscription
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Utilisateur
+    participant WEB as Interface web
+    participant API as API (serve)
+    participant WR as Thread écrivain
+    participant SB as Thread Subscriptions
+    participant CJ as ~/.claude.json
+    participant OC as opencode.db (lecture seule)
+    participant AN as api.anthropic.com
+    participant SSE as GET /api/events
+
+    U->>WEB: ouvre la modale Subscriptions
+    WEB->>API: GET /api/subscriptions?refresh=1
+    API-->>WEB: lignes, règles de fraîcheur appliquées à l'heure de la requête
+    API-)SB: Refresh (sans attendre)
+    U->>WEB: Track subscription
+    opt canal jeton (OpenCode) : consentement
+        WEB->>U: ConfirmDialog (jeton lu, envoyé à Anthropic, jamais stocké)
+    end
+    WEB->>API: PUT /api/subscriptions/SOURCE {tracked: true}
+    API->>WR: SetSourceTracked
+    API->>SB: SetTracked (mesure aussitôt)
+    API-)SSE: subscription-change
+    alt canal cache (Claude Code), toutes les 60 s
+        SB->>CJ: lit cachedUsageUtilization (jamais le Trousseau, jamais le réseau)
+        CJ-->>SB: mesure et date fetchedAtMs
+    else canal jeton (OpenCode), au démarrage puis toutes les 5 min
+        SB->>OC: lit la ligne credential « Claude OAuth » (access, expires)
+        alt jeton expiré
+            SB-->>SB: aucun appel : token_expired
+        else
+            SB->>AN: GET /api/oauth/usage (Bearer, User-Agent encordia)
+            AN-->>SB: 200 limites, ou 401 403 (refused), 429 (Retry-After)
+            opt nouveau jeton (expires a changé)
+                SB->>AN: GET /api/oauth/profile
+            end
+        end
+    end
+    SB-)SSE: subscription-change (seulement si ce que l'utilisateur voit change)
+    SSE-->>WEB: invalide ['subscriptions']
+    WEB->>API: GET /api/subscriptions
+    API->>SB: Measurements (en mémoire seulement)
+    API-->>WEB: SubscriptionRow[]
+```
 
 ## Interface (TypeScript)
 
