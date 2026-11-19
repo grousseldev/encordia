@@ -1,0 +1,58 @@
+version: 1
+description: Cut a release locally (version bump, tag, host build, tar.gz and sha256 in dist/), then publish it to GitHub after an explicit go; no CI minutes used
+inputs:
+  - id: version
+    question: The version to release (semver, without the leading v, for example 0.1.1)
+steps:
+  - id: preflight
+    source: opencode
+    model: anthropic/claude-haiku-5-5
+    effort: low
+    skills: [workflow-step, preflight]
+    interactive: false
+    permissions: all
+    prompt: |
+      Run the preflight with the tests, so that later failures are ours:
+      .agents/skills/preflight/preflight.sh --tests
+    deliverable: The preflight report.
+
+  - id: release
+    needs: [preflight]
+    source: opencode
+    model: anthropic/claude-sonnet-5-5
+    effort: low
+    skills: [workflow-step]
+    interactive: false
+    permissions: all
+    gate: true
+    prompt: |
+      Cut the release {{version}} by running, from the repository root:
+      scripts/release.sh {{version}}
+
+      The script is deterministic and stops at its first error: when it
+      fails, change nothing by hand, answer BLOQUÉ with its error. It
+      pushes nothing. Never push, never create the GitHub Release here.
+    deliverable: |
+      Sections: Tag, Commit (sha), Archive (path), Sha256 (path and the
+      checksum line), Publication (the three publish commands the script
+      prints).
+
+  - id: publish
+    needs: [release]
+    source: opencode
+    model: anthropic/claude-sonnet-5-5
+    effort: low
+    skills: [workflow-step]
+    interactive: true
+    permissions: default
+    prompt: |
+      Publish the release {{version}} from the release deliverable. First
+      show the maintainer the tag, the commit, the archive and its sha256,
+      and ask for an explicit go. Without that go, push nothing and create
+      nothing. After the go, run in this order, stopping at the first error:
+      1. git push origin HEAD:refs/heads/main
+      2. git push origin v{{version}}
+      3. gh release create v{{version}} <archive> <archive>.sha256
+         --title v{{version}} --generate-notes
+      Then check the release with gh release view v{{version}}.
+    deliverable: The pushed commit and tag, and the GitHub Release URL.

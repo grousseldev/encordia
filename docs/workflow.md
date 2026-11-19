@@ -199,4 +199,13 @@ Pour la refaire (changer de tracker par exemple), réinstaller temporairement `s
   deux sur OpenCode : `opencode` doit être dans le `PATH` de `serve`, et
   `serve` doit indexer OpenCode (c'est le cas par défaut ; avec
   `--source omp` ou `--source claude-code`, le lancement répond `422`).
+- Release : le template `release` (`.encordia/workflows/release.yaml`),
+  lancé depuis Encordia avec la version (semver, sans `v`). Preflight avec
+  les tests, puis `scripts/release.sh <version>` (validation) : arbre propre,
+  HEAD égal à `origin/main`, tag absent en local et sur `origin`, version
+  dans `Cargo.toml`, commit `chore(release): v<version>`, tag annoté, build
+  du front et du binaire, `dist/encordia-v<version>-<cible>.tar.gz` et son
+  `.sha256` (cible de la machine seulement). Le script ne pousse rien : l'étape
+  interactive `publish` pousse `main` et le tag puis crée la GitHub Release
+  avec l'archive, seulement après le feu vert explicite du mainteneur.
 - Petite correction évidente : pas besoin de workflow, une branche + PR suffit.

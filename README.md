@@ -88,7 +88,20 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
 
 ## Install
 
-Prerequisites:
+**From a GitHub Release** (no Rust or Node needed; macOS and Linux, the
+archive is built for the machine that cut the release). Download
+`encordia-v<version>-<target>.tar.gz` and its `.sha256` from the
+[Releases](https://github.com/grousseldev/vibetrace/releases) page, then:
+
+```sh
+shasum -a 256 -c encordia-v<version>-<target>.tar.gz.sha256
+tar -xzf encordia-v<version>-<target>.tar.gz
+mv encordia-v<version>-<target>/encordia ~/.local/bin/   # a directory on your PATH
+xattr -d com.apple.quarantine ~/.local/bin/encordia      # macOS only
+encordia --version
+```
+
+**From source.** Prerequisites:
 
 - Rust stable, 1.89 or later ([rustup](https://rustup.rs));
 - Node 22 and npm: the web front is built first, then embedded in the binary;
@@ -121,6 +134,13 @@ cargo install --path crates/encordia --locked
 
 `cargo install` alone refuses the build until `web/dist` exists, so the front
 always comes first. Check it with `encordia --version`.
+
+**Releasing.** The `release` template (`.encordia/workflows/release.yaml`)
+runs `scripts/release.sh <version>`: it checks that the tree is clean and at
+`origin/main`, bumps the version, commits `chore(release): v<version>`, tags
+it, builds the front and the binary, and writes `dist/encordia-v<version>-<target>.tar.gz`
+and its `.sha256`. It pushes nothing; the `publish` step pushes the commit
+and the tag and creates the GitHub Release only after your explicit go.
 
 **Update.** `git pull`, then run `scripts/install.sh` again. Your Archive and
 access token are kept.
