@@ -31,7 +31,7 @@ steps:
 
       The script is deterministic and stops at its first error: when it
       fails, change nothing by hand, answer BLOQUÉ with its error. It
-      pushes nothing. Never push, never create the GitHub Release here.
+      pushes nothing. Never create the GitHub Release here.
     deliverable: |
       Sections: Tag, Commit (sha), Fichier tar.gz (path), Empreinte sha256
       (path and the checksum line), Publication (the three publish
