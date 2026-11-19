@@ -10,6 +10,8 @@
 
 set -eu
 
+MIN_NODE_MAJOR=22
+
 die() {
   echo "release.sh: error: $*" >&2
   exit 1
@@ -41,6 +43,16 @@ echo "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-
 for tool in git cargo npm node rustc tar shasum; do
   have "$tool" || die "$tool was not found on the PATH"
 done
+
+node_version=$(node --version) || die "could not run node --version"
+node_major=${node_version#v}
+node_major=${node_major%%.*}
+case "$node_major" in
+  '' | *[!0-9]*) die "could not read the Node version from '$node_version'" ;;
+esac
+if [ "$node_major" -lt "$MIN_NODE_MAJOR" ]; then
+  die "Node $MIN_NODE_MAJOR or later is required, found $node_version"
+fi
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
