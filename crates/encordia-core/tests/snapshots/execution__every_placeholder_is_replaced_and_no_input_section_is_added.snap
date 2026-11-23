@@ -1,11 +1,11 @@
 ---
 source: crates/encordia-core/tests/execution.rs
-expression: "build_prompt(&step, &[], &deliverables, false, None, Some(\"a dark mode\"))"
+expression: "build_prompt(&step, &PromptContext\n{\n    deliverables: deliverables.to_vec(), input:\n    Some(\"a dark mode\".to_string()), ..PromptContext::default()\n})"
 ---
+Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.
+
 Grill me on a dark mode.
 Again, a dark mode, then a dark modea dark mode.
-
-Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.
 
 ## Deliverables of previous steps
 

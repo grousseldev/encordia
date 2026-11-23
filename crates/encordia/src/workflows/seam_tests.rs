@@ -1624,7 +1624,7 @@ async fn an_autonomous_opencode_step_runs_to_done_on_the_session_encordia_chose_
         echoed_prompt(&text),
         echoed_prompt(&deliverable(&detail, "twin"))
     );
-    assert!(echoed_prompt(&text).starts_with("Build it."), "{text}");
+    assert!(step_part(&text).starts_with("Build it."), "{text}");
     assert!(
         deliverable(&detail, "review").contains(&format!("### build\n\n{text}")),
         "the Deliverable is handed on"
@@ -1654,7 +1654,7 @@ async fn a_prompt_that_starts_with_a_dash_or_holds_quotes_reaches_opencode_on_st
     assert_eq!(detail["status"], "done", "{detail:#}");
     let text = deliverable(&detail, "build");
     assert!(
-        echoed_prompt(&text).starts_with("--model=x it's \"quoted\""),
+        step_part(&text).starts_with("--model=x it's \"quoted\""),
         "{text}"
     );
 }
@@ -1776,13 +1776,13 @@ async fn a_chain_of_two_steps_hands_the_first_deliverable_to_the_second_on_each_
         };
         assert!(spec.starts_with(&flags), "{spec}");
         assert!(spec.contains(&format!("\ncwd:{repo}\n")), "{spec}");
-        assert!(spec.contains("\nprompt:\nWrite the spec.\n"), "{spec}");
+        assert!(spec.contains("\n\nWrite the spec.\n"), "{spec}");
         assert!(spec.contains("`.agents/skills/tdd/SKILL.md`"), "{spec}");
 
         // The second step's prompt holds the first's deliverable, verbatim,
         // under the first step's heading.
         let tickets = deliverable(&detail, "second");
-        assert!(tickets.contains("\nprompt:\nSplit it.\n"), "{tickets}");
+        assert!(tickets.contains("\n\nSplit it.\n"), "{tickets}");
         assert!(
             tickets.contains(&format!("### first\n\n{spec}")),
             "{tickets}"
@@ -1790,8 +1790,72 @@ async fn a_chain_of_two_steps_hands_the_first_deliverable_to_the_second_on_each_
     }
 }
 
+/// The heading and the text `write_skill` gives the skill `tdd`, then the
+/// step's own part: what an echoed prompt holds in that order.
+fn assert_skill_before_the_step_part(echoed: &str, step_prompt: &str) {
+    let prompt = echoed_prompt(echoed);
+    let skill = prompt
+        .find("# Skill `.agents/skills/tdd/SKILL.md`\n\n# skill\n\n# Step\n\n")
+        .unwrap_or_else(|| panic!("no Inlined skill in {echoed:?}"));
+    let instruction = prompt.find("Give this session's deliverable").unwrap();
+    let step = prompt.find(step_prompt).unwrap();
+    assert!(skill < instruction && instruction < step, "{echoed:?}");
+    assert!(!prompt.contains("Read and follow"), "{echoed:?}");
+}
+
 #[tokio::test]
-async fn a_later_step_gets_the_skill_resolved_at_launch_even_once_it_is_deleted() {
+async fn a_prompt_holds_the_text_of_its_skills_before_the_steps_own_prompt() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("auto", "omp", "Write the spec.", "skills: [tdd]"),
+            tui_step(
+                "talk",
+                "omp",
+                "Talk it over.",
+                "needs: [auto]\nskills: [tdd]",
+            ),
+        ])
+        .await;
+    let detail = setup
+        .wait_for(id, "talk to wait", |detail| {
+            row(detail, "talk")["status"] == "waiting"
+        })
+        .await;
+
+    assert_skill_before_the_step_part(&deliverable(&detail, "auto"), "Write the spec.");
+    let replies = setup.replies("omp", &session_id(&detail, "talk"), 1).await;
+    assert_skill_before_the_step_part(replies.last().unwrap(), "Talk it over.");
+}
+
+#[tokio::test]
+async fn the_prompt_of_an_item_holds_the_text_of_the_skills_of_its_step_first() {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1")]);
+    let marker = setup.reply_marker("items", &block);
+    let id = setup
+        .run(&[
+            step_with("tickets", "omp", &format!("do tickets {marker}"), ""),
+            step_with(
+                "implement",
+                "omp",
+                "do implement",
+                "for_each: tickets\nskills: [tdd]",
+            ),
+        ])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let item = item_row(&detail, "implement", "t1")["deliverable"]
+        .as_str()
+        .unwrap();
+    assert_skill_before_the_step_part(item, "do implement");
+}
+
+#[tokio::test]
+async fn a_later_step_whose_skill_became_unreadable_fails_naming_it_and_a_retry_reads_it_again() {
     let setup = Setup::faked().await;
     let id = setup
         .run(&[
@@ -1805,15 +1869,33 @@ async fn a_later_step_gets_the_skill_resolved_at_launch_even_once_it_is_deleted(
         ])
         .await;
     setup.waiting(id, "first").await;
-    std::fs::remove_dir_all(setup.repo.join(".agents/skills/tdd")).unwrap();
+    let skill = setup.repo.join(".agents/skills/tdd/SKILL.md");
+    std::fs::write(&skill, [0xff, 0xfe, 0xfd]).unwrap();
 
     let (status, body) = setup.approve(id, "first").await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 
     let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    let second = row(&detail, "second");
+    assert_eq!(second["status"], "failed", "{detail:#}");
+    let failure = second["failure"].as_str().unwrap();
+    assert!(
+        failure.starts_with("skill tdd: cannot read .agents/skills/tdd/SKILL.md: "),
+        "{failure}"
+    );
+    assert_eq!(second["session"], Value::Null, "{detail:#}");
+
+    // Fixed, the step is retried on the text as it is now.
+    std::fs::write(&skill, "# fixed\n").unwrap();
+    let (status, body) = setup.retry(id, "second").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
     assert_eq!(detail["status"], "done", "{detail:#}");
-    let second = deliverable(&detail, "second");
-    assert!(second.contains("`.agents/skills/tdd/SKILL.md`"), "{second}");
+    assert!(
+        echoed_prompt(&deliverable(&detail, "second")).contains("# fixed"),
+        "{detail:#}"
+    );
 }
 
 #[tokio::test]
@@ -1988,8 +2070,8 @@ async fn a_prompt_that_starts_with_a_dash_reaches_each_source_as_a_prompt() {
     let detail = setup.finished(id).await;
 
     assert_eq!(detail["status"], "done", "{detail:#}");
-    assert!(deliverable(&detail, "omp").contains("\nprompt:\n--model=x starts with dashes\n"));
-    assert!(deliverable(&detail, "claude").contains("\nprompt:\n-p starts with a dash\n"));
+    assert!(deliverable(&detail, "omp").contains("\n\n--model=x starts with dashes\n"));
+    assert!(deliverable(&detail, "claude").contains("\n\n-p starts with a dash\n"));
 }
 
 #[tokio::test]
@@ -2512,7 +2594,7 @@ async fn an_effort_opencode_does_not_know_runs_the_step_again_on_the_same_sessio
         "{text}"
     );
     assert!(
-        echoed_prompt(&text).starts_with("Build it. FAKE_NO_VARIANT"),
+        step_part(&text).starts_with("Build it. FAKE_NO_VARIANT"),
         "{text}"
     );
     // One session, one reply: nothing of the refused run is in the Archive.
@@ -4257,7 +4339,7 @@ async fn an_interactive_step_opens_in_a_terminal_once_its_needs_are_done_and_the
         // for an interactive session (no print flags).
         let replies = setup.replies(source, &session, 1).await;
         let reply = replies.last().unwrap();
-        assert!(reply.contains("prompt:\nTalk it over."), "{reply}");
+        assert!(reply.contains("\n\nTalk it over."), "{reply}");
         assert!(reply.contains("Write the spec."), "{reply}");
         let flags = match source {
             "omp" => "args: --model m-talk --thinking low\ncwd:".to_string(),
@@ -4886,7 +4968,7 @@ async fn step_done_works_after_the_source_exited_and_ends_the_workflow() {
             talk["deliverable"]
                 .as_str()
                 .unwrap()
-                .contains("prompt:\nTalk it over."),
+                .contains("\n\nTalk it over."),
             "{source}: {talk}"
         );
         assert!(detail["ended_at"].is_string(), "{source}");
@@ -4918,7 +5000,7 @@ async fn step_done_works_after_the_terminal_was_closed() {
     let detail = setup.finished(id).await;
     assert_eq!(detail["status"], "done");
     assert!(
-        deliverable(&detail, "talk").contains("prompt:\nTalk it over."),
+        deliverable(&detail, "talk").contains("\n\nTalk it over."),
         "{detail:#}"
     );
 }
@@ -6374,7 +6456,7 @@ async fn a_repeated_step_runs_one_session_per_item_in_the_order_their_needs_allo
             "{text}"
         );
         assert!(text.contains(&format!("\ncwd:{repo}\n")), "{text}");
-        assert!(text.contains("\nprompt:\ndo implement\n"), "{text}");
+        assert!(text.contains("\n\ndo implement\n"), "{text}");
         assert!(
             text.contains(&format!("### tickets\n\n{tickets}\n\n## Item {item}")),
             "{text}"
@@ -7541,7 +7623,7 @@ async fn an_interactive_repeated_step_opens_one_terminal_per_item_and_step_done_
         assert_eq!(setup.terminal_count().await, 1, "{source}");
         let replies = setup.replies(source, &first_session, 1).await;
         let reply = replies.last().unwrap();
-        assert!(reply.contains("prompt:\ndo implement"), "{reply}");
+        assert!(reply.contains("\n\ndo implement"), "{reply}");
         assert!(
             reply.contains(&format!("### tickets\n\n{}", block.trim_end())),
             "{reply}"
@@ -8305,10 +8387,7 @@ async fn retry_of_a_failed_step_runs_it_again_in_a_new_session_keeps_the_failed_
         );
         // A new session built from the step's prompt, never a resume.
         let text = deliverable(&detail, "draft");
-        assert!(
-            text.contains("prompt:\nFAKE_FAIL_UNTIL="),
-            "{source}: {text}"
-        );
+        assert!(text.contains("\n\nFAKE_FAIL_UNTIL="), "{source}: {text}");
         assert!(text.contains("Write."), "{source}: {text}");
         assert!(!text.contains("--resume"), "{source}: {text}");
         // The new session is the one encordia chose, for the Sources that
@@ -10010,6 +10089,15 @@ fn echoed_prompt(reply: &str) -> &str {
     prompt.strip_suffix("\n</deliverable>").unwrap_or(prompt)
 }
 
+/// The step's own part of an echoed prompt: everything after the deliverable
+/// instruction that follows the Inlined skills.
+fn step_part(reply: &str) -> &str {
+    let (_, after) = echoed_prompt(reply)
+        .split_once("steps that come next.\n\n")
+        .unwrap_or_else(|| panic!("no deliverable instruction in {reply:?}"));
+    after
+}
+
 impl Setup {
     /// Writes the template `flow` made of `steps` and launches it with
     /// `inputs` (an object from step id to text).
@@ -10047,7 +10135,7 @@ async fn an_autonomous_step_gets_its_text_in_an_input_section_or_in_place_of_its
         // the deliverable note.
         let asks = deliverable(&detail, "asks");
         assert!(
-            echoed_prompt(&asks).starts_with("Plan it.\n\n"),
+            step_part(&asks).starts_with("Plan it.\n\n"),
             "{source}: {asks}"
         );
         assert!(
@@ -10058,8 +10146,8 @@ async fn an_autonomous_step_gets_its_text_in_an_input_section_or_in_place_of_its
         // scanned again), and no `## Input` section.
         let placed = deliverable(&detail, "placed");
         assert!(
-            echoed_prompt(&placed)
-                .starts_with("Plan the {{input}} text now, then the {{input}} text again.\n\n"),
+            step_part(&placed)
+                .starts_with("Plan the {{input}} text now, then the {{input}} text again.\n"),
             "{source}: {placed}"
         );
         assert!(!placed.contains("## Input"), "{source}: {placed}");
@@ -10068,7 +10156,7 @@ async fn an_autonomous_step_gets_its_text_in_an_input_section_or_in_place_of_its
         assert!(!plain.contains("## Input"), "{source}: {plain}");
         assert_eq!(
             echoed_prompt(&plain),
-            "Plan nothing.\n\nGive this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.\nend",
+            "Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.\n\nPlan nothing.\nend",
             "{source}"
         );
     }
@@ -10123,10 +10211,7 @@ async fn an_interactive_steps_terminal_opens_on_a_prompt_that_holds_its_text() {
         let replies = setup.replies(source, &session_id(&detail, "talk"), 1).await;
         let reply = replies.last().unwrap();
 
-        assert!(
-            reply.contains("prompt:\nTalk it over.\n\n"),
-            "{source}: {reply}"
-        );
+        assert!(reply.contains("\n\nTalk it over.\n\n"), "{source}: {reply}");
         assert!(
             reply.ends_with(&format!("\n\n## Input\n\n{IDEA}\nend\n</deliverable>")),
             "{source}: {reply}"
@@ -10140,7 +10225,7 @@ async fn an_interactive_steps_terminal_opens_on_a_prompt_that_holds_its_text() {
         let replies = setup.replies(source, &session_id(&next, "placed"), 1).await;
         let reply = replies.last().unwrap();
         assert!(
-            echoed_prompt(reply).starts_with("Talk about dark mode.\n\n"),
+            step_part(reply).starts_with("Talk about dark mode.\n"),
             "{source}: {reply}"
         );
         assert!(!reply.contains("## Input"), "{source}: {reply}");
@@ -10322,7 +10407,7 @@ async fn a_resume_runs_the_killed_step_again_on_the_prompt_it_first_got_text_inc
         assert_eq!(
             echoed_prompt(&again),
             format!(
-                "{marker} Do it.\n\nGive this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.\n\n## Input\n\n{IDEA}\nend"
+                "Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.\n\n{marker} Do it.\n\n## Input\n\n{IDEA}\nend"
             ),
             "{source}"
         );
@@ -10447,15 +10532,15 @@ async fn an_autonomous_step_gets_the_workflow_inputs_in_place_of_its_placeholder
         // added for a Workflow input.
         let plan = deliverable(&detail, "plan");
         assert!(
-            echoed_prompt(&plan).starts_with(&format!(
-                "Build {FEATURE} from {BRANCH}, then {BRANCH} again.\n\nGive this session's deliverable"
+            step_part(&plan).starts_with(&format!(
+                "Build {FEATURE} from {BRANCH}, then {BRANCH} again."
             )),
             "{source}: {plan}"
         );
         assert!(!plan.contains("## Input"), "{source}: {plan}");
         let second = deliverable(&detail, "second");
         assert!(
-            echoed_prompt(&second).starts_with(&format!("Review {FEATURE}.\n\n")),
+            step_part(&second).starts_with(&format!("Review {FEATURE}.\n")),
             "{source}: {second}"
         );
     }
@@ -10492,7 +10577,7 @@ async fn every_item_of_a_repeated_step_gets_the_workflow_inputs_in_the_steps_pro
             .as_str()
             .unwrap();
         assert!(
-            echoed_prompt(text).starts_with(&format!("Work on {BRANCH}\n\n")),
+            step_part(text).starts_with(&format!("Work on {BRANCH}\n\n")),
             "{item}: {text}"
         );
     }
@@ -10524,7 +10609,7 @@ async fn an_interactive_steps_terminal_opens_on_a_prompt_that_holds_the_workflow
         let reply = replies.last().unwrap();
 
         assert!(
-            echoed_prompt(reply).starts_with(&format!("Talk about {FEATURE} on {BRANCH}.\n\n")),
+            step_part(reply).starts_with(&format!("Talk about {FEATURE} on {BRANCH}.\n")),
             "{source}: {reply}"
         );
         assert!(!reply.contains("## Input"), "{source}: {reply}");
@@ -10615,8 +10700,8 @@ async fn a_retry_after_a_serve_restart_runs_the_step_again_on_the_texts_the_arch
     assert_eq!(done["status"], "done", "{done:#}");
     // `{{foo}}` names no text: it stays as written.
     assert!(
-        echoed_prompt(&deliverable(&done, "work"))
-            .starts_with(&format!("Build {FEATURE} on {BRANCH} and {{{{foo}}}}.\n\n")),
+        step_part(&deliverable(&done, "work"))
+            .starts_with(&format!("Build {FEATURE} on {BRANCH} and {{{{foo}}}}.\n")),
         "{done:#}"
     );
 }
@@ -10642,8 +10727,8 @@ async fn a_resume_after_a_serve_restart_runs_the_killed_step_again_on_the_texts_
     let done = setup.finished(id).await;
     assert_eq!(done["status"], "done", "{done:#}");
     assert!(
-        echoed_prompt(&deliverable(&done, "work"))
-            .starts_with(&format!("Build {FEATURE} on {BRANCH} and {{{{foo}}}}.\n\n")),
+        step_part(&deliverable(&done, "work"))
+            .starts_with(&format!("Build {FEATURE} on {BRANCH} and {{{{foo}}}}.\n")),
         "{done:#}"
     );
 }
@@ -10663,8 +10748,8 @@ async fn a_workflow_stored_without_texts_runs_its_prompt_as_written() {
     let done = setup.finished(id).await;
     assert_eq!(done["status"], "done", "{done:#}");
     assert!(
-        echoed_prompt(&deliverable(&done, "work"))
-            .starts_with("Build {{idea}} on {{branch}} and {{foo}}.\n\n"),
+        step_part(&deliverable(&done, "work"))
+            .starts_with("Build {{idea}} on {{branch}} and {{foo}}.\n"),
         "{done:#}"
     );
 }
@@ -17548,7 +17633,7 @@ async fn an_interactive_opencode_step_gets_its_prompt_in_one_argument_even_when_
         .await;
     let reply = replies.last().unwrap();
     assert!(
-        echoed_prompt(reply).starts_with("--model=x it's \"quoted\""),
+        step_part(reply).starts_with("--model=x it's \"quoted\""),
         "{reply}"
     );
 }

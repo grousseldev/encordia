@@ -1,12 +1,17 @@
 ---
 source: crates/encordia-core/tests/execution.rs
-expression: "build_prompt(&step, &skills, &[], false, None,\nSome(\"Add a dark mode.\\n\\n## Not a heading of ours\\n  indented, kept\"))"
+expression: "build_prompt(&step, &PromptContext\n{\n    skills: skills.to_vec(), input:\n    Some(\"Add a dark mode.\\n\\n## Not a heading of ours\\n  indented, kept\".to_string()),\n    ..PromptContext::default()\n})"
 ---
-Refine the idea.
+# Skill `.agents/skills/tdd/SKILL.md`
 
-Read and follow the skill at `.agents/skills/tdd/SKILL.md`.
+Text of the skill at .agents/skills/tdd/SKILL.md.
+
+# Step
 
 Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.
+
+Refine the idea.
+
 The refined idea.
 
 ## Input

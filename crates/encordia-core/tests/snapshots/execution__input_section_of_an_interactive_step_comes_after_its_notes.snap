@@ -1,11 +1,11 @@
 ---
 source: crates/encordia-core/tests/execution.rs
-expression: "build_prompt(&step, &[], &[], true, None, Some(\"Add a dark mode.\"))"
+expression: "build_prompt(&step, &PromptContext\n{\n    upstream: true, input: Some(\"Add a dark mode.\".to_string()),\n    ..PromptContext::default()\n})"
 ---
+Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one when the user ends this step is handed to the steps that come next.
+
 Implement the tickets.
 Keep the commits small.
-
-Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one when the user ends this step is handed to the steps that come next.
 
 The deliverable must list the items that the steps repeating over this step will run, one session per item. Put the list in exactly one fenced code block whose info string is `items`, written as a YAML list. Each item has these keys, and no other:
 

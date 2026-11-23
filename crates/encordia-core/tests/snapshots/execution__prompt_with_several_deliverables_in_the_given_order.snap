@@ -1,11 +1,11 @@
 ---
 source: crates/encordia-core/tests/execution.rs
-expression: "build_prompt(&step, &[], &deliverables)"
+expression: "build_prompt(&step, &PromptContext\n{ deliverables: deliverables.to_vec(), ..PromptContext::default() })"
 ---
+Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.
+
 Implement the tickets.
 Keep the commits small.
-
-Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.
 
 ## Deliverables of previous steps
 

@@ -10,12 +10,13 @@ use std::collections::{BTreeMap, HashSet};
 use chrono::{DateTime, TimeZone, Utc};
 use encordia_core::diff::DiffOverlap;
 use encordia_core::execution::{
-    ConflictResolutionState, ItemDeliverable, PreviousDeliverable, PromptContext, ResumeAction,
-    RetryRefusal, StepStatus, StopReason, StoppedFrom, TakeoverRefusal, UnitState, UnitWindow,
-    WaitingFor, WorkflowStatus, build_prompt, can_retry, can_take_over, conflict_resolution_state,
-    deliverable, diff_overlaps, in_step_terminal, item_order, marked_reply_count,
-    other_active_item, ready_items, repeated_deliverable, repeated_step_status, resume_action,
-    retry_refusal, startable_steps, takeover_refusal, unit_state, waiting_for, workflow_status,
+    ConflictResolutionState, InlinedSkill, ItemDeliverable, PreviousDeliverable, PromptContext,
+    ResumeAction, RetryRefusal, StepStatus, StopReason, StoppedFrom, TakeoverRefusal, UnitState,
+    UnitWindow, WaitingFor, WorkflowStatus, build_prompt, can_retry, can_take_over,
+    conflict_resolution_state, deliverable, diff_overlaps, in_step_terminal, item_order,
+    marked_reply_count, other_active_item, ready_items, repeated_deliverable, repeated_step_status,
+    resume_action, retry_refusal, startable_steps, strip_front_matter, takeover_refusal,
+    unit_state, waiting_for, workflow_status,
 };
 use encordia_core::workflow::{Item, Step, check};
 
@@ -231,8 +232,22 @@ fn previous(step_id: &str, text: &str) -> PreviousDeliverable {
     }
 }
 
-fn paths(paths: &[&str]) -> Vec<String> {
-    paths.iter().map(|path| path.to_string()).collect()
+/// Skills at `paths`, each holding one line of text.
+fn paths(paths: &[&str]) -> Vec<InlinedSkill> {
+    paths
+        .iter()
+        .map(|path| InlinedSkill {
+            path: path.to_string(),
+            text: format!("Text of the skill at {path}."),
+        })
+        .collect()
+}
+
+fn skill(path: &str, text: &str) -> InlinedSkill {
+    InlinedSkill {
+        path: path.to_string(),
+        text: text.to_string(),
+    }
 }
 
 #[test]
@@ -251,7 +266,7 @@ fn prompt_with_skills() {
     insta::assert_snapshot!(build_prompt(
         &step,
         &PromptContext {
-            skill_paths: skills.to_vec(),
+            skills: skills.to_vec(),
             ..PromptContext::default()
         }
     ));
@@ -289,7 +304,7 @@ fn prompt_with_everything() {
     insta::assert_snapshot!(build_prompt(
         &step,
         &PromptContext {
-            skill_paths: skills.to_vec(),
+            skills: skills.to_vec(),
             deliverables: deliverables.to_vec(),
             ..PromptContext::default()
         }
@@ -323,7 +338,7 @@ fn prompt_of_an_interactive_step_with_everything() {
     insta::assert_snapshot!(build_prompt(
         &step,
         &PromptContext {
-            skill_paths: skills.to_vec(),
+            skills: skills.to_vec(),
             deliverables: deliverables.to_vec(),
             ..PromptContext::default()
         }
@@ -1100,7 +1115,7 @@ fn prompt_of_an_item_ends_with_its_own_section_verbatim() {
     insta::assert_snapshot!(build_prompt(
         &step,
         &PromptContext {
-            skill_paths: skills.to_vec(),
+            skills: skills.to_vec(),
             deliverables: deliverables.to_vec(),
             item: Some(item.clone()),
             ..PromptContext::default()
@@ -1164,7 +1179,7 @@ fn input_without_a_placeholder_is_the_first_section_after_the_step_notes() {
     insta::assert_snapshot!(build_prompt(
         &step,
         &PromptContext {
-            skill_paths: skills.to_vec(),
+            skills: skills.to_vec(),
             input: Some(
                 "Add a dark mode.\n\n## Not a heading of ours\n  indented, kept".to_string()
             ),
@@ -1334,13 +1349,13 @@ fn step_with_prompt(prompt: &str, extra: &str) -> Step {
     step
 }
 
-/// The step's own prompt as the session reads it: everything before the
-/// deliverable note encordia adds.
+/// The step's own prompt as the session reads it: the first paragraph after
+/// the deliverable note encordia adds.
 fn own_prompt(built: &str) -> &str {
-    built
-        .split("\n\nGive this session's deliverable")
-        .next()
-        .unwrap()
+    let (_, after) = built
+        .split_once(" is handed to the steps that come next.\n\n")
+        .unwrap();
+    after.split("\n\n").next().unwrap()
 }
 
 #[test]
@@ -1454,19 +1469,20 @@ fn only_the_step_prompt_is_substituted() {
     let built = build_prompt(
         &step,
         &PromptContext {
-            skill_paths: skills.to_vec(),
+            skills: skills.to_vec(),
             deliverables: deliverables.to_vec(),
             item: Some(item.clone()),
             workflow_inputs: texts(&[("branch", "main")]),
             ..PromptContext::default()
         },
     );
-    assert!(built.starts_with("Start from main.\n"));
+    assert!(own_prompt(&built).starts_with("Start from main."));
     assert!(built.contains("Report on {{branch}}."));
     assert!(built.contains("`.agents/skills/{{branch}}/SKILL.md`"));
     assert!(built.contains("Echo {{branch}}."));
     assert!(built.contains("Item says {{branch}}."));
-    assert_eq!(built.matches("{{branch}}").count(), 4);
+    // The skill heading, the skill text, the description, the deliverable and the item.
+    assert_eq!(built.matches("{{branch}}").count(), 5);
 }
 
 #[test]
@@ -1885,4 +1901,93 @@ fn an_item_in_its_step_terminal_is_never_in_conflict_resolution_whatever_its_sta
             "{status:?}"
         );
     }
+}
+
+#[test]
+fn prompt_with_two_skills_in_template_order_then_step_then_the_step_part() {
+    let step = last_step("skills: [grilling, tdd]\ndeliverables_from: []");
+    let skills = [
+        skill(
+            ".agents/skills/grilling/SKILL.md",
+            "---\nname: grilling\ndescription: Ask.\n---\n\n# Grilling\n\nAsk questions.\n\n",
+        ),
+        skill(".claude/skills/tdd/SKILL.md", "# TDD\n\nRed, green.\n"),
+    ];
+    let built = build_prompt(
+        &step,
+        &PromptContext {
+            skills: skills.to_vec(),
+            ..PromptContext::default()
+        },
+    );
+    assert!(!built.contains("description: Ask."), "{built}");
+    insta::assert_snapshot!(built);
+}
+
+#[test]
+fn front_matter_is_stripped_only_when_closed() {
+    assert_eq!(strip_front_matter("---\na: b\n---\nBody\n"), "Body\n");
+    assert_eq!(strip_front_matter("---\r\na: b\r\n---\r\nBody"), "Body");
+    assert_eq!(strip_front_matter("Body\n---\nmore\n"), "Body\n---\nmore\n");
+    let unclosed = "---\na: b\nBody\n";
+    assert_eq!(strip_front_matter(unclosed), unclosed);
+    assert_eq!(strip_front_matter("--- not it\n---\n"), "--- not it\n---\n");
+    assert_eq!(strip_front_matter(""), "");
+}
+
+#[test]
+fn a_skill_with_an_unclosed_front_matter_is_kept_whole() {
+    let step = last_step("skills: [tdd]\ndeliverables_from: []");
+    let skills = [skill(".agents/skills/tdd/SKILL.md", "---\nname: tdd\nBody")];
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &PromptContext {
+            skills: skills.to_vec(),
+            ..PromptContext::default()
+        }
+    ));
+}
+
+#[test]
+fn a_step_with_no_skill_starts_with_the_deliverable_instruction() {
+    let step = last_step("deliverables_from: []");
+    let built = build_prompt(&step, &PromptContext::default());
+    assert!(
+        built.starts_with("Give this session's deliverable"),
+        "{built}"
+    );
+    assert!(!built.contains("# Step"), "{built}");
+}
+
+#[test]
+fn prompt_of_an_interactive_item_with_skills_input_and_worktree() {
+    let step = {
+        let text = step_text(
+            "skills: [tdd]\ninput: The idea\ndeliverable: Commits.\ndeliverables_from: [tickets]",
+        )
+        .replace(
+            "interactive: false\n    prompt: |",
+            "interactive: true\n    prompt: |",
+        );
+        steps_of(&text).pop().unwrap()
+    };
+    let skills = [skill(".agents/skills/tdd/SKILL.md", "Red, green.")];
+    let deliverables = [previous("tickets", "- t1")];
+    let item = Item {
+        id: "t1".to_string(),
+        needs: Vec::new(),
+        prompt: "Do t1.".to_string(),
+    };
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &PromptContext {
+            skills: skills.to_vec(),
+            deliverables: deliverables.to_vec(),
+            upstream: true,
+            item: Some(item),
+            input: Some("Be quick.".to_string()),
+            branch: Some("encordia/7/t1".to_string()),
+            ..PromptContext::default()
+        }
+    ));
 }

@@ -384,14 +384,21 @@ pub struct PreviousDeliverable {
     pub text: String,
 }
 
+/// A skill copied into a step's prompt (an Inlined skill): where its
+/// `SKILL.md` is, relative to the repository root, and its raw text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlinedSkill {
+    pub path: String,
+    pub text: String,
+}
+
 /// What a step's prompt is built from besides the step itself (see
 /// [`build_prompt`]). `Default` is a step that runs once, with no skill, no
 /// earlier deliverable and no input.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PromptContext {
-    /// The paths of the step's skills' `SKILL.md`, relative to the
-    /// repository root, in the step's order.
-    pub skill_paths: Vec<String>,
+    /// The step's skills, in the step's order.
+    pub skills: Vec<InlinedSkill>,
     /// The deliverables of previous steps, in the order they are given.
     pub deliverables: Vec<PreviousDeliverable>,
     /// Whether another step repeats over this one.
@@ -406,27 +413,65 @@ pub struct PromptContext {
     pub workflow_inputs: BTreeMap<String, String>,
 }
 
-/// The prompt a step's session gets, in this order: the step's `prompt`
-/// verbatim, in one pass every `{{input}}` of it replaced by the step's
-/// `input` text and every `{{<id>}}` by the text of the Workflow input of
-/// that id (`workflow_inputs`; ADR 0011 and 0031): the inserted texts are
-/// not scanned again, and a placeholder naming no text, like anything else
-/// between braces, stays as written; one line per skill telling to read
-/// and follow it (`skill_paths`); a note to give the session's
-/// deliverable in one reply, between a line `<deliverable>` and a line
-/// `</deliverable>`, the last reply holding one being handed on (for an
-/// interactive step: the last one when the user ends the step), then the
-/// step's `deliverable` description; for a step another step repeats over
-/// (`upstream`), the items format instruction and that the items block goes
-/// inside the deliverable; when `input` holds a text and the `prompt` has no
-/// `{{input}}`, an `## Input` section (a Workflow input adds none)
-/// with the text verbatim; the deliverables of previous steps, one heading
-/// per step, in the order given; for an `item`, a last `## Item <id>`
-/// section with the item's prompt verbatim, preceded, when the item runs in
-/// its own worktree (`branch`, ADR 0013), by the worktree instruction.
+/// The text of a `SKILL.md` without its YAML front matter: a first line
+/// that is exactly `---` up to and including the next line that is exactly
+/// `---`. A text that does not start with `---`, or whose front matter is
+/// never closed, is kept whole.
+pub fn strip_front_matter(text: &str) -> &str {
+    let mut lines = text.split_inclusive('\n');
+    if lines.next().map(|line| line.trim_end_matches(['\r', '\n'])) != Some("---") {
+        return text;
+    }
+    let mut offset = text.split_inclusive('\n').next().map_or(0, str::len);
+    for line in lines {
+        offset += line.len();
+        if line.trim_end_matches(['\r', '\n']) == "---" {
+            return &text[offset..];
+        }
+    }
+    text
+}
+
+/// The fixed sentence that asks for the session's deliverable (ADR 0012).
+fn deliverable_instruction(step: &Step) -> String {
+    let mut text = String::from(
+        "Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one",
+    );
+    text.push_str(if step.interactive {
+        " when the user ends this step is handed to the steps that come next."
+    } else {
+        " is handed to the steps that come next."
+    });
+    text
+}
+
+/// The prompt a step's session gets, in this order (ADR 0052): what several
+/// sessions share, then what varies.
+///
+/// 1. each Inlined skill (`skills`), under a line ``# Skill `<path>` ``,
+///    without its YAML front matter and trimmed, a blank line between two;
+///    then, when there is at least one, a line `# Step`;
+/// 2. a note to give the session's deliverable in one reply, between a
+///    line `<deliverable>` and a line `</deliverable>`, the last reply
+///    holding one being handed on (for an interactive step: the last one
+///    when the user ends the step);
+/// 3. the step's `prompt` verbatim, in one pass every `{{input}}` of it
+///    replaced by the step's `input` text and every `{{<id>}}` by the text
+///    of the Workflow input of that id (`workflow_inputs`; ADR 0011 and
+///    0031): the inserted texts are not scanned again, and a placeholder
+///    naming no text, like anything else between braces, stays as written;
+/// 4. the step's `deliverable` description; for a step another step repeats
+///    over (`upstream`), the items format instruction and that the items
+///    block goes inside the deliverable; when `input` holds a text and the
+///    `prompt` has no `{{input}}`, an `## Input` section (a Workflow input
+///    adds none) with the text verbatim; the deliverables of previous
+///    steps, one heading per step, in the order given; for an `item`
+///    running in its own worktree (`branch`, ADR 0013), the worktree
+///    instruction; for an `item`, a last `## Item <id>` section with the
+///    item's prompt verbatim.
 pub fn build_prompt(step: &Step, context: &PromptContext) -> String {
     let PromptContext {
-        skill_paths,
+        skills,
         deliverables,
         upstream,
         item,
@@ -440,6 +485,24 @@ pub fn build_prompt(step: &Step, context: &PromptContext) -> String {
         .iter()
         .any(|placeholder| placeholder.name == "input");
     let mut prompt = String::new();
+
+    if !skills.is_empty() {
+        let blocks: Vec<String> = skills
+            .iter()
+            .map(|skill| {
+                format!(
+                    "# Skill `{}`\n\n{}",
+                    skill.path,
+                    strip_front_matter(&skill.text).trim_matches(['\r', '\n'])
+                )
+            })
+            .collect();
+        prompt.push_str(&blocks.join("\n\n"));
+        prompt.push_str("\n\n# Step\n\n");
+    }
+    prompt.push_str(&deliverable_instruction(step));
+    end_paragraph(&mut prompt);
+
     let mut from = 0;
     for placeholder in &placeholders {
         let text = if placeholder.name == "input" {
@@ -455,26 +518,8 @@ pub fn build_prompt(step: &Step, context: &PromptContext) -> String {
     }
     prompt.push_str(&step.prompt[from..]);
 
-    if !skill_paths.is_empty() {
-        end_paragraph(&mut prompt);
-        let lines: Vec<String> = skill_paths
-            .iter()
-            .map(|path| format!("Read and follow the skill at `{path}`."))
-            .collect();
-        prompt.push_str(&lines.join("\n"));
-    }
-
-    end_paragraph(&mut prompt);
-    prompt.push_str(
-        "Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one",
-    );
-    prompt.push_str(if step.interactive {
-        " when the user ends this step is handed to the steps that come next."
-    } else {
-        " is handed to the steps that come next."
-    });
     if let Some(description) = &step.deliverable {
-        prompt.push('\n');
+        end_paragraph(&mut prompt);
         prompt.push_str(description);
     }
 
@@ -515,6 +560,30 @@ pub fn build_prompt(step: &Step, context: &PromptContext) -> String {
         prompt.push_str(&item.id);
         prompt.push_str("\n\n");
         prompt.push_str(&item.prompt);
+    }
+    prompt
+}
+
+/// The prompt of a Trigger's `agent` check step, which keeps the order of
+/// before ADR 0052: the step's `prompt` verbatim, a line for each skill
+/// telling to read and follow it (`skill_paths`, relative to the repository
+/// root), the deliverable instruction, then the step's `deliverable`
+/// description.
+pub fn build_agent_prompt(step: &Step, skill_paths: &[String]) -> String {
+    let mut prompt = step.prompt.clone();
+    if !skill_paths.is_empty() {
+        end_paragraph(&mut prompt);
+        let lines: Vec<String> = skill_paths
+            .iter()
+            .map(|path| format!("Read and follow the skill at `{path}`."))
+            .collect();
+        prompt.push_str(&lines.join("\n"));
+    }
+    end_paragraph(&mut prompt);
+    prompt.push_str(&deliverable_instruction(step));
+    if let Some(description) = &step.deliverable {
+        prompt.push('\n');
+        prompt.push_str(description);
     }
     prompt
 }

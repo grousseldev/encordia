@@ -1,13 +1,18 @@
 ---
 source: crates/encordia-core/tests/execution.rs
-expression: "build_prompt(&step, &skills, &deliverables, false, Some(&item))"
+expression: "build_prompt(&step, &PromptContext\n{\n    skills: skills.to_vec(), deliverables: deliverables.to_vec(), item:\n    Some(item.clone()), ..PromptContext::default()\n})"
 ---
+# Skill `.agents/skills/tdd/SKILL.md`
+
+Text of the skill at .agents/skills/tdd/SKILL.md.
+
+# Step
+
+Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.
+
 Implement the tickets.
 Keep the commits small.
 
-Read and follow the skill at `.agents/skills/tdd/SKILL.md`.
-
-Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.
 The list of commits made.
 
 ## Deliverables of previous steps

@@ -1,10 +1,10 @@
 ---
 source: crates/encordia-core/tests/execution.rs
-expression: "build_prompt(&step, &[], &deliverables, true, None, Some(\"Small tickets.\"))"
+expression: "build_prompt(&step, &PromptContext\n{\n    deliverables: deliverables.to_vec(), upstream: true, input:\n    Some(\"Small tickets.\".to_string()), ..PromptContext::default()\n})"
 ---
-Split the work.
-
 Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.
+
+Split the work.
 
 The deliverable must list the items that the steps repeating over this step will run, one session per item. Put the list in exactly one fenced code block whose info string is `items`, written as a YAML list. Each item has these keys, and no other:
 
