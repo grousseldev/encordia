@@ -435,6 +435,19 @@ pub fn strip_front_matter(text: &str) -> &str {
     text
 }
 
+/// The text without its leading blank lines (lines of whitespace only, the
+/// indentation of the first other line is kept) and without trailing whitespace.
+fn trim_blank_lines(text: &str) -> &str {
+    let mut rest = text;
+    while let Some(end) = rest.find('\n') {
+        if !rest[..end].trim().is_empty() {
+            break;
+        }
+        rest = &rest[end + 1..];
+    }
+    rest.trim_end()
+}
+
 /// The fixed sentence that asks for the session's deliverable (ADR 0012).
 fn deliverable_instruction(step: &Step) -> String {
     let mut text = String::from(
@@ -496,7 +509,7 @@ pub fn build_prompt(step: &Step, context: &PromptContext) -> String {
                 format!(
                     "# Skill `{}`\n\n{}",
                     skill.path,
-                    strip_front_matter(&skill.text).trim_matches(['\r', '\n'])
+                    trim_blank_lines(strip_front_matter(&skill.text))
                 )
             })
             .collect();

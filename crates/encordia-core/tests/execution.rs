@@ -1936,6 +1936,28 @@ fn front_matter_is_stripped_only_when_closed() {
 }
 
 #[test]
+fn an_inlined_skill_is_trimmed_of_blank_lines_made_of_spaces_but_keeps_its_indentation() {
+    let step = last_step("skills: [tdd]\ndeliverables_from: []");
+    let skills = [skill(
+        ".agents/skills/tdd/SKILL.md",
+        "---\nname: x\n---\n  \n\t\n    indented first line\nbody\n  \n",
+    )];
+    let built = build_prompt(
+        &step,
+        &PromptContext {
+            skills: skills.to_vec(),
+            ..PromptContext::default()
+        },
+    );
+    assert!(
+        built.starts_with(
+            "# Skill `.agents/skills/tdd/SKILL.md`\n\n    indented first line\nbody\n\n# Step\n\n"
+        ),
+        "{built}"
+    );
+}
+
+#[test]
 fn a_skill_with_an_unclosed_front_matter_is_kept_whole() {
     let step = last_step("skills: [tdd]\ndeliverables_from: []");
     let skills = [skill(".agents/skills/tdd/SKILL.md", "---\nname: tdd\nBody")];
