@@ -46,4 +46,23 @@ The `plan` session of the same Workflow, with a short prompt, wrote 13 299 token
 
 - **Same directory**: the 12 763 tokens read are the system prompt and the tools, shared with any session. Item `b` wrote the same 6 933 tokens as item `a`: the Inlined skills, identical at the start of both prompts, were **not** served from the cache. The gain expected from the prompt order is not shown by this check.
 - **Item worktrees**: the working directory is in OpenCode's system prompt and differs between worktrees, so only 6 174 tokens are shared instead of 12 763. Item worktrees share less than a single directory, as feared.
-- **Likely cause of the first point (not checked)**: the provider's cache finds an entry only at a cache breakpoint set by the client, probably at the end of the last message. The skills and the part that varies are one text block, so the end of the message of `b` matches no entry written by `a`. Where OpenCode sets its breakpoints has to be read in its source before the decision above is relied on.
+- **Cause of the first point**: OpenCode sets its cache breakpoints on the first two system messages and on the last two non-system messages (`applyCaching`, `provider/transform.ts`). The provider's cache finds an entry only at a boundary where an earlier request wrote one. At the first call of a session the only non-system message is the prompt, a single text block: the skills and the part that varies are not separated by any breakpoint, and the end of the message of `b` matches no entry written by `a`. The first system message holds the environment (date, working directory, model, platform), after the tool definitions: this is why only the tools (6 174 tokens) are shared between Item worktrees. Source: OpenCode issues anomalyco/opencode#43507 and #32622, not a reading of the code of the version used here (v2.2.5).
+- **What it means for this decision**: with OpenCode, putting the shared text first in one prompt does not make another session read it from the cache, in one directory or in Item worktrees, and putting it in the system prompt would not work in Item worktrees (the working directory comes first). The cost gain expected from the prompt order (5 to 15 % of a Workflow) is not reachable on OpenCode. What remains is the tool calls that no longer read each `SKILL.md`. Claude Code gives the same result (next section). oh-my-pi was not measured.
+
+## Same check on Claude Code
+
+Same templates with `source: claude-code` and the model `claude-sonnet-5-5`, run on 2026-11-23, each item started a few seconds after the end of the previous one. Figures of the first LLM call of the main agent of each item session.
+
+| Case | Item | Input | Cache read | Cache write | Share read from the cache |
+| --- | --- | --- | --- | --- | --- |
+| Same directory | a | 2 | 12 333 | 21 146 | 36.8 % |
+| Same directory | b | 2 | 14 204 | 19 275 | 42.4 % |
+| Two Item worktrees | a | 2 | 14 204 | 19 508 | 42.1 % |
+| Two Item worktrees | b | 2 | 14 204 | 19 508 | 42.1 % |
+
+**Conclusion**:
+
+- **The Inlined skills are not served from the cache.** In one directory, `b` reads 1 871 tokens more than `a` but still writes 19 275 tokens. The skills are about 6 to 7k tokens (OpenCode wrote 6 933 for the same text): had `b` read them, its cache write would be that much lower.
+- **The working directory does not prevent the sharing of what is shared.** In the worktrees, `a` reads 14 204 tokens written by the earlier run in another directory, and `a` and `b` read the same figure. What is shared (Claude Code's system prompt and tools, about 12 to 14k tokens) is shared with or without this decision.
+- The cause on Claude Code was not checked. The result is the same as on OpenCode, which fits the same explanation (the skills and the part that varies are one text block, and no breakpoint falls between them).
+- **For the decision**: on OpenCode and on Claude Code, the order of the prompt does not give the expected cost gain (5 to 15 % of a Workflow). The decision keeps its other benefit, fewer tool calls to read each `SKILL.md`, and the check should be redone if a Source's cache breakpoints change.
