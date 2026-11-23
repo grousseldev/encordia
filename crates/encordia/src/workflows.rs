@@ -3343,7 +3343,7 @@ impl Manager {
             Ok(None) => return RetryOutcome::Refused("unknown project".to_string()),
             Err(err) => return RetryOutcome::Failed(format!("{err:#}")),
         };
-        let paths = match step_skill_paths(Path::new(&root), &to_start) {
+        let paths = match checked_step_skill_paths(Path::new(&root), &to_start) {
             Ok(paths) => paths,
             Err(message) => return RetryOutcome::CannotStart(message),
         };
@@ -3433,7 +3433,7 @@ impl Manager {
             Ok(None) => return ResumeOutcome::Refused("unknown project".to_string()),
             Err(err) => return failed(err),
         };
-        active.skill_paths = match step_skill_paths(Path::new(&root), &to_run) {
+        active.skill_paths = match checked_step_skill_paths(Path::new(&root), &to_run) {
             Ok(paths) => paths,
             Err(message) => return ResumeOutcome::CannotStart(message),
         };
@@ -3931,7 +3931,7 @@ impl Manager {
                         })
                         .map(|(step, _)| step.clone())
                         .collect();
-                    step_skill_paths(Path::new(&root), &to_start)
+                    checked_step_skill_paths(Path::new(&root), &to_start)
                 }
                 Ok(None) => return TakeoverOutcome::Refused("unknown project".to_string()),
                 Err(outcome) => return outcome,
@@ -4518,6 +4518,21 @@ pub fn step_skill_paths(
                 .map_err(|reason| format!("step {}: {reason}", step.id))
         })
         .collect()
+}
+
+/// [`step_skill_paths`] for a request that starts steps (launch, Retry,
+/// Resume, Takeover): the `SKILL.md` of each skill is also read, so that a
+/// file that cannot be read as UTF-8 text is refused before anything starts.
+pub fn checked_step_skill_paths(
+    project_root: &Path,
+    steps: &[Step],
+) -> std::result::Result<HashMap<String, Vec<String>>, String> {
+    let paths = step_skill_paths(project_root, steps)?;
+    for step in steps {
+        read_skills(project_root, &paths[&step.id])
+            .map_err(|reason| format!("step {}: {reason}", step.id))?;
+    }
+    Ok(paths)
 }
 
 /// The Inlined skills at `paths` (relative to the project root), their text
