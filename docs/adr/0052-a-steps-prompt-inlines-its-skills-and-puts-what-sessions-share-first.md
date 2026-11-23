@@ -1,6 +1,6 @@
-# A step's prompt inlines its skills and puts what sessions share first, so the prompt cache serves one session from another
+# A step's prompt inlines its skills and puts what sessions share first
 
-Every step of a Workflow runs in its own session (ADR 0006) and pays again for the text it is given. A step's prompt started with the step's own text, then listed its skills as one line ``Read and follow the skill at `<path>`.`` each, so two sessions differed from their first characters on and each read the same `SKILL.md` files with tool calls. The provider's prompt cache works on an identical prefix: it could never serve one session from another (spec #497, milestone 6p).
+Every step of a Workflow runs in its own session (ADR 0006) and pays again for the text it is given. A step's prompt started with the step's own text, then listed its skills as one line ``Read and follow the skill at `<path>`.`` each, so two sessions differed from their first characters on and each read the same `SKILL.md` files with tool calls. The provider's prompt cache works on an identical prefix, so the expected gain was a cache served from one session to another (spec #497, milestone 6p). The manual checks below show that this gain does not happen on OpenCode or Claude Code: the decision stands for another reason (fewer tool calls), and its first aim is not reached.
 
 ## Decision
 
@@ -8,22 +8,25 @@ Every step of a Workflow runs in its own session (ADR 0006) and pays again for t
 - **Then the fixed Deliverable instruction** (ADR 0012), then what varies: the step's prompt with its placeholders replaced, the Deliverable description, the items format, `## Input`, `## Deliverables of previous steps`, the worktree instruction and `## Item <id>`.
 - **The texts are read from the project's root each time a prompt is built.** An unreadable skill is refused with `422` at launch, Retry, Resume and Takeover, and fails a unit that starts later, with a reason naming the skill.
 - Amends the prompt order of ADR 0011 and ADR 0012 without superseding them.
+- **Why, after the checks**: the agent no longer spends tool calls reading each `SKILL.md`, and the part that sessions share comes first, which costs nothing and would serve the cache if a Source set a cache breakpoint after it. It is not decided for a cost gain: the checks below measured none.
 
 ## Considered options
 
-1. Start a step from a copy of an upstream step's session (`--fork-session`, `--fork`): rejected. oh-my-pi cannot do it, the Claude Code and oh-my-pi adapters would count the copied LLM calls twice, and the cache expires after 5 minutes (a Gate) or when the model changes.
+1. Start a step from a copy of an upstream step's session (`--fork-session`, `--fork`): rejected. oh-my-pi cannot do it, the Claude Code and oh-my-pi adapters would count the copied LLM calls twice, and the cache expires after 5 minutes (a Gate) or when the model changes. The last section reports the figures of a fork of a seed session: it saves about 80 % of the first call on OpenCode and 45 % on Claude Code, but an OpenCode fork keeps the seed's directory, so it does not suit Item worktrees. Still not adopted; it would need its own ADR.
 2. Several steps in one session: rejected. It breaks the Step cost, the Gate and the Effort per step (ADR 0006).
 3. A context file shared by the Workflow: rejected. It does not reduce the cache write.
 4. Measure first: left to milestone 7d.
 5. A Template field or a size threshold to keep some skills as paths: rejected.
-6. Chosen: inline every skill and put the shared parts first.
+6. Chosen: inline every skill and put the shared parts first (for the tool calls saved, not for the cache, see Consequences).
 
 ## Consequences
 
 - Longer first prompts; fewer tool calls to read `SKILL.md` files.
-- The cache is shared only between sessions of the same model, less than 5 minutes apart, with an identical system prompt.
+- **No cost gain from the cache was measured**: the Inlined skills are written to the cache again by each session, on OpenCode and on Claude Code, in one directory and in Item worktrees. The 5 to 15 % of the cost of a Workflow that spec #497 expected is not reached. The figures are below.
+- The cache is shared only between sessions of the same model, less than 5 minutes apart, with an identical system prompt, and only up to the last cache breakpoint of the Source (OpenCode: the system messages and the last two messages).
 - A skill edited during a Workflow is taken as it is when the next prompt is built.
-- The result of the manual check is recorded below.
+- The open question of spec #497 about the working directory in the system prompt is answered: it is in OpenCode's, and Item worktrees then share only the tools.
+- A later change of the cost aim (a fork of a seed session, a Source moving its cache breakpoints) needs a new check and, for a fork, its own ADR.
 
 ## Manual check of the cache sharing
 
