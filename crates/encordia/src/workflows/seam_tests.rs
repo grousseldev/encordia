@@ -1898,6 +1898,125 @@ async fn a_later_step_whose_skill_became_unreadable_fails_naming_it_and_a_retry_
     );
 }
 
+const NOT_UTF8: [u8; 3] = [0xff, 0xfe, 0xfd];
+
+#[tokio::test]
+async fn a_launch_with_a_skill_that_cannot_be_read_answers_422_naming_it_and_creates_nothing() {
+    let setup = Setup::faked().await;
+    setup.write_template(
+        "flow",
+        &template_of(&[step_with("only", "omp", "Write.", "skills: [tdd]")]),
+    );
+    let skill = setup.repo.join(".agents/skills/tdd/SKILL.md");
+    std::fs::write(&skill, NOT_UTF8).unwrap();
+
+    let (status, text) = setup.launch(json!({})).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+    assert!(
+        text.contains("step only: skill tdd: cannot read .agents/skills/tdd/SKILL.md: "),
+        "{text}"
+    );
+    assert_eq!(setup.workflows().await, json!([]));
+
+    std::fs::write(&skill, "# fixed\n").unwrap();
+    let (status, text) = setup.launch(json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+}
+
+#[tokio::test]
+async fn a_retry_with_a_skill_that_cannot_be_read_answers_422_and_changes_nothing() {
+    let setup = Setup::faked().await;
+    setup.write_skill("review");
+    let (marker, release) = setup.fail_until("draft");
+    let id = setup
+        .run(&[
+            step_with("draft", "omp", &format!("{marker} Write."), "skills: [tdd]"),
+            step_with("last", "omp", "Finish.", "needs: [draft]\nskills: [review]"),
+        ])
+        .await;
+    let failed = setup.finished(id).await;
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    std::fs::write(&release, "").unwrap();
+    let skills = setup.repo.join(".agents/skills");
+
+    // The skill of a pending step, then the skill of the retried step.
+    for (name, step) in [("review", "last"), ("tdd", "draft")] {
+        let skill = skills.join(name).join("SKILL.md");
+        std::fs::write(&skill, NOT_UTF8).unwrap();
+        let (status, body) = setup.retry(id, "draft").await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(
+            body.contains(&format!("step {step}: skill {name}: cannot read")),
+            "{body}"
+        );
+        assert_eq!(setup.detail(id).await, failed);
+        std::fs::write(&skill, "# fixed\n").unwrap();
+    }
+
+    let (status, body) = setup.retry(id, "draft").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+}
+
+#[tokio::test]
+async fn a_resume_with_a_skill_that_cannot_be_read_answers_422_and_changes_nothing() {
+    let setup = Setup::faked().await;
+    let (marker, release) = setup.wait_until("work");
+    let id = setup
+        .run(&[step_with(
+            "work",
+            "omp",
+            &format!("{marker} Work."),
+            "skills: [tdd]",
+        )])
+        .await;
+    setup.hanging(1).await;
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let stopped = setup.detail(id).await;
+    std::fs::write(&release, "").unwrap();
+    let skill = setup.repo.join(".agents/skills/tdd/SKILL.md");
+    std::fs::write(&skill, NOT_UTF8).unwrap();
+
+    let (status, body) = setup.resume(id).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("step work: skill tdd: cannot read"), "{body}");
+    assert_eq!(setup.detail(id).await, stopped);
+
+    std::fs::write(&skill, "# fixed\n").unwrap();
+    let (status, body) = setup.resume(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+#[tokio::test]
+async fn a_takeover_of_a_reloaded_workflow_with_a_skill_that_cannot_be_read_answers_422() {
+    let setup = Setup::faked().await;
+    setup.write_skill("review");
+    let id = setup
+        .run(&[
+            step_with("draft", "omp", "FAKE_EXIT_LATE Write.", ""),
+            step_with("last", "omp", "Finish.", "needs: [draft]\nskills: [review]"),
+        ])
+        .await;
+    let failed = setup.finished(id).await;
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    let skill = setup.repo.join(".agents/skills/review/SKILL.md");
+    std::fs::write(&skill, NOT_UTF8).unwrap();
+
+    let (status, body) = setup.takeover(id, "draft").await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body.contains("step last: skill review: cannot read"),
+        "{body}"
+    );
+    assert_eq!(setup.detail(id).await, failed);
+    assert_eq!(setup.terminal_count().await, 0);
+}
+
 #[tokio::test]
 async fn a_steps_session_carries_its_workflow_in_the_session_lists_and_detail() {
     for source in ["omp", "claude-code", "opencode"] {

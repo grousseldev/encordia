@@ -204,7 +204,7 @@ pub async fn launch_workflow(
         let steps = steps.clone();
         let project_root = project_root.clone();
         blocking(move || {
-            Ok(workflows::step_skill_paths(
+            Ok(workflows::checked_step_skill_paths(
                 Path::new(&project_root),
                 &steps,
             ))

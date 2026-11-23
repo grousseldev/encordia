@@ -570,7 +570,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   are described with Archive schema v16, below); `404` for an unknown project,
   `none` or an unlisted template; `422` for an invalid template, a
   step on a Source this `serve` does not index (`--source`), a skill that
-  is gone (skill paths are resolved once, at launch) or a directory that is
+  is gone or whose `SKILL.md` cannot be read as UTF-8 text (checked at launch, Retry, Resume and Takeover) or a directory that is
   gone), `GET /api/projects/{id}/workflows` (`[{id, name, template_name,
   status, started_at, ended_at, start}]`, newest first), `GET /api/workflows/{id}`
   (`{id, name, project_id, template_name, cwd, start, status, stop_reason,
