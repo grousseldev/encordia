@@ -624,13 +624,14 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   is `waiting` again with no end date, all in one write once the Terminal
   is open; approve and refuse then answer `409`, "Step done" approves it
   and accepts the last Marked reply, even one written before the Takeover; a Workflow the
-  engine no longer holds is reloaded from the Archive, the skill paths of
-  its `pending` steps resolved again from the project root; `409` with a
+  engine no longer holds is reloaded from the Archive, the skills of
+  its `pending` steps resolved and read again from the project root; `409` with a
   message when the step is interactive, `pending`/`running`/`done`/
   `stopped`, already taken over, without a session, when its Workflow is
   stopped, when its session is not in the Archive or when a Terminal runs
   it; `422` for a program not on `PATH`, a directory that is gone or a
-  skill of a `pending` step that is gone (named);
+  skill of a `pending` step that is gone or whose `SKILL.md` cannot be read
+  as UTF-8 text (named, `SkillGone`);
   `404` as for approve) and
   `POST /api/workflows/{id}/stop` (`204`;
   `409` when the Workflow is already `done`, `failed` or `stopped`; `404`).
@@ -1008,14 +1009,14 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   launch); `409` with a message when the step (item) is not `failed` or the
   Workflow is stopped ("resume the workflow first"); `422` naming a
   directory that is gone, a Source `serve` does not index (for the step or
-  a pending one) or a skill that is gone (those of the step and of the
-  pending steps are resolved again from the project's root); `404` as for
+  a pending one) or a skill that is gone or cannot be read (those of the step and of the
+  pending steps are resolved and read again from the project's root); `404` as for
   approve; `500` when the Archive cannot be read. Every refusal changes
   nothing. `POST /api/workflows/{id}/resume` puts a `stopped` Workflow (by
   the user, or because `serve` stopped) back in progress: `204`; `409` with
   a message when it is not stopped or its Stop is still ending its
   processes; `422` naming a directory that is gone, a Source `serve` does
-  not index or a skill that is gone, for the steps that are neither `done`
+  not index or a skill that is gone or cannot be read, for the steps that are neither `done`
   nor `failed`; `404` for an unknown Workflow; `500` when the Archive cannot
   be read or written. The checks change nothing; then, in one write, the
   stop reason and end date are cleared and each `stopped` step or item (for
@@ -1766,15 +1767,43 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   session's deliverable in one reply, between a line `<deliverable>` and a
   line `</deliverable>`; the last reply holding one is handed to the steps
   that come next." (an interactive step's adds "when the user ends this
-  step"), then the step's `deliverable` description.
+  step"), right after the Inlined skills; the step's `deliverable`
+  description comes later, after the step's `prompt`.
+  Order of the prompt (milestone 6p, spec #497, ADR 0052, which amends the
+  order of ADR 0011 and 0012): what several sessions share first, so the
+  provider's prompt cache serves one session from another, then what varies.
+  (1) Each skill of the step, in Template order, as an **Inlined skill**: a
+  line ``# Skill `<path>` `` (path of its `SKILL.md` from the repository
+  root), a blank line, the text of the `SKILL.md` without its YAML front
+  matter (a first line exactly `---` up to the next line exactly `---`; a
+  text not starting with `---`, or with no closing `---`, is kept whole),
+  trimmed of blank lines at both ends, skills separated by a blank line;
+  annex files stay paths. (2) When the step has a skill, a `# Step` line
+  (none for a step with no skill). (3) The fixed deliverable note.
+  (4) The step's `prompt` with its placeholders replaced, its `deliverable`
+  description, the items format and "The items block goes inside the
+  deliverable." for an upstream step, `## Input`, `## Deliverables of
+  previous steps`, the worktree instruction, `## Item <id>` last.
+  `PromptContext` carries each skill as a value (path and raw text). The
+  texts are read from the project's root, where the paths are resolved, every
+  time a prompt is built (`unit_prompt`: first run, each item, Retry, Resume
+  that runs the step again, an interactive step's Terminal), so a skill
+  edited during a Workflow is taken as it is then. A read that fails there
+  fails the unit at once with the reason ``skill <name>: cannot read <path>:
+  <error>``; the user fixes the file and retries. Launch, Retry, Resume and
+  the Takeover of a reloaded Workflow read the skills too and answer `422`
+  naming the step, the skill and the read error (a missing skill keeps its
+  "not found" message). The Trigger's `agent_prompt` keeps its own path
+  lines. No Archive, API, SSE or ts-rs change.
   A step's input (deprecated since milestone 6i, ADR 0031: a new template
   declares Workflow inputs, below) reaches the prompt `execution::build_prompt` builds
   (ADR 0011, spec #141): every `{{input}}` of the step's own `prompt` is
   replaced by the frozen text (`workflow::placeholders` defines the
   placeholder once, for the validation and the substitution) and nothing is
   added; a `prompt` with no `{{input}}` gets the text in an `## Input`
-  section, the first `##` section, after the deliverable note and the items
-  format and before `## Deliverables of previous steps` and `## Item <id>`.
+  section, the first `##` section, after the step's `prompt`, the
+  `deliverable` description and the items format and before
+  `## Deliverables of previous steps` and `## Item <id>`.
   Any other `{{name}}` stays as written, unless it names a Workflow input
   (below), and nothing else is substituted
   (not a deliverable, an item's prompt or the text itself). The text is in
