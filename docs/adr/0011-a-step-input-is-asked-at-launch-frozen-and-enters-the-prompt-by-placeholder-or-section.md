@@ -25,3 +25,5 @@ The frozen text is in every prompt vibetrace builds for the step, so Retry and R
 - The Archive moves to schema v7.
 
 Amended by [ADR 0031](0031-workflow-inputs-are-declared-by-the-template-asked-once-at-launch-and-substituted-by-placeholder-only.md): a template may also declare Workflow inputs at its top level, shared by every step (its considered options "`inputs` at the template level" and "several variables" no longer hold for them), and a `{{identifier}}` that names no input is an error of `check` (the last consequence, the unreported typo, no longer holds). The step `input` keeps working unchanged, and is deprecated.
+
+Amended by [ADR 0052](0052-a-steps-prompt-inlines-its-skills-and-puts-what-sessions-share-first.md): the prompt starts with the Inlined skills, then the fixed Deliverable instruction, then what varies (the step's prompt with its placeholders replaced, `## Input` when there is no placeholder, and the rest), so the order described above no longer holds.

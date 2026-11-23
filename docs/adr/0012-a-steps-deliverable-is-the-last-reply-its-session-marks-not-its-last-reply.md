@@ -25,3 +25,5 @@ This replaces the "last Reply" rule of ADRs 0008 and 0009, which are left as wri
 - The Archive stores the content without the tags; the next steps receive that text. No migration: deliverables already stored stay as they are.
 - `SessionDetail.deliverable` carries the preview (`null` for a session of no Workflow or with no Marked reply); the front no longer has a deliverable rule.
 - Workflows launched before the change follow the new rule: on a waiting step the user asks the agent for its deliverable between the tags.
+
+Amended by [ADR 0052](0052-a-steps-prompt-inlines-its-skills-and-puts-what-sessions-share-first.md): the fixed Deliverable instruction no longer comes after the step's prompt; it follows the Inlined skills and comes before everything that varies from step to step.
