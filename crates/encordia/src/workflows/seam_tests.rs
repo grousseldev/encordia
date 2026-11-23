@@ -10451,10 +10451,26 @@ async fn an_interactive_items_terminal_opens_on_a_prompt_that_holds_the_steps_te
     }
 }
 
+/// What `write_front_matter_skill` gives the skill `tdd`: its text with a
+/// front matter, and the heading of its Inlined skill in a prompt.
+const FRONT_MATTER_SKILL: &str =
+    "---\nname: tdd\ndescription: Test first.\n---\n\n# TDD\n\nWrite the failing test first.\n";
+const FRONT_MATTER_SKILL_INLINED: &str =
+    "# Skill `.agents/skills/tdd/SKILL.md`\n\n# TDD\n\nWrite the failing test first.\n\n# Step\n\n";
+
+fn write_front_matter_skill(setup: &Setup) {
+    std::fs::write(
+        setup.repo.join(".agents/skills/tdd/SKILL.md"),
+        FRONT_MATTER_SKILL,
+    )
+    .unwrap();
+}
+
 #[tokio::test]
 async fn a_retry_runs_the_step_again_on_the_prompt_it_first_got_text_included() {
     for source in ["omp", "claude-code"] {
         let setup = Setup::faked().await;
+        write_front_matter_skill(&setup);
         let (marker, release) = setup.fail_until("draft");
         let id = setup
             .run_with_inputs(
@@ -10462,7 +10478,7 @@ async fn a_retry_runs_the_step_again_on_the_prompt_it_first_got_text_included() 
                     "draft",
                     source,
                     &format!("{marker} FAKE_SLEEP Write."),
-                    "input: The idea",
+                    "input: The idea\nskills: [tdd]",
                 )],
                 json!({ "draft": IDEA }),
             )
@@ -10484,6 +10500,10 @@ async fn a_retry_runs_the_step_again_on_the_prompt_it_first_got_text_included() 
             again.ends_with(&format!("\n\n## Input\n\n{IDEA}\nend")),
             "{source}: {again}"
         );
+        assert!(
+            echoed_prompt(&again).starts_with(FRONT_MATTER_SKILL_INLINED),
+            "{source}: {again}"
+        );
         assert_eq!(
             echoed_prompt(&again),
             echoed_prompt(first.last().unwrap()),
@@ -10496,6 +10516,7 @@ async fn a_retry_runs_the_step_again_on_the_prompt_it_first_got_text_included() 
 async fn a_resume_runs_the_killed_step_again_on_the_prompt_it_first_got_text_included() {
     for source in ["omp", "claude-code"] {
         let setup = Setup::faked().await;
+        write_front_matter_skill(&setup);
         let (marker, release) = setup.wait_until("work");
         let id = setup
             .run_with_inputs(
@@ -10503,7 +10524,7 @@ async fn a_resume_runs_the_killed_step_again_on_the_prompt_it_first_got_text_inc
                     "work",
                     source,
                     &format!("{marker} Do it."),
-                    "input: The idea",
+                    "input: The idea\nskills: [tdd]",
                 )],
                 json!({ "work": IDEA }),
             )
@@ -10526,7 +10547,7 @@ async fn a_resume_runs_the_killed_step_again_on_the_prompt_it_first_got_text_inc
         assert_eq!(
             echoed_prompt(&again),
             format!(
-                "Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.\n\n{marker} Do it.\n\n## Input\n\n{IDEA}\nend"
+                "{FRONT_MATTER_SKILL_INLINED}Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.\n\n{marker} Do it.\n\n## Input\n\n{IDEA}\nend"
             ),
             "{source}"
         );
