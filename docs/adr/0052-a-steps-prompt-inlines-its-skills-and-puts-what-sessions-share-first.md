@@ -66,3 +66,24 @@ Same templates with `source: claude-code` and the model `claude-sonnet-5-5`, run
 - **The working directory does not prevent the sharing of what is shared.** In the worktrees, `a` reads 14 204 tokens written by the earlier run in another directory, and `a` and `b` read the same figure. What is shared (Claude Code's system prompt and tools, about 12 to 14k tokens) is shared with or without this decision.
 - The cause on Claude Code was not checked. The result is the same as on OpenCode, which fits the same explanation (the skills and the part that varies are one text block, and no breakpoint falls between them).
 - **For the decision**: on OpenCode and on Claude Code, the order of the prompt does not give the expected cost gain (5 to 15 % of a Workflow). The decision keeps its other benefit, fewer tool calls to read each `SKILL.md`, and the check should be redone if a Source's cache breakpoints change.
+
+## Check of the rejected option 1: a fork of a seed session
+
+Option 1 above was rejected on reasons, not figures. Two manual checks followed, on 2026-11-23, with `claude-sonnet-5-5` and a "seed" session that holds only the skills (the same text as above, then `Reply ok.`), forked once per item with `claude -p --resume <id> --fork-session` and `opencode run --session <id> --fork`. Figures of the new call of each fork (the first LLM call of the fork for OpenCode, the second for Claude Code, whose fork copies the seed's call first: it is counted twice in the Archive).
+
+| Source | Case | Seed read / write | Fork read / write |
+| --- | --- | --- | --- |
+| OpenCode | Same directory | 12 763 / 6 828 | 19 591 / 17 (item a and item b) |
+| Claude Code | Same directory | 14 204 / 19 389 | 24 438 / 9 245 (item a and item b) |
+| Claude Code | Two worktrees | 14 204 / 19 046 | 24 438 / 12 487 (item a and item b) |
+
+For comparison, independent sessions read 12 763 and wrote 6 933 on OpenCode, and read 14 204 and wrote about 19 300 on Claude Code (sections above).
+
+**Conclusion**:
+
+- **OpenCode**: a fork reads the whole history of the seed, skills included, and writes 17 tokens. With the cache prices assumed here (write 1.25 times, read 0.1 times the base price, not read from the Archive), the first call costs about 80 % less, and the seed pays for itself from two forks.
+- **Claude Code**: a fork reads about 10 200 tokens more than an independent session and writes about 10 000 fewer: about 45 % less on the first call, worth it from three forks. The reason the read stops at 24 438 tokens, below the 33 600 of the seed, was not found.
+- **The `cwd` of a fork on OpenCode is the seed's**: a fork started from a worktree runs its commands and writes its files in the seed's directory (checked with `pwd` and a file written by the fork), not in the worktree. Forks suit items that share a directory, not Item worktrees, where they would edit the repository. OpenCode's working directory in the system prompt would also leave only the tools shared (6 174 tokens) between worktrees.
+- **Claude Code**: the forks of the two worktrees recorded the worktree as their `cwd` and read the same 24 438 tokens. Whether their commands and files go to the worktree was not checked.
+- Not measured: forks started in parallel, a seed older than the 5 minutes of the cache, oh-my-pi (cannot fork).
+- **For the decision**: these figures do not justify replacing this ADR's decision or amending ADR 0006 for now. A fork would help OpenCode items that share a directory and Claude Code items, and would need its own ADR and spec, with the double counting of the copied call fixed in the Claude Code adapter.
