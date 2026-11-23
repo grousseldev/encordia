@@ -75,7 +75,7 @@ the exact commit that is pushed.
 ```
 Statut : OK — PR ouverte, checks locaux verts, CI GitHub non exécutée
 ## PR
-#432 https://github.com/grousseldev/vibetrace/pull/432
+#432 https://github.com/grousseldev/encordia/pull/432
 ## Branche
 `feat/424-interactive-unit-agent-turn`, rebasée sur `origin/main` (`3c4d5e6`)
 ## Checks locaux

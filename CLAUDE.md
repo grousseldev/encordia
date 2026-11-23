@@ -85,7 +85,7 @@ branch) without the maintainer's explicit go.
 ## Agent skills
 
 ### Issue tracker
-GitHub Issues on grousseldev/vibetrace, via `gh`. See `docs/agents/issue-tracker.md`.
+GitHub Issues on grousseldev/encordia, via `gh`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 Default vocabulary (needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix). See `docs/agents/triage-labels.md`.

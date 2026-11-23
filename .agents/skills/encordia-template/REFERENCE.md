@@ -2,7 +2,7 @@
 
 A **template** describes a **workflow**: the steps of an agent workflow, each with its Source (the agent program that runs it), model, effort, skills, prompt and deliverable, and the steps it needs. It is a YAML file, versioned in the repository, at `.encordia/workflows/<name>.yaml`.
 
-This file is the complete format, written for AI models first. It is checked by `encordia template check`, which prints every error with its line: the checker is the final judge, this file is how to get it right the first time. Runtime behaviour (statuses, gates in the UI, merges, the parallel queue, conflicts) is out of scope here: see the encordia README, section Workflows (https://github.com/grousseldev/vibetrace#workflows).
+This file is the complete format, written for AI models first. It is checked by `encordia template check`, which prints every error with its line: the checker is the final judge, this file is how to get it right the first time. Runtime behaviour (statuses, gates in the UI, merges, the parallel queue, conflicts) is out of scope here: see the encordia README, section Workflows (https://github.com/grousseldev/encordia#workflows).
 
 ## Rules
 
@@ -294,10 +294,10 @@ steps:                                       # required
 
 This repository's own templates are working examples (the links work from a copy of this file):
 
-- [`feature-spec.yaml`](https://github.com/grousseldev/vibetrace/blob/main/.encordia/workflows/feature-spec.yaml): from a feature idea to a spec issue (a preflight, an interactive grill, a gated spec).
-- [`feature-impl.yaml`](https://github.com/grousseldev/vibetrace/blob/main/.encordia/workflows/feature-impl.yaml): from a spec issue to a PR, with a repeated, parallel `implement` step.
-- [`improvement.yaml`](https://github.com/grousseldev/vibetrace/blob/main/.encordia/workflows/improvement.yaml): a lighter loop for a small change, on `opencode`.
-- [`bugfix.yaml`](https://github.com/grousseldev/vibetrace/blob/main/.encordia/workflows/bugfix.yaml): from a bug report to a PR, with a mandatory regression test, on `opencode`.
+- [`feature-spec.yaml`](https://github.com/grousseldev/encordia/blob/main/.encordia/workflows/feature-spec.yaml): from a feature idea to a spec issue (a preflight, an interactive grill, a gated spec).
+- [`feature-impl.yaml`](https://github.com/grousseldev/encordia/blob/main/.encordia/workflows/feature-impl.yaml): from a spec issue to a PR, with a repeated, parallel `implement` step.
+- [`improvement.yaml`](https://github.com/grousseldev/encordia/blob/main/.encordia/workflows/improvement.yaml): a lighter loop for a small change, on `opencode`.
+- [`bugfix.yaml`](https://github.com/grousseldev/encordia/blob/main/.encordia/workflows/bugfix.yaml): from a bug report to a PR, with a mandatory regression test, on `opencode`.
 
 ## Valid but refused at launch
 
@@ -321,7 +321,7 @@ A **Trigger** (`.encordia/triggers/<name>.yaml`) launches a Workflow of one temp
 - **Name the steps whose deliverable another Workflow reads.** A `workflow_end` trigger reads `{{deliverable-<step>}}` of the watched template, so the step's `deliverable` should say exactly what it holds (an issue number, not a sentence). A step with no deliverable gives an empty text, and a blank input is refused at launch.
 - **Any edit asks for a new review.** The trigger file, the launched template and the `SKILL.md` of every skill of its steps are part of the Arming: after a `git pull` that touches one, the trigger is "needs review" until it is armed again from a diff.
 
-The file format of a trigger, with an example for the `cron` kind, one for the `workflow_end` kind and one for a structured `command` (one Workflow per Subject, a Baseline check at arming) and one for an `agent` (a paid session at each check, whose `source`, `model`, `effort`, `permissions` and `skills` follow the rules of a step), is in the [Triggers section of the README](https://github.com/grousseldev/vibetrace/blob/main/README.md#triggers). `encordia template check` validates triggers too, and `encordia template check <file>` treats a file with a top-level `when` key as a trigger.
+The file format of a trigger, with an example for the `cron` kind, one for the `workflow_end` kind and one for a structured `command` (one Workflow per Subject, a Baseline check at arming) and one for an `agent` (a paid session at each check, whose `source`, `model`, `effort`, `permissions` and `skills` follow the rules of a step), is in the [Triggers section of the README](https://github.com/grousseldev/encordia/blob/main/README.md#triggers). `encordia template check` validates triggers too, and `encordia template check <file>` treats a file with a top-level `when` key as a trigger.
 
 ## Common errors
 

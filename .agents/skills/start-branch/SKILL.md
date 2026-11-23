@@ -37,5 +37,5 @@ Statut : OK — branche créée
 ## Branche
 `feat/424-interactive-unit-agent-turn`
 ## Issue
-#424 https://github.com/grousseldev/vibetrace/issues/424
+#424 https://github.com/grousseldev/encordia/issues/424
 ```

@@ -2,7 +2,7 @@
 
 A **Trigger** launches a Workflow of one template of the same repository when a condition is met, on a machine where the user armed it. It is a YAML file, versioned in the repository, at `.encordia/triggers/<name>.yaml` (`.yaml` only, directly in that directory, `<name>` in `a-z`, `0-9`, `-`). It launches nothing else than a Workflow: no bare session, no other action.
 
-This file is the format and the design guidance, written for AI models first. `encordia template check` is the judge and prints every error with its line. Full documentation: the Triggers section of the encordia README (https://github.com/grousseldev/vibetrace#triggers). The template format is in `../encordia-template/REFERENCE.md`.
+This file is the format and the design guidance, written for AI models first. `encordia template check` is the judge and prints every error with its line. Full documentation: the Triggers section of the encordia README (https://github.com/grousseldev/encordia#triggers). The template format is in `../encordia-template/REFERENCE.md`.
 
 ## Glossary
 

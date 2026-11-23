@@ -4,11 +4,11 @@
 
 *Rope your AI agents into one team.*
 
-[![CI](https://github.com/grousseldev/vibetrace/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/grousseldev/vibetrace/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/grousseldev/vibetrace?display_name=tag&sort=semver)](https://github.com/grousseldev/vibetrace/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/grousseldev/vibetrace/total)](https://github.com/grousseldev/vibetrace/releases)
-[![Last commit](https://img.shields.io/github/last-commit/grousseldev/vibetrace)](https://github.com/grousseldev/vibetrace/commits/main)
-[![Open issues](https://img.shields.io/github/issues/grousseldev/vibetrace)](https://github.com/grousseldev/vibetrace/issues)
+[![CI](https://github.com/grousseldev/encordia/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/grousseldev/encordia/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/grousseldev/encordia?display_name=tag&sort=semver)](https://github.com/grousseldev/encordia/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/grousseldev/encordia/total)](https://github.com/grousseldev/encordia/releases)
+[![Last commit](https://img.shields.io/github/last-commit/grousseldev/encordia)](https://github.com/grousseldev/encordia/commits/main)
+[![Open issues](https://img.shields.io/github/issues/grousseldev/encordia)](https://github.com/grousseldev/encordia/issues)
 [![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue)](#license)
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange?logo=rust)](https://rustup.rs)
 
@@ -45,7 +45,7 @@ YAML templates.
 
 ## Install
 
-From a [GitHub Release](https://github.com/grousseldev/vibetrace/releases)
+From a [GitHub Release](https://github.com/grousseldev/encordia/releases)
 (macOS and Linux, no Rust or Node needed):
 
 ```sh
@@ -58,8 +58,8 @@ encordia --version
 From source (Rust 1.89+, Node 22 and npm):
 
 ```sh
-git clone https://github.com/grousseldev/vibetrace.git
-cd vibetrace
+git clone https://github.com/grousseldev/encordia.git
+cd encordia
 scripts/install.sh
 ```
 

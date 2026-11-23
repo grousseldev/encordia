@@ -91,7 +91,7 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
 **From a GitHub Release** (no Rust or Node needed; macOS and Linux, the
 archive is built for the machine that cut the release). Download
 `encordia-v<version>-<target>.tar.gz` and its `.sha256` from the
-[Releases](https://github.com/grousseldev/vibetrace/releases) page, then:
+[Releases](https://github.com/grousseldev/encordia/releases) page, then:
 
 ```sh
 shasum -a 256 -c encordia-v<version>-<target>.tar.gz.sha256
@@ -116,8 +116,8 @@ encordia --version
 From a checkout:
 
 ```sh
-git clone https://github.com/grousseldev/vibetrace.git
-cd vibetrace
+git clone https://github.com/grousseldev/encordia.git
+cd encordia
 scripts/install.sh
 ```
 
