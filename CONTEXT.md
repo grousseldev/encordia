@@ -202,6 +202,10 @@ _Avoid_: parameter, argument, variable, prompt (the prompt is the whole text the
 A text the user gives once when launching a workflow, for an input the template declares; frozen with the workflow, it replaces every `{{<id>}}` in the steps' prompts. Required, never interpreted by encordia.
 _Avoid_: parameter, variable, argument, template input (the text belongs to the workflow, the template only asks for it), global input
 
+**Inlined skill**:
+The text of a skill's `SKILL.md`, without its YAML front matter, copied into the prompt of a step under a heading that gives its path, before the step's own prompt. Read each time the prompt is built.
+_Avoid_: embedded skill, skill content, loaded skill
+
 **Interactive step**:
 A step whose session the user talks to, in a terminal opened with the step's prompt. The user ends it in Encordia, which is also its approval; quitting the Source does not end it. The other steps are autonomous: they run without the user and end when their Source's process exits.
 _Avoid_: manual step

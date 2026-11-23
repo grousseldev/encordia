@@ -1120,12 +1120,12 @@ Approve and Refuse answer `409`, and Reopen terminal works as for an
 interactive step. A Workflow `serve` no longer holds (it failed, or `serve`
 was restarted since) is loaded back from the Archive, the skills of its
 `pending` steps (the ones that may still start with a prompt) looked up
-again in the project's root. Not possible (`409`) for an interactive step,
+and read again in the project's root. Not possible (`409`) for an interactive step,
 one that is `pending`, `running`, `done` or `stopped`, a step already taken
 over or with no session, a stopped Workflow (resume it first), a
 session the Archive does not hold, or one a Terminal already runs. `422`
 when the program is not in the `PATH` of `serve`, the directory is gone or
-a skill of a `pending` step is gone. A launch error changes nothing.
+a skill of a `pending` step is gone or cannot be read. A launch error changes nothing.
 
 **Running one.** A valid template's page in the web UI has a "Run" button.
 It opens a form: an optional **Workflow name** (left empty, it becomes
@@ -1244,33 +1244,52 @@ non-interactive run (the tool answers that it needs approval and no
 interactive UI is available, and the run goes on without the command), so a
 step that must run commands needs `permissions: all`.
 
-**The prompt** of a step is, in this order: the step's `prompt`, in which,
-in one pass, every `{{input}}` is replaced by the step's input when it has one
-and every `{{<id>}}` by the text of that Workflow input (nothing else is
-substituted: not a deliverable, an item's prompt or the text itself, a text
-inserted is never read again, and any other `{{name}}` stays as written; a
-Workflow input adds no section of its own); for each skill, the line
-``Read and follow the skill at `<path>`.`` (the
-path of its `SKILL.md`, relative to the repository root, looked up in
-`.agents/skills/` then `.claude/skills/` of the project's root once, when
-the Workflow is launched, for every step; a skill found in neither refuses
-the launch); a note that the session must give its deliverable in one reply, between a
-line `<deliverable>` and a line `</deliverable>`, and that the last reply
-holding one is handed to the steps that come next (an interactive step's
-note adds "when the user ends this step"), followed by the step's
-`deliverable` description; for a step another step repeats over, the items
-format instruction and "The items block goes inside the deliverable."; then, when the step has an
-`input` and its `prompt` holds no `{{input}}`, an `## Input` section with
-the text (the first `##` section, so the text is never sent twice); then, if
-the step receives any, `## Deliverables of previous steps` with one
-`### <step id>` heading per step of `deliverables_from`, in that order,
-holding that step's deliverable; for an item of a parallel step, the
-worktree instruction (its own worktree and branch, commit all its work, no
-branch switch, no push, Encordia merges it); for an item of a repeated step, a last
-`## Item <id>` section with the item's prompt. The frozen texts are in every
-prompt built for the step: its first run, each item, a Retry, a Resume that
-runs a killed step again and the Terminal an interactive step opens on its
-prompt (after a `serve` restart too).
+**The prompt** of a step is, in this order: first what several sessions have
+in common, so that the provider's prompt cache can serve one session from
+another, then what varies.
+
+1. Each skill of the step, in the order of the Template (an **Inlined
+   skill**): a line ``# Skill `<path>` `` (the path of its `SKILL.md`,
+   relative to the repository root, looked up in `.agents/skills/` then
+   `.claude/skills/` of the project's root), then the text of the `SKILL.md`
+   without its YAML front matter (a first line `---` up to the next line
+   `---`; a text with no front matter, or whose `---` is never closed, is
+   kept whole). The other files of a skill (`REFERENCE.md`...) stay paths,
+   read from the skill's directory. When the step has a skill, a `# Step`
+   line follows the last one, so that what comes next is not read as part of
+   that skill.
+2. A note that the session must give its deliverable in one reply, between a
+   line `<deliverable>` and a line `</deliverable>`, and that the last reply
+   holding one is handed to the steps that come next (an interactive step's
+   note adds "when the user ends this step").
+3. The step's `prompt`, in which, in one pass, every `{{input}}` is replaced
+   by the step's input when it has one and every `{{<id>}}` by the text of
+   that Workflow input (nothing else is substituted: not a deliverable, an
+   item's prompt or the text itself, a text inserted is never read again,
+   and any other `{{name}}` stays as written; a Workflow input adds no
+   section of its own).
+4. The step's `deliverable` description; for a step another step repeats
+   over, the items format instruction and "The items block goes inside the
+   deliverable."; then, when the step has an `input` and its `prompt` holds
+   no `{{input}}`, an `## Input` section with the text (the first `##`
+   section, so the text is never sent twice); then, if the step receives
+   any, `## Deliverables of previous steps` with one `### <step id>` heading
+   per step of `deliverables_from`, in that order, holding that step's
+   deliverable; for an item of a parallel step, the worktree instruction
+   (its own worktree and branch, commit all its work, no branch switch, no
+   push, Encordia merges it); for an item of a repeated step, a last
+   `## Item <id>` section with the item's prompt.
+
+A skill found in neither directory, or whose `SKILL.md` cannot be read as
+UTF-8 text, refuses the launch, a Retry, a Resume and the Takeover of a
+reloaded Workflow (`422` naming the skill). The texts of the skills are read
+from the project's root each time a prompt is built, not once at launch: a
+skill edited during a Workflow is taken as it is then, and one that became
+unreadable makes the step (or item) that starts next fail with a reason
+naming the skill; fix it and Retry. The frozen texts of the Workflow are in
+every prompt built for the step: its first run, each item, a Retry, a Resume
+that runs a killed step again and the Terminal an interactive step opens on
+its prompt (after a `serve` restart too).
 
 **Deliverables.** A step ends when its process exits. After a clean exit,
 Encordia asks the writer thread to index the step's Source right away and
@@ -1328,8 +1347,8 @@ date. Not possible: `409` when the item (or the step) is not
 `failed`, or the Workflow is stopped (the message says to resume it first);
 `422` naming a directory that is gone, a Source of the step or of a
 `pending` step that this `serve` does not index, or a skill that is gone
-(the skills of the step and of the `pending` steps are looked up again in
-the project's root). A refusal changes nothing. A program missing from
+or cannot be read (the skills of the step and of the `pending` steps are
+looked up and read again in the project's root). A refusal changes nothing. A program missing from
 `PATH` is not a refusal: the step fails again, as at launch.
 
 **Resume.** A stopped Workflow (by Stop, or by a `serve` that ended) shows a
