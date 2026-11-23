@@ -91,8 +91,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Local};
 use encordia_core::execution::{
-    self, ItemDeliverable, PreviousDeliverable, PromptContext, ResumeAction, RetryRefusal,
-    StepStatus, StopReason, StoppedFrom, TakeoverRefusal, UnitState, WaitingFor, WorkflowStatus,
+    self, InlinedSkill, ItemDeliverable, PreviousDeliverable, PromptContext, ResumeAction,
+    RetryRefusal, StepStatus, StopReason, StoppedFrom, TakeoverRefusal, UnitState, WaitingFor,
+    WorkflowStatus,
 };
 use encordia_core::model::AgentTurn;
 use encordia_core::source::SourceAdapter;
@@ -1804,8 +1805,16 @@ impl Manager {
             active.worktrees.insert(unit.clone(), worktree.clone());
         }
         self.record_diff_base(workflow_id, &unit);
-        let Some((step, cwd, prompt)) = self.unit_prompt(workflow_id, &unit) else {
-            return;
+        let (step, cwd, prompt) = match self.unit_prompt(workflow_id, &unit) {
+            Ok(built) => built,
+            Err(reason) => {
+                let change = Change {
+                    worktree,
+                    ..Change::default()
+                };
+                self.freeze_diff(workflow_id, &unit);
+                return self.fail_with(workflow_id, &unit, &reason, change);
+            }
         };
         if step.interactive {
             return self.open_terminal(workflow_id, &unit, &step, prompt, worktree);
@@ -2219,17 +2228,31 @@ impl Manager {
     }
 
     /// What a new session of a step or item starts with: its step, the
-    /// directory it runs in and its prompt ([`execution::build_prompt`]).
-    /// `None` for an unknown unit.
-    fn unit_prompt(&self, workflow_id: i64, unit: &Unit) -> Option<(Step, PathBuf, String)> {
-        let active = self.active.get(&workflow_id)?;
-        let step = active.step(unit)?.clone();
+    /// directory it runs in and its prompt ([`execution::build_prompt`]),
+    /// with the text of each skill read from the project's root now (an
+    /// Inlined skill). `Err` is why there is no prompt: an unknown unit, or
+    /// a skill that cannot be read.
+    fn unit_prompt(
+        &self,
+        workflow_id: i64,
+        unit: &Unit,
+    ) -> std::result::Result<(Step, PathBuf, String), String> {
+        let gone = || "the step is gone".to_string();
+        let active = self.active.get(&workflow_id).ok_or_else(gone)?;
+        let step = active.step(unit).ok_or_else(gone)?.clone();
+        let skill_paths = active
+            .skill_paths
+            .get(&unit.step_id)
+            .cloned()
+            .unwrap_or_default();
+        let skills = if skill_paths.is_empty() {
+            Vec::new()
+        } else {
+            let root = self.project_root(active.project_id)?;
+            read_skills(Path::new(&root), &skill_paths)?
+        };
         let context = PromptContext {
-            skill_paths: active
-                .skill_paths
-                .get(&unit.step_id)
-                .cloned()
-                .unwrap_or_default(),
+            skills,
             deliverables: step
                 .deliverables_from
                 .iter()
@@ -2252,7 +2275,15 @@ impl Manager {
             workflow_inputs: active.workflow_inputs.clone(),
         };
         let prompt = execution::build_prompt(&step, &context);
-        Some((step, active.cwd_of(unit), prompt))
+        Ok((step, active.cwd_of(unit), prompt))
+    }
+
+    /// The root of the project `project_id`, as the Archive holds it.
+    fn project_root(&self, project_id: i64) -> std::result::Result<String, String> {
+        archive::open_read_only(&self.db_path)
+            .and_then(|conn| archive::project_root(&conn, project_id))
+            .map_err(|err| format!("{err:#}"))?
+            .ok_or_else(|| "unknown project".to_string())
     }
 
     /// Opens a Terminal running the Source's own interface on `prompt` for
@@ -3598,12 +3629,12 @@ impl Manager {
                 )
                 .map(|_| ())
                 .map_err(launch_failure),
-            ResumeAction::OpenTerminal => match self.unit_prompt(workflow_id, &unit) {
-                Some((step, _, prompt)) => self
-                    .launch_terminal(workflow_id, &unit, &step, prompt)
-                    .map(|()| resumed.status = StepStatus::Running),
-                None => Err("the step is gone".to_string()),
-            },
+            ResumeAction::OpenTerminal => self
+                .unit_prompt(workflow_id, &unit)
+                .and_then(|(step, _, prompt)| {
+                    self.launch_terminal(workflow_id, &unit, &step, prompt)
+                })
+                .map(|()| resumed.status = StepStatus::Running),
             ResumeAction::MergeAgain => {
                 resumed.status = StepStatus::Running;
                 merge_again.push(unit.clone());
@@ -3677,9 +3708,7 @@ impl Manager {
         workflow_id: i64,
         unit: &Unit,
     ) -> std::result::Result<Option<String>, String> {
-        let (step, cwd, prompt) = self
-            .unit_prompt(workflow_id, unit)
-            .ok_or_else(|| "the step is gone".to_string())?;
+        let (step, cwd, prompt) = self.unit_prompt(workflow_id, unit)?;
         let (session_id, process) =
             self.spawn(workflow_id, unit, &step, &cwd, &Run::New { prompt })?;
         self.track(workflow_id, unit, process);
@@ -4489,6 +4518,34 @@ pub fn step_skill_paths(
                 .map_err(|reason| format!("step {}: {reason}", step.id))
         })
         .collect()
+}
+
+/// The Inlined skills at `paths` (relative to the project root), their text
+/// read now. `Err` names the skill, its path and the read error.
+fn read_skills(
+    project_root: &Path,
+    paths: &[String],
+) -> std::result::Result<Vec<InlinedSkill>, String> {
+    paths
+        .iter()
+        .map(|path| {
+            read_skill_text(project_root, path).map(|text| InlinedSkill {
+                path: path.clone(),
+                text,
+            })
+        })
+        .collect()
+}
+
+/// The text of the `SKILL.md` at `path`, relative to `project_root`.
+fn read_skill_text(project_root: &Path, path: &str) -> std::result::Result<String, String> {
+    std::fs::read_to_string(project_root.join(path)).map_err(|err| {
+        let name = Path::new(path)
+            .parent()
+            .and_then(Path::file_name)
+            .map_or(path, |name| name.to_str().unwrap_or(path));
+        format!("skill {name}: cannot read {path}: {err}")
+    })
 }
 
 /// The paths, relative to the repository root, of the `SKILL.md` of each

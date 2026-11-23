@@ -1,0 +1,22 @@
+---
+source: crates/encordia-core/tests/execution.rs
+expression: built
+---
+# Skill `.agents/skills/grilling/SKILL.md`
+
+# Grilling
+
+Ask questions.
+
+# Skill `.claude/skills/tdd/SKILL.md`
+
+# TDD
+
+Red, green.
+
+# Step
+
+Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.
+
+Implement the tickets.
+Keep the commits small.

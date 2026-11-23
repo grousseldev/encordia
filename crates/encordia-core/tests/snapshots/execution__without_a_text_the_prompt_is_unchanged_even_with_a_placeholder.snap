@@ -1,7 +1,7 @@
 ---
 source: crates/encordia-core/tests/execution.rs
-expression: "build_prompt(&step, &[], &[], false, None, None)"
+expression: "build_prompt(&step, &PromptContext::default())"
 ---
-Idea: {{input}}.
-
 Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.
+
+Idea: {{input}}.

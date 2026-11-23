@@ -16,7 +16,7 @@ use serde_saphyr::Spanned;
 
 use crate::arming::TriggerState;
 use crate::cron::{self, Cron};
-use crate::execution::{PromptContext, build_prompt};
+use crate::execution::build_agent_prompt;
 use crate::firing::Occurrence;
 use crate::workflow::{
     EFFORTS, Effort, Entry, ID_RULE, Node, PERMISSIONS, Permissions, SOURCES, Step, StepSource,
@@ -191,13 +191,7 @@ impl Trigger {
         let When::Agent { values, .. } = &self.when else {
             return None;
         };
-        let mut prompt = build_prompt(
-            &step,
-            &PromptContext {
-                skill_paths: skill_paths.to_vec(),
-                ..PromptContext::default()
-            },
-        );
+        let mut prompt = build_agent_prompt(&step, skill_paths);
         prompt.push_str("\n\n");
         prompt.push_str(&occurrences_format_instruction(values));
         prompt.push_str("\n\nThe occurrences block goes inside the deliverable.\n\n");

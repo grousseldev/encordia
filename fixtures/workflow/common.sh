@@ -67,14 +67,40 @@ split_args() {
   set_lines
 }
 
-# set_lines: sets $first_line, the first line of $prompt, and $item_line,
-# the first non-blank line after the last `## Item` heading of $prompt
-# (empty without one): the prompt of the item a repeated step runs.
+# set_lines: sets $first_line, the first non-blank line after the line
+# holding the deliverable instruction of $prompt (the first line of the step's
+# own prompt, after the Inlined skills), or the first line of $prompt when it
+# has no such line (a Conflict resolution). The instruction counts when it is
+# the first line or follows the `# Step` line; a Trigger's agent prompt, which
+# starts with its own prompt, keeps that first line. And $item_line, the first
+# non-blank line after the last `## Item` heading of $prompt (empty without
+# one): the prompt of the item a repeated step runs.
 set_lines() {
   first_line=${prompt%%"$NL"*}
+  instruction_found=no
+  first_found=no
+  previous_line=""
   item_line=""
   item_found=no
   while IFS= read -r prompt_line; do
+    if [ "$instruction_found" = yes ] && [ "$first_found" = no ]; then
+      case "$prompt_line" in
+        *[![:space:]]*)
+          first_line=$prompt_line
+          first_found=yes
+          ;;
+      esac
+    fi
+    case "$prompt_line" in
+      "Give this session's deliverable"*)
+        if [ -z "$previous_line" ] || [ "$previous_line" = "# Step" ]; then
+          instruction_found=yes
+        fi
+        ;;
+    esac
+    case "$prompt_line" in
+      *[![:space:]]*) previous_line=$prompt_line ;;
+    esac
     case "$prompt_line" in
       "## Item "*)
         item_found=yes

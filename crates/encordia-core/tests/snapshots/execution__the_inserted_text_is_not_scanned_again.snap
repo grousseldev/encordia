@@ -1,7 +1,7 @@
 ---
 source: crates/encordia-core/tests/execution.rs
-expression: "build_prompt(&step, &[], &[], false, None, Some(\"use {{input}} literally\"))"
+expression: "build_prompt(&step, &PromptContext\n{\n    input: Some(\"use {{input}} literally\".to_string()),\n    ..PromptContext::default()\n})"
 ---
-Idea: use {{input}} literally and use {{input}} literally.
-
 Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.
+
+Idea: use {{input}} literally and use {{input}} literally.

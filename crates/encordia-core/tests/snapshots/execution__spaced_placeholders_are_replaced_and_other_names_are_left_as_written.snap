@@ -1,9 +1,9 @@
 ---
 source: crates/encordia-core/tests/execution.rs
-expression: "build_prompt(&step, &[], &[], false, None, Some(\"a dark mode\"))"
+expression: "build_prompt(&step, &PromptContext\n{ input: Some(\"a dark mode\".to_string()), ..PromptContext::default() })"
 ---
+Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.
+
 Idea: a dark mode / a dark mode
 Keep {{other}}, {{Input}} and {{ input
 }} as they are.
-
-Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.
