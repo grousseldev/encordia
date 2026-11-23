@@ -1870,7 +1870,7 @@ async fn a_later_step_whose_skill_became_unreadable_fails_naming_it_and_a_retry_
         .await;
     setup.waiting(id, "first").await;
     let skill = setup.repo.join(".agents/skills/tdd/SKILL.md");
-    std::fs::write(&skill, [0xff, 0xfe, 0xfd]).unwrap();
+    std::fs::write(&skill, NOT_UTF8).unwrap();
 
     let (status, body) = setup.approve(id, "first").await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
