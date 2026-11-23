@@ -1770,8 +1770,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   step"), right after the Inlined skills; the step's `deliverable`
   description comes later, after the step's `prompt`.
   Order of the prompt (milestone 6p, spec #497, ADR 0052, which amends the
-  order of ADR 0011 and 0012): what several sessions share first, so the
-  provider's prompt cache serves one session from another, then what varies.
+  order of ADR 0011 and 0012): what several sessions share first, then what
+  varies (no prompt cache gain was measured on OpenCode or Claude Code: ADR 0052).
   (1) Each skill of the step, in Template order, as an **Inlined skill**: a
   line ``# Skill `<path>` `` (path of its `SKILL.md` from the repository
   root), a blank line, the text of the `SKILL.md` without its YAML front

@@ -1245,8 +1245,8 @@ interactive UI is available, and the run goes on without the command), so a
 step that must run commands needs `permissions: all`.
 
 **The prompt** of a step is, in this order: first what several sessions have
-in common, so that the provider's prompt cache can serve one session from
-another, then what varies.
+in common, then what varies (the expected gain from the provider's prompt cache
+was not measured on OpenCode or Claude Code, see ADR 0052).
 
 1. Each skill of the step, in the order of the Template (an **Inlined
    skill**): a line ``# Skill `<path>` `` (the path of its `SKILL.md`,
