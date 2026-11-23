@@ -419,10 +419,13 @@ pub struct PromptContext {
 /// never closed, is kept whole.
 pub fn strip_front_matter(text: &str) -> &str {
     let mut lines = text.split_inclusive('\n');
-    if lines.next().map(|line| line.trim_end_matches(['\r', '\n'])) != Some("---") {
+    let Some(first) = lines.next() else {
+        return text;
+    };
+    if first.trim_end_matches(['\r', '\n']) != "---" {
         return text;
     }
-    let mut offset = text.split_inclusive('\n').next().map_or(0, str::len);
+    let mut offset = first.len();
     for line in lines {
         offset += line.len();
         if line.trim_end_matches(['\r', '\n']) == "---" {
