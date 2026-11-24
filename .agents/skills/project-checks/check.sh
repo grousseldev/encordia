@@ -6,7 +6,8 @@
 #   --web     run the web checks even when web/ did not change
 #   --no-web  skip the web checks
 #   --force   run the checks even when this exact code already passed
-# Prints one Markdown line per check, notes, the tail of each failing log,
+# Prints one Markdown line per check, notes, the last 30 lines of each failing
+# log (cut at 300 characters),
 # then a summary line. Exit code: 0 when every check passes, 1 otherwise.
 #
 # A passing run records the git tree of the working tree (uncommitted changes
@@ -68,6 +69,11 @@ run() {
     failed=$((failed + 1))
     failures="$failures $name"
   fi
+}
+
+# cut_long: cuts each line of stdin at 300 characters, with a marker.
+cut_long() {
+  awk '{ if (length($0) > 300) print substr($0, 1, 300) "… [+" (length($0) - 300) " chars]"; else print }'
 }
 
 # where: the commit and whether the checked code is exactly that commit.
@@ -153,8 +159,8 @@ fi
 
 for name in $failures; do
   echo
-  echo "### $name (last 40 lines)"
-  tail -n 40 "$logs/$name.log"
+  echo "### $name (last 30 lines, lines cut at 300 characters)"
+  tail -n 30 "$logs/$name.log" | cut_long
 done
 
 if [ "$failed" = 0 ] && [ -z "$pending" ]; then
