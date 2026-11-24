@@ -44,7 +44,7 @@ A run can outlast the tool timeout. Start it in the background (`shell` with
 `background: true`), its output in a file, then poll in the foreground:
 
 ```
-.agents/skills/project-checks/check.sh --fix >"$TMPDIR/encordia-checks/out-${PWD##*/}.txt" 2>&1
+mkdir -p "$TMPDIR/encordia-checks" && .agents/skills/project-checks/check.sh --fix >"$TMPDIR/encordia-checks/out-${PWD##*/}.txt" 2>&1
 ```
 
 ```
