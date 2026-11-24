@@ -7,8 +7,8 @@
 #   --no-web  skip the web checks
 #   --force   run the checks even when this exact code already passed
 # Prints one Markdown line per check, notes, the last 30 lines of each failing
-# log (cut at 300 characters),
-# then a summary line. Exit code: 0 when every check passes, 1 otherwise.
+# log (cut at 300 characters), then a summary line. Exit code: 0 when every
+# check passes, 1 otherwise.
 #
 # A passing run records the git tree of the working tree (uncommitted changes
 # included). A later run on the same tree, in any worktree, reuses that
