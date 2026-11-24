@@ -49,7 +49,7 @@ answer `Statut : BLOQUÉ` with the question the maintainer must settle.
 
 - `git diff --stat` first, then read line ranges (`sed -n`), not whole files
   or diffs.
-- Do not reread `CLAUDE.md`: it is loaded.
+- Read `CLAUDE.md` once, unless it is already loaded; do not reread it.
 - `gh issue view <n> --json title,body,comments`, not the full view.
 - Run `check.sh` without `| tail`: its output is bounded.
 
