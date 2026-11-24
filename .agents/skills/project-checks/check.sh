@@ -73,7 +73,7 @@ run() {
 
 # cut_long: cuts each line of stdin at 300 characters, with a marker.
 cut_long() {
-  awk '{ if (length($0) > 300) print substr($0, 1, 300) "… [+" (length($0) - 300) " chars]"; else print }'
+  perl -CSD -lne 'print length > 300 ? substr($_, 0, 300) . "\x{2026} [+" . (length() - 300) . " chars]" : $_'
 }
 
 # where: the commit and whether the checked code is exactly that commit.
