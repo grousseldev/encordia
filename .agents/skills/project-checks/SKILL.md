@@ -44,11 +44,11 @@ A run can outlast the tool timeout. Start it in the background (`shell` with
 `background: true`), its output in a file, then poll in the foreground:
 
 ```
-.agents/skills/project-checks/check.sh --fix >"$TMPDIR/encordia-checks/out.txt" 2>&1
+.agents/skills/project-checks/check.sh --fix >"$TMPDIR/encordia-checks/out-${PWD##*/}.txt" 2>&1
 ```
 
 ```
-for i in $(seq 40); do grep -q '^RESULT' "$TMPDIR/encordia-checks/out.txt" && break; sleep 5; done; cat "$TMPDIR/encordia-checks/out.txt"
+for i in $(seq 40); do grep -q '^RESULT' "$TMPDIR/encordia-checks/out-${PWD##*/}.txt" && break; sleep 5; done; cat "$TMPDIR/encordia-checks/out-${PWD##*/}.txt"
 ```
 
 The loop stops as soon as the `RESULT` line appears, after 200 s at most.
