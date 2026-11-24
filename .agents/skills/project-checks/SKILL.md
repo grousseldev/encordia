@@ -37,7 +37,7 @@ changes keeps the same code, so the result carries over to the commit.
 
 ## Running it
 
-Every printed line is cut at 300 characters (`… [+N chars]`) and a failing
+Every printed line except the `PASS`/`FAIL`/`SKIP`/`NOTE`/`RESULT` ones is cut at 300 characters (`… [+N chars]`) and a failing
 log shows 30 lines at most: the output is bounded, read it whole.
 
 A run can outlast the tool timeout. Start it in the background (`shell` with
