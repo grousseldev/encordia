@@ -45,6 +45,14 @@ If the issue cannot be implemented as written (a contradiction, a missing
 decision that changes the behaviour, a red base), stop before committing and
 answer `Statut : BLOQUÉ` with the question the maintainer must settle.
 
+## Economy
+
+- `git diff --stat` first, then read line ranges (`sed -n`), not whole files
+  or diffs.
+- Do not reread `CLAUDE.md`: it is loaded.
+- `gh issue view <n> --json title,body,comments`, not the full view.
+- Run `check.sh` without `| tail`: its output is bounded.
+
 ## Deliverable
 
 At most 25 lines. Sections, in this order:

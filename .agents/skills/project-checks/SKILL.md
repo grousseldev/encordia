@@ -35,6 +35,26 @@ worktree, the script answers at once with the recorded lines and
 changes keeps the same code, so the result carries over to the commit.
 `--force` runs the checks anyway.
 
+## Running it
+
+Every printed line is cut at 300 characters (`… [+N chars]`) and a failing
+log shows 30 lines at most: the output is bounded, read it whole.
+
+A run can outlast the tool timeout. Start it in the background (`shell` with
+`background: true`), its output in a file, then poll in the foreground:
+
+```
+.agents/skills/project-checks/check.sh --fix >"$TMPDIR/encordia-checks/out.txt" 2>&1
+```
+
+```
+for i in $(seq 40); do grep -q '^RESULT' "$TMPDIR/encordia-checks/out.txt" && break; sleep 5; done; cat "$TMPDIR/encordia-checks/out.txt"
+```
+
+The loop stops as soon as the `RESULT` line appears, after 200 s at most.
+While `RESULT` is missing, run it again. Never end the turn to wait for the
+completion notification.
+
 ## Rules
 
 - Never run these checks one by one by hand, and never replace one with a
