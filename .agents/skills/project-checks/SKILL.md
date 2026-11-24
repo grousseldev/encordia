@@ -52,7 +52,7 @@ for i in $(seq 40); do grep -q '^RESULT' "$TMPDIR/encordia-checks/out-${PWD##*/}
 ```
 
 The loop stops as soon as the `RESULT` line appears, after 200 s at most.
-While `RESULT` is missing, run it again. Never end the turn to wait for the
+While `RESULT` is missing, run the loop again (not `check.sh`). Never end the turn to wait for the
 completion notification.
 
 ## Rules
