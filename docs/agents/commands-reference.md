@@ -1438,6 +1438,21 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `resolution_starts`, `conflict_resolutions`,
   `rework_since`, `rework_cost` and `counters`; the Usage tab shows "not
   recorded" for a `null` figure and a "Conflict resolutions" row.
+  `UnitStats.cache_rewrites` (milestone 7d, spec #504, ADR 0053, no
+  migration): `{count, tokens, cost, by_cause, by_tool}`, computed at read
+  time from the unit's sessions' `llm_calls`, `tool_calls` and Status
+  history (every session of the unit, current and replaced, subagents
+  included; a repeated step's is its items' summed). `cost` is the Rewrite
+  cost (a `Cost`, `+?` for a model the Price history does not know),
+  `by_cause` always has the four causes `user`, `tool`, `expired`,
+  `unknown` in that order (`count`, `tokens`, `cost` each) and `by_tool`
+  the tools of the `tool` cause (`tool`, `count`, `tokens`, `cost`). The
+  pure rules are `encordia_core::stats::find_cache_rewrites`,
+  `cache_rewrites`, `cache_lifetime` and `RewriteStats`; the Archive read is
+  `read_session_tool_spans` next to `read_session_agent_calls`. The Usage
+  tab's "Cache rewrites" block shows "No Cache rewrite" for a count of 0,
+  else the count, the tokens written again, the Rewrite cost, a row per cause
+  that happened and, for `tool`, a row per tool.
   The Workflow page header figures (milestone 7c, spec #214, ticket #231):
   `GET /api/workflows/{id}` carries `stats: WorkflowStats` next to `steps`
   (`{cost, rework_cost, elapsed_ms, active_ms, waiting}`, read from
