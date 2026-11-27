@@ -18,7 +18,7 @@ use encordia_core::source::{
     SourceError,
 };
 use encordia_core::stats::{DatedSpan, Interval, StateInterval, activity_intervals};
-use encordia_core::stats::{PeriodProject, PeriodSession, SessionCalls};
+use encordia_core::stats::{PeriodProject, PeriodSession, SessionCalls, ToolSpan};
 use encordia_core::workflow::Item;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -3881,6 +3881,34 @@ mod reads {
         Ok(intervals)
     }
 
+    /// The Tool calls of every agent of an archived session, read from
+    /// `tool_calls` with no re-parse: name and dates, what the Cache
+    /// rewrite causes (spec #504) look the longest tool of a gap up in. A
+    /// session that is not archived gives none.
+    pub fn read_session_tool_spans(
+        conn: &Connection,
+        source: &str,
+        session_id: &str,
+    ) -> Result<Vec<ToolSpan>> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT name, started_at, ended_at FROM tool_calls \
+                 WHERE source = ?1 AND session_id = ?2 \
+                 ORDER BY agent_id, position",
+            )
+            .context("preparing the tool spans query")?;
+        stmt.query_map(params![source, session_id], |row| {
+            Ok(ToolSpan {
+                name: row.get(0)?,
+                started_at: timestamp_column(row, 1)?,
+                ended_at: timestamp_column(row, 2)?,
+            })
+        })
+        .context("querying the tool spans")?
+        .collect::<rusqlite::Result<_>>()
+        .context("reading the tool spans")
+    }
+
     /// One row of `workflow_unit_states`: the Status history of a unit
     /// (ADR 0019).
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4735,9 +4763,9 @@ pub use reads::{
     list_every_workflow, list_projects, list_sessions, list_template_workflows,
     list_visible_workflows, list_workflows, newest_frozen_template, open_read_only, project_root,
     read_period_sessions, read_project, read_project_session_calls, read_session,
-    read_session_activity, read_session_agent_calls, read_unit_diff, read_unit_states,
-    read_workflow, session_launch, session_project, session_resume_target, session_trigger_check,
-    session_workflow,
+    read_session_activity, read_session_agent_calls, read_session_tool_spans, read_unit_diff,
+    read_unit_states, read_workflow, session_launch, session_project, session_resume_target,
+    session_trigger_check, session_workflow,
 };
 
 #[cfg(test)]

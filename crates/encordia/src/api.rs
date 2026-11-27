@@ -36,13 +36,14 @@ use encordia_core::diff::{self, DiffOverlap, DiffState, DirectoryDiffBase, FileD
 use encordia_core::execution::{
     self, ConflictResolutionState, StepStatus, StopReason, WaitingFor, WorkflowStatus,
 };
+use encordia_core::model::LlmCallUsage;
 use encordia_core::pricing::{CostKind, CostSum, KindCosts, PriceHistory};
 use encordia_core::stats::{self, CallsStats};
 use encordia_core::subscription::{SubscriptionChange, SubscriptionRow};
 use encordia_core::workflow::{
     self, Item, Step, Template, TemplateError, TemplateWarning, WorkflowInput,
 };
-use encordia_core::{Agent, Session, TimelineEntry, Usage};
+use encordia_core::{Agent, Session, SourceKind, TimelineEntry, Usage};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
@@ -489,6 +490,97 @@ struct UnitStats {
     /// (milestone 6h, ADR 0028). `0` for a unit with none and for a
     /// Workflow from before they existed, never `null`.
     conflict_resolutions: u32,
+    /// The Cache rewrites of the unit's LLM calls, every session and agent
+    /// of it; a repeated step's is its items' summed (spec #504).
+    cache_rewrites: CacheRewritesJson,
+}
+
+/// One Rewrite cause, as the API serializes it and TypeScript sees it
+/// (`RewriteCause`).
+#[derive(Debug, Clone, Copy, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename = "RewriteCause")]
+enum RewriteCauseJson {
+    User,
+    Tool,
+    Expired,
+    Unknown,
+}
+
+impl From<stats::RewriteCause> for RewriteCauseJson {
+    fn from(cause: stats::RewriteCause) -> Self {
+        match cause {
+            stats::RewriteCause::User => RewriteCauseJson::User,
+            stats::RewriteCause::Tool => RewriteCauseJson::Tool,
+            stats::RewriteCause::Expired => RewriteCauseJson::Expired,
+            stats::RewriteCause::Unknown => RewriteCauseJson::Unknown,
+        }
+    }
+}
+
+/// The Cache rewrites of a unit (`CacheRewrites`): their count, the tokens
+/// written again and the Rewrite cost, then the same by Rewrite cause
+/// (always the four, in the order user, tool, expired, unknown) and, for
+/// the `tool` cause, by tool name.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export, rename = "CacheRewrites")]
+struct CacheRewritesJson {
+    count: u32,
+    #[ts(type = "number")]
+    tokens: u64,
+    cost: CostJson,
+    by_cause: Vec<RewriteByCauseJson>,
+    by_tool: Vec<RewriteByToolJson>,
+}
+
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export, rename = "RewriteByCause")]
+struct RewriteByCauseJson {
+    cause: RewriteCauseJson,
+    count: u32,
+    #[ts(type = "number")]
+    tokens: u64,
+    cost: CostJson,
+}
+
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export, rename = "RewriteByTool")]
+struct RewriteByToolJson {
+    tool: String,
+    count: u32,
+    #[ts(type = "number")]
+    tokens: u64,
+    cost: CostJson,
+}
+
+impl From<&stats::RewriteStats> for CacheRewritesJson {
+    fn from(rewrites: &stats::RewriteStats) -> Self {
+        CacheRewritesJson {
+            count: rewrites.total.count,
+            tokens: rewrites.total.tokens,
+            cost: CostJson::from(rewrites.total.cost),
+            by_cause: rewrites
+                .by_cause
+                .iter()
+                .map(|(cause, totals)| RewriteByCauseJson {
+                    cause: (*cause).into(),
+                    count: totals.count,
+                    tokens: totals.tokens,
+                    cost: CostJson::from(totals.cost),
+                })
+                .collect(),
+            by_tool: rewrites
+                .by_tool
+                .iter()
+                .map(|(tool, totals)| RewriteByToolJson {
+                    tool: tool.clone(),
+                    count: totals.count,
+                    tokens: totals.tokens,
+                    cost: CostJson::from(totals.cost),
+                })
+                .collect(),
+        }
+    }
 }
 
 /// A unit's Waiting time (spec #214, ADR 0019): its Elapsed time minus its
@@ -2943,6 +3035,13 @@ fn earlier_sessions_json(
 /// and session id: what its units' Step costs sum.
 type SessionStats = HashMap<(String, String), CallsStats>;
 
+/// The LLM calls of each agent of a session (the main agent first) and its
+/// Tool calls, every agent's.
+struct SessionTrace {
+    agents: Vec<Vec<LlmCallUsage>>,
+    tools: Vec<stats::ToolSpan>,
+}
+
 /// What a Workflow's units' figures are computed from, all read from the
 /// Archive with no re-parse.
 struct WorkflowFigures {
@@ -2953,6 +3052,11 @@ struct WorkflowFigures {
     /// The cost and date of each LLM call of each of those sessions, every
     /// agent's: what the Rework cost picks the calls after a refusal from.
     dated_costs: HashMap<(String, String), Vec<stats::DatedCost>>,
+    /// The LLM calls of each agent and the Tool calls of each of those
+    /// sessions: what the Cache rewrites (spec #504) are found in.
+    traces: HashMap<(String, String), SessionTrace>,
+    /// The Price history the Rewrite cost is priced with.
+    prices: PriceHistory,
     /// The Status history of every unit.
     states: Vec<archive::StoredUnitState>,
     /// The end of the window of a unit that has not ended.
@@ -2975,6 +3079,8 @@ fn workflow_figures(
         states: archive::read_unit_states(conn, stored.id)?,
         now,
         dated_costs: HashMap::new(),
+        traces: HashMap::new(),
+        prices: prices.clone(),
     };
     for row in &stored.steps {
         let unit_sessions = row_session_ids(row)
@@ -3003,6 +3109,10 @@ fn workflow_figures(
             let activity = archive::read_session_activity(conn, &key.0, &key.1)?;
             figures.activity.insert(key.clone(), activity);
             figures.dated_costs.insert(key.clone(), dated);
+            let tools = archive::read_session_tool_spans(conn, &key.0, &key.1)?;
+            figures
+                .traces
+                .insert(key.clone(), SessionTrace { agents, tools });
             figures.sessions.insert(key, calls);
         }
     }
@@ -3137,6 +3247,56 @@ impl Rework {
     }
 }
 
+/// The Cache rewrites of the unit that ran `session_ids`: those of each
+/// session, with the Cache lifetime of the Source and the unit's own Status
+/// history `states`. `interactive` is whether the unit is an Interactive
+/// step or was taken over.
+fn unit_cache_rewrites(
+    figures: &WorkflowFigures,
+    source: &str,
+    session_ids: impl Iterator<Item = String>,
+    states: &[stats::StateInterval],
+    interactive: bool,
+) -> stats::RewriteStats {
+    let lifetime = stats::cache_lifetime(match source {
+        "opencode" => SourceKind::OpenCode,
+        "claude-code" => SourceKind::ClaudeCode,
+        _ => SourceKind::OhMyPi,
+    });
+    let mut rewrites = stats::RewriteStats::default();
+    for session_id in session_ids {
+        let Some(trace) = figures.traces.get(&(source.to_string(), session_id)) else {
+            continue;
+        };
+        let context = stats::RewriteContext {
+            tools: &trace.tools,
+            states,
+            lifetime,
+            interactive,
+            history: &figures.prices,
+        };
+        rewrites.merge(&stats::cache_rewrites(&trace.agents, &context));
+    }
+    rewrites
+}
+
+/// The Cache rewrites of an item.
+fn item_cache_rewrites(
+    figures: &WorkflowFigures,
+    step: &Step,
+    source: &str,
+    item: &archive::StoredWorkflowItem,
+) -> stats::RewriteStats {
+    let states = unit_states(figures, &step.id, Some(&item.item_id), false);
+    unit_cache_rewrites(
+        figures,
+        source,
+        item_session_ids(item),
+        &states,
+        step.interactive || item.taken_over_at.is_some(),
+    )
+}
+
 /// The [`Rework`] of one unit (spec #214): `states` is its Status history,
 /// `earlier` its earlier sessions, `session_id` its current one and
 /// `failed_now` whether it is `failed`. The calls of the current session
@@ -3194,6 +3354,7 @@ fn unit_stats(
     calls: &CallsStats,
     time: TimeFigures,
     rework: &Rework,
+    rewrites: &stats::RewriteStats,
 ) -> UnitStats {
     let recorded = !figures.states.is_empty();
     UnitStats {
@@ -3211,6 +3372,7 @@ fn unit_stats(
         takeovers: rework.counters.takeovers,
         gate_refusals: recorded.then_some(rework.gate_refusals),
         conflict_resolutions: rework.conflict_resolutions,
+        cache_rewrites: CacheRewritesJson::from(rewrites),
     }
 }
 
@@ -3219,6 +3381,7 @@ fn unit_stats(
 struct StepFigures {
     calls: CallsStats,
     rework: Rework,
+    rewrites: stats::RewriteStats,
 }
 
 /// The [`StepFigures`] of each of `steps`, in their order.
@@ -3228,13 +3391,17 @@ fn steps_figures(
 ) -> Vec<StepFigures> {
     steps
         .iter()
-        .map(|(_, row)| step_figures(row, figures))
+        .map(|(step, row)| step_figures(step, row, figures))
         .collect()
 }
 
 /// The [`StepFigures`] of a step: its own sessions', or, for a repeated
 /// step, the sums over its items'.
-fn step_figures(row: &archive::StoredWorkflowStep, figures: &WorkflowFigures) -> StepFigures {
+fn step_figures(
+    step: &Step,
+    row: &archive::StoredWorkflowStep,
+    figures: &WorkflowFigures,
+) -> StepFigures {
     let mut calls = unit_calls_stats(&row.source, row_session_ids(row), &figures.sessions);
     for item in &row.items {
         calls.merge(&unit_calls_stats(
@@ -3262,7 +3429,21 @@ fn step_figures(row: &archive::StoredWorkflowStep, figures: &WorkflowFigures) ->
     for item in &row.items {
         rework.add(&item_rework(figures, &row.source, &row.step_id, item));
     }
-    StepFigures { calls, rework }
+    let mut rewrites = unit_cache_rewrites(
+        figures,
+        &row.source,
+        row_session_ids(row),
+        &unit_states(figures, &row.step_id, None, false),
+        step.interactive || row.taken_over_at.is_some(),
+    );
+    for item in &row.items {
+        rewrites.merge(&item_cache_rewrites(figures, step, &row.source, item));
+    }
+    StepFigures {
+        calls,
+        rework,
+        rewrites,
+    }
 }
 
 /// The [`UnitStats`] of a step whose calls and rework are `own`: `null`
@@ -3293,6 +3474,7 @@ fn step_stats(
         &own.calls,
         time,
         &own.rework,
+        &own.rewrites,
     ))
 }
 
@@ -3397,7 +3579,10 @@ fn item_stats(
         item.ended_at,
     );
     let rework = item_rework(figures, source, &step.id, item);
-    Some(unit_stats(figures, step.gate, &calls, time, &rework))
+    let rewrites = item_cache_rewrites(figures, step, source, item);
+    Some(unit_stats(
+        figures, step.gate, &calls, time, &rework, &rewrites,
+    ))
 }
 
 /// The items of a repeated step in run order ([`execution::item_order`]);
@@ -17046,5 +17231,205 @@ mod tests {
                 serde_json::json!(["src/lib.rs", "README.md"])
             );
         }
+    }
+
+    // --- Cache rewrites of a unit (7d, spec #504)
+
+    /// A Workflow of one step, `step`, that ran the archived session
+    /// `session_id` of `source` and is done; `interactive` is the step's
+    /// flag. Returns the Workflow's id.
+    fn rewrites_workflow(path: &Path, source: &str, session_id: &str, interactive: bool) -> i64 {
+        let mut conn = Connection::open(path).unwrap();
+        let project_id: i64 = conn
+            .query_row("SELECT id FROM projects LIMIT 1", [], |row| row.get(0))
+            .unwrap();
+        let model = if source == "opencode" { "a/m" } else { "m" };
+        let template = format!(
+            "version: 1\ndescription: Rewrites\nsteps:\n  - id: step\n    source: {source}\n    model: {model}\n    effort: low\n    interactive: {interactive}\n    prompt: Go.\n"
+        );
+        let id = archive::create_workflow(
+            &mut conn,
+            &archive::NewWorkflow {
+                project_id,
+                template_name: "rewrites".to_string(),
+                template_text: template,
+                name: "Rewrites".to_string(),
+                cwd: "/tmp".to_string(),
+                workflow_inputs: Default::default(),
+                start: None,
+                steps: vec![archive::NewWorkflowStep {
+                    step_id: "step".to_string(),
+                    source: source.to_string(),
+                    input: None,
+                }],
+            },
+            "2026-10-01T08:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let update = |status: StepStatus, session: Option<&str>| archive::StepUpdate {
+            workflow_id: id,
+            step_id: "step".to_string(),
+            status,
+            session_id: session.map(str::to_string),
+            deliverable: None,
+            failure: None,
+            workflow_ends: status == StepStatus::Done,
+            taken_over: false,
+            retried: false,
+            item: None,
+            diff: archive::DiffUpdate::default(),
+            freeze: Vec::new(),
+            state: None,
+            clears_warning: false,
+        };
+        archive::update_workflow_step(
+            &mut conn,
+            &update(StepStatus::Running, Some(session_id)),
+            "2026-10-01T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        archive::update_workflow_step(
+            &mut conn,
+            &update(StepStatus::Done, None),
+            "2026-10-01T12:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        id
+    }
+
+    /// Prices with a cache write dearer than a cache read, for the models
+    /// of the rewrite fixtures.
+    fn rewrite_prices() -> PriceTable {
+        PriceTable::from_litellm_json(
+            r#"{"claude-haiku-5-5": {"input_cost_per_token": 0.000001,
+                                     "cache_read_input_token_cost": 0.0000001,
+                                     "cache_creation_input_token_cost": 0.00000125},
+                "claude-sonnet-4-5-20250929": {"input_cost_per_token": 0.000003,
+                                               "cache_read_input_token_cost": 0.0000003,
+                                               "cache_creation_input_token_cost": 0.00000375}}"#,
+        )
+        .unwrap()
+    }
+
+    /// The `cache_rewrites` of the only step of a Workflow that ran
+    /// `session_id` of `source`, archived by `index`.
+    async fn step_cache_rewrites<Indexed>(
+        source: &str,
+        session_id: &str,
+        index: impl FnOnce(&mut Connection) -> Indexed,
+    ) -> Value {
+        let (_temp, path) = temp_archive();
+        let _ = index(&mut Connection::open(&path).unwrap());
+        let id = rewrites_workflow(&path, source, session_id, false);
+        let router = router(state_at(&path, Some(rewrite_prices())));
+
+        let (status, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        detail["steps"][0]["stats"]["cache_rewrites"].clone()
+    }
+
+    fn cause_counts(rewrites: &Value) -> Vec<(String, u64)> {
+        rewrites["by_cause"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|cause| {
+                (
+                    cause["cause"].as_str().unwrap().to_string(),
+                    cause["count"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    fn counts(user: u64, tool: u64, expired: u64, unknown: u64) -> Vec<(String, u64)> {
+        [
+            ("user", user),
+            ("tool", tool),
+            ("expired", expired),
+            ("unknown", unknown),
+        ]
+        .map(|(cause, count)| (cause.to_string(), count))
+        .to_vec()
+    }
+
+    #[tokio::test]
+    async fn an_opencode_step_reports_its_rewrite_after_a_long_tool() {
+        let store = crate::opencode_store::OpenCodeStore::rewrite_fixture();
+
+        let rewrites = step_cache_rewrites(
+            "opencode",
+            crate::opencode_store::REAL_FIXTURE_SESSION_ID,
+            |conn| {
+                index_source(
+                    conn,
+                    &encordia_core::opencode::OpenCodeAdapter,
+                    store.root(),
+                )
+                .unwrap()
+            },
+        )
+        .await;
+
+        assert_eq!(rewrites["count"], 1);
+        // The previous call of the main agent held 4 + 56111 tokens, the
+        // rewrite reads none: 56115 tokens written again at 1.25e-6 - 1e-7.
+        assert_eq!(rewrites["tokens"], 56115);
+        assert_eq!(rewrites["cost"]["kind"], "estimated");
+        let usd = rewrites["cost"]["usd"].as_f64().unwrap();
+        assert!((usd - 0.06453225).abs() < 1e-9, "{usd}");
+        assert_eq!(cause_counts(&rewrites), counts(0, 1, 0, 0));
+        assert_eq!(rewrites["by_tool"][0]["tool"], "subagent");
+        assert_eq!(rewrites["by_tool"][0]["count"], 1);
+    }
+
+    #[tokio::test]
+    async fn the_real_opencode_session_has_no_cache_rewrite() {
+        let store = crate::opencode_store::OpenCodeStore::real_fixture();
+
+        let rewrites = step_cache_rewrites(
+            "opencode",
+            crate::opencode_store::REAL_FIXTURE_SESSION_ID,
+            |conn| {
+                index_source(
+                    conn,
+                    &encordia_core::opencode::OpenCodeAdapter,
+                    store.root(),
+                )
+                .unwrap()
+            },
+        )
+        .await;
+
+        assert_eq!(rewrites["count"], 0);
+        assert_eq!(rewrites["tokens"], 0);
+        assert_eq!(cause_counts(&rewrites), counts(0, 0, 0, 0));
+        assert_eq!(rewrites["by_tool"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_claude_code_step_expires_its_cache_only_after_an_hour() {
+        let rewrites = step_cache_rewrites(
+            "claude-code",
+            "ce000001-0000-4000-8000-000000000001",
+            |conn| {
+                index_source(
+                    conn,
+                    &ClaudeCodeAdapter,
+                    &fixture_root("rewrites/claude-code/projects"),
+                )
+                .unwrap()
+            },
+        )
+        .await;
+
+        // The session pauses 90 minutes; the call after it, with a context
+        // of 2022 tokens before, reads nothing.
+        assert_eq!(rewrites["count"], 1);
+        assert_eq!(rewrites["tokens"], 2022);
+        let usd = rewrites["cost"]["usd"].as_f64().unwrap();
+        assert!((usd - 0.0069759).abs() < 1e-9, "{usd}");
+        assert_eq!(cause_counts(&rewrites), counts(0, 0, 1, 0));
     }
 }

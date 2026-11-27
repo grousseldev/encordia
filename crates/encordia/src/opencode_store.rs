@@ -77,6 +77,14 @@ impl OpenCodeStore {
         Self::from_sql(&std::fs::read_to_string(path).unwrap())
     }
 
+    /// `real-session.sql` with a Cache rewrite after a long tool (spec
+    /// #504): the same root session id, in a store of its own.
+    pub fn rewrite_fixture() -> Self {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/opencode/rewrite-session.sql");
+        Self::from_sql(&std::fs::read_to_string(path).unwrap())
+    }
+
     /// The synthetic sessions of the Agent turn, kept apart from the other
     /// synthetic store so the tests that count its sessions keep their
     /// counts.

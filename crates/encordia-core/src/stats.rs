@@ -7,7 +7,9 @@ use std::ops::AddAssign;
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::execution::{UnitState, WorkflowStatus};
-use crate::model::{Agent, LlmCallUsage, SYNTHETIC_MODEL, Session, TimelineEntry, Usage};
+use crate::model::{
+    Agent, LlmCallUsage, SYNTHETIC_MODEL, Session, SourceKind, TimelineEntry, Usage,
+};
 use crate::pricing::{CostSum, KindCosts, PriceHistory, call_costs, call_kind_costs};
 
 /// A closed span of time, `(start, end)`.
@@ -501,6 +503,289 @@ pub fn compaction_times(agent: &Agent) -> Vec<DateTime<Utc>> {
             _ => None,
         })
         .collect()
+}
+
+/// A call is a Cache rewrite when it reads less than this share of the
+/// previous Context size of its agent (spec #504, ADR 0053).
+pub const CACHE_REWRITE_THRESHOLD: f64 = 0.6;
+
+/// The Cache lifetime of OpenCode: its cache is written for 5 minutes.
+pub const CACHE_LIFETIME_SHORT: TimeDelta = TimeDelta::minutes(5);
+
+/// The Cache lifetime of Claude Code and oh-my-pi: 1 hour.
+pub const CACHE_LIFETIME_LONG: TimeDelta = TimeDelta::hours(1);
+
+/// How long a Source's prompt cache survives without being read. The
+/// oh-my-pi value is not verified (no fixture).
+pub fn cache_lifetime(source: SourceKind) -> TimeDelta {
+    match source {
+        SourceKind::OpenCode => CACHE_LIFETIME_SHORT,
+        SourceKind::ClaudeCode | SourceKind::OhMyPi => CACHE_LIFETIME_LONG,
+    }
+}
+
+/// Why a Cache rewrite happened, in the order the causes are tested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RewriteCause {
+    User,
+    Tool,
+    Expired,
+    Unknown,
+}
+
+impl RewriteCause {
+    /// Every cause, in the order of [`RewriteStats::by_cause`].
+    pub const ALL: [RewriteCause; 4] = [
+        RewriteCause::User,
+        RewriteCause::Tool,
+        RewriteCause::Expired,
+        RewriteCause::Unknown,
+    ];
+}
+
+/// A Tool call as the Cache rewrite rule sees it: its name and its dates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolSpan {
+    pub name: String,
+    pub started_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+/// The tools that ask the user a question, and the shell tools, by the
+/// names the three Sources use.
+const QUESTION_TOOLS: [&str; 3] = ["question", "AskUserQuestion", "ask"];
+const SHELL_TOOLS: [&str; 3] = ["bash", "Bash", "shell"];
+
+/// One Cache rewrite found in a session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CacheRewrite {
+    /// Index of the agent in the list given to [`find_cache_rewrites`].
+    pub agent: usize,
+    pub tokens: u64,
+    pub cost: CostSum,
+    pub cause: RewriteCause,
+    /// The longest tool of the gap, for the `tool` cause.
+    pub tool: Option<String>,
+}
+
+/// What a set of Cache rewrites amounts to: tokens and Rewrite cost.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RewriteTotals {
+    pub count: u32,
+    pub tokens: u64,
+    pub cost: CostSum,
+}
+
+impl RewriteTotals {
+    fn add(&mut self, tokens: u64, cost: CostSum) {
+        self.count += 1;
+        self.tokens += tokens;
+        self.cost += cost;
+    }
+
+    fn merge(&mut self, other: &RewriteTotals) {
+        self.count += other.count;
+        self.tokens += other.tokens;
+        self.cost += other.cost;
+    }
+}
+
+/// The Cache rewrites of a unit: the total, by cause (always the four
+/// [`RewriteCause::ALL`], in that order) and, for the `tool` cause, by tool
+/// name in order of first appearance. A repeated step merges its items'.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RewriteStats {
+    pub total: RewriteTotals,
+    pub by_cause: Vec<(RewriteCause, RewriteTotals)>,
+    pub by_tool: Vec<(String, RewriteTotals)>,
+}
+
+impl Default for RewriteStats {
+    fn default() -> Self {
+        RewriteStats {
+            total: RewriteTotals::default(),
+            by_cause: RewriteCause::ALL
+                .iter()
+                .map(|cause| (*cause, RewriteTotals::default()))
+                .collect(),
+            by_tool: Vec::new(),
+        }
+    }
+}
+
+impl RewriteStats {
+    pub fn of(rewrites: &[CacheRewrite]) -> Self {
+        let mut stats = RewriteStats::default();
+        for rewrite in rewrites {
+            stats.total.add(rewrite.tokens, rewrite.cost);
+            if let Some((_, totals)) = stats
+                .by_cause
+                .iter_mut()
+                .find(|(cause, _)| *cause == rewrite.cause)
+            {
+                totals.add(rewrite.tokens, rewrite.cost);
+            }
+            if rewrite.cause == RewriteCause::Tool
+                && let Some(name) = &rewrite.tool
+            {
+                stats.tool_totals(name).add(rewrite.tokens, rewrite.cost);
+            }
+        }
+        stats
+    }
+
+    fn tool_totals(&mut self, name: &str) -> &mut RewriteTotals {
+        let position = match self.by_tool.iter().position(|(known, _)| known == name) {
+            Some(position) => position,
+            None => {
+                self.by_tool
+                    .push((name.to_string(), RewriteTotals::default()));
+                self.by_tool.len() - 1
+            }
+        };
+        &mut self.by_tool[position].1
+    }
+
+    /// Adds `other`'s rewrites to these.
+    pub fn merge(&mut self, other: &RewriteStats) {
+        self.total.merge(&other.total);
+        for (cause, totals) in &other.by_cause {
+            if let Some((_, mine)) = self.by_cause.iter_mut().find(|(known, _)| known == cause) {
+                mine.merge(totals);
+            }
+        }
+        for (name, totals) in &other.by_tool {
+            self.tool_totals(name).merge(totals);
+        }
+    }
+}
+
+/// What [`find_cache_rewrites`] needs to tell why a cache was rewritten.
+pub struct RewriteContext<'a> {
+    /// The tools of the session, every agent's.
+    pub tools: &'a [ToolSpan],
+    /// The Status history of the unit.
+    pub states: &'a [StateInterval],
+    pub lifetime: TimeDelta,
+    /// The unit is an Interactive step or was taken over.
+    pub interactive: bool,
+    pub history: &'a PriceHistory,
+}
+
+/// The Cache rewrites among the LLM calls of each agent of a session (spec
+/// #504, ADR 0053). Calls of size zero and `<synthetic>` ones are skipped.
+/// A call is a rewrite when, against the previous kept call of its agent,
+/// the model is the same, the Context size did not shrink and it reads less
+/// than [`CACHE_REWRITE_THRESHOLD`] of that previous Context size.
+pub fn find_cache_rewrites(
+    agents: &[Vec<LlmCallUsage>],
+    context: &RewriteContext,
+) -> Vec<CacheRewrite> {
+    let mut rewrites = Vec::new();
+    for (agent, calls) in agents.iter().enumerate() {
+        let mut kept = calls
+            .iter()
+            .filter(|call| call.model.as_deref() != Some(SYNTHETIC_MODEL))
+            .filter(|call| call.usage.prompt_tokens() != 0);
+        let Some(mut previous) = kept.next() else {
+            continue;
+        };
+        for call in kept {
+            let before = previous.usage.prompt_tokens();
+            let size = call.usage.prompt_tokens();
+            let is_rewrite = call.model == previous.model
+                && size >= before
+                && (call.usage.cache_read as f64) < CACHE_REWRITE_THRESHOLD * before as f64;
+            if is_rewrite {
+                let tokens = before - call.usage.cache_read;
+                let (cause, tool) = rewrite_cause(previous, call, context);
+                rewrites.push(CacheRewrite {
+                    agent,
+                    tokens,
+                    cost: rewrite_cost(call, tokens, context.history),
+                    cause,
+                    tool,
+                });
+            }
+            previous = call;
+        }
+    }
+    rewrites
+}
+
+/// The Cache rewrites of a session, summed: [`find_cache_rewrites`] as
+/// [`RewriteStats`].
+pub fn cache_rewrites(agents: &[Vec<LlmCallUsage>], context: &RewriteContext) -> RewriteStats {
+    RewriteStats::of(&find_cache_rewrites(agents, context))
+}
+
+/// The Rewrite cost: the rewritten tokens at the price of a cache write
+/// minus that of a cache read, from the Price history at the call's date,
+/// whatever the Source recorded. A model the history does not know is an
+/// unknown cost.
+fn rewrite_cost(call: &LlmCallUsage, tokens: u64, history: &PriceHistory) -> CostSum {
+    let price = call.model.as_deref().and_then(|model| {
+        history.price_at(
+            model,
+            call.provider.as_deref(),
+            call.started_at.or(call.ended_at),
+        )
+    });
+    match price {
+        Some(price) => CostSum::estimated(tokens as f64 * (price.cache_write - price.cache_read)),
+        None => CostSum::unknown_call(),
+    }
+}
+
+/// The Rewrite cause of `call`, from the gap since `previous` started, and
+/// the longest tool of that gap when the cause is `tool`.
+fn rewrite_cause(
+    previous: &LlmCallUsage,
+    call: &LlmCallUsage,
+    context: &RewriteContext,
+) -> (RewriteCause, Option<String>) {
+    let (Some(from), Some(to)) = (
+        previous.started_at.or(previous.ended_at),
+        call.started_at.or(call.ended_at),
+    ) else {
+        return (RewriteCause::Unknown, None);
+    };
+    let overlaps = |start: DateTime<Utc>, end: DateTime<Utc>| start < to && end > from;
+
+    let user_wait = context.states.iter().any(|interval| {
+        matches!(
+            interval.state,
+            UnitState::User | UnitState::Gate | UnitState::Stopped
+        ) && overlaps(
+            interval.started_at,
+            interval.ended_at.unwrap_or(DateTime::<Utc>::MAX_UTC),
+        )
+    });
+    let longest = context
+        .tools
+        .iter()
+        .filter_map(|tool| Some((tool, tool.started_at?, tool.ended_at?)))
+        .filter(|(_, start, end)| overlaps(*start, *end))
+        .max_by_key(|(_, start, end)| *end - *start);
+    let name = longest.map(|(tool, _, _)| tool.name.as_str());
+
+    let asked_user = name.is_some_and(|name| QUESTION_TOOLS.contains(&name));
+    let approved_by_user =
+        context.interactive && name.is_some_and(|name| !SHELL_TOOLS.contains(&name));
+    if user_wait || asked_user || approved_by_user {
+        return (RewriteCause::User, None);
+    }
+
+    let gap = to - from;
+    if gap <= context.lifetime {
+        return (RewriteCause::Unknown, None);
+    }
+    match longest {
+        Some((tool, start, end)) if end - start > context.lifetime => {
+            (RewriteCause::Tool, Some(tool.name.clone()))
+        }
+        _ => (RewriteCause::Expired, None),
+    }
 }
 
 /// One point of the context curve: the Context size of an LLM call, at its
@@ -2673,5 +2958,364 @@ mod tests {
         assert_eq!(totals.rework_cost, None);
         assert_eq!(totals.rework_share(), None);
         assert_eq!(usd(totals.cost), 2.0);
+    }
+
+    // --- Cache rewrites (7d, spec #504)
+
+    /// A call of `model-a` at `at` seconds with `cache_read` tokens read and
+    /// `rest` tokens of fresh input: a Context size of their sum.
+    fn sized(at: i64, cache_read: u64, rest: u64) -> LlmCallUsage {
+        LlmCallUsage {
+            started_at: Some(t(at)),
+            ended_at: Some(t(at + 1)),
+            ..model_call("model-a", usage(rest, 0, cache_read, 0))
+        }
+    }
+
+    fn named(name: &str, start: i64, end: i64) -> ToolSpan {
+        ToolSpan {
+            name: name.to_string(),
+            started_at: Some(t(start)),
+            ended_at: Some(t(end)),
+        }
+    }
+
+    fn wait(state: UnitState, start: i64, end: i64) -> StateInterval {
+        StateInterval {
+            state,
+            started_at: t(start),
+            ended_at: Some(t(end)),
+        }
+    }
+
+    const MINUTE: i64 = 60;
+
+    /// The rewrites of one agent in a unit that is not interactive, with
+    /// the OpenCode Cache lifetime (5 minutes).
+    fn rewrites_of(
+        calls: Vec<LlmCallUsage>,
+        tools: &[ToolSpan],
+        states: &[StateInterval],
+        interactive: bool,
+    ) -> Vec<CacheRewrite> {
+        let history = history();
+        find_cache_rewrites(
+            &[calls],
+            &RewriteContext {
+                tools,
+                states,
+                lifetime: cache_lifetime(SourceKind::OpenCode),
+                interactive,
+                history: &history,
+            },
+        )
+    }
+
+    /// A first call of 1000 tokens then one `gap` seconds later reading
+    /// `cache_read` of its 1000 tokens.
+    fn pair(gap: i64, cache_read: u64) -> Vec<LlmCallUsage> {
+        vec![sized(0, 1000, 0), sized(gap, cache_read, 1000 - cache_read)]
+    }
+
+    fn cause_of(
+        gap: i64,
+        tools: &[ToolSpan],
+        states: &[StateInterval],
+        interactive: bool,
+    ) -> (RewriteCause, Option<String>) {
+        let rewrites = rewrites_of(pair(gap, 0), tools, states, interactive);
+        assert_eq!(rewrites.len(), 1);
+        (rewrites[0].cause, rewrites[0].tool.clone())
+    }
+
+    #[test]
+    fn a_call_reading_just_under_60_percent_is_a_rewrite_and_at_60_is_not() {
+        assert_eq!(rewrites_of(pair(10, 599), &[], &[], false).len(), 1);
+        assert_eq!(rewrites_of(pair(10, 600), &[], &[], false).len(), 0);
+    }
+
+    #[test]
+    fn a_rewrite_counts_the_tokens_written_again_at_the_price_difference() {
+        let rewrites = rewrites_of(pair(10, 200), &[], &[], false);
+
+        // 1000 - 200 tokens at (write 2.0 - read 0.5).
+        assert_eq!(rewrites[0].tokens, 800);
+        assert_eq!(usd(rewrites[0].cost), 800.0 * 1.5);
+    }
+
+    #[test]
+    fn a_rewrite_costs_the_price_difference_even_when_the_source_recorded_a_cost() {
+        let mut calls = pair(10, 0);
+        calls[1] = billed(calls[1].clone(), 999.0, None);
+
+        let rewrites = rewrites_of(calls, &[], &[], false);
+
+        assert_eq!(usd(rewrites[0].cost), 1000.0 * 1.5);
+    }
+
+    #[test]
+    fn a_rewrite_on_a_model_the_history_does_not_know_is_an_unknown_cost() {
+        let mut calls = pair(10, 0);
+        for call in &mut calls {
+            call.model = Some("mystery".to_string());
+        }
+
+        let rewrites = rewrites_of(calls, &[], &[], false);
+
+        assert_eq!(rewrites.len(), 1);
+        assert_eq!(rewrites[0].cost.usd(), None);
+        assert_eq!(rewrites[0].cost.unknown_calls, 1);
+    }
+
+    #[test]
+    fn a_context_that_shrinks_is_a_compaction_not_a_rewrite() {
+        let calls = vec![sized(0, 1000, 0), sized(10, 0, 999)];
+        assert!(rewrites_of(calls, &[], &[], false).is_empty());
+    }
+
+    #[test]
+    fn a_model_change_is_not_a_rewrite() {
+        let mut calls = pair(10, 0);
+        calls[1].model = Some("model-b".to_string());
+        assert!(rewrites_of(calls, &[], &[], false).is_empty());
+    }
+
+    #[test]
+    fn the_first_call_of_an_agent_is_never_a_rewrite() {
+        assert!(rewrites_of(vec![sized(0, 0, 1000)], &[], &[], false).is_empty());
+    }
+
+    #[test]
+    fn zero_size_and_synthetic_calls_are_skipped_not_compared() {
+        let mut synthetic = sized(5, 0, 5000);
+        synthetic.model = Some(SYNTHETIC_MODEL.to_string());
+        let calls = vec![
+            sized(0, 1000, 0),
+            sized(3, 0, 0),
+            synthetic,
+            sized(10, 1000, 0),
+        ];
+        assert!(rewrites_of(calls, &[], &[], false).is_empty());
+    }
+
+    #[test]
+    fn each_agent_is_compared_with_its_own_previous_call() {
+        let history = history();
+        let main = vec![sized(0, 1000, 0), sized(10, 1000, 0)];
+        let sub = vec![sized(5, 0, 1000), sized(15, 1000, 0)];
+        let rewrites = find_cache_rewrites(
+            &[main, sub],
+            &RewriteContext {
+                tools: &[],
+                states: &[],
+                lifetime: CACHE_LIFETIME_SHORT,
+                interactive: false,
+                history: &history,
+            },
+        );
+        assert!(rewrites.is_empty());
+    }
+
+    #[test]
+    fn a_wait_for_the_user_in_the_gap_is_the_user_cause() {
+        for waiting in [UnitState::User, UnitState::Gate, UnitState::Stopped] {
+            let states = [wait(waiting, 100, 200)];
+            assert_eq!(
+                cause_of(10 * MINUTE, &[], &states, false).0,
+                RewriteCause::User,
+                "{waiting:?}"
+            );
+        }
+        // Queue is not a user cause: the gap is past the lifetime.
+        let queued = [wait(UnitState::Queue, 100, 200)];
+        assert_eq!(
+            cause_of(10 * MINUTE, &[], &queued, false).0,
+            RewriteCause::Expired
+        );
+        // A user interval after the gap is no cause either.
+        let later = [wait(UnitState::User, 2000, 3000)];
+        assert_eq!(
+            cause_of(10 * MINUTE, &[], &later, false).0,
+            RewriteCause::Expired
+        );
+    }
+
+    #[test]
+    fn a_question_tool_is_the_user_cause() {
+        for name in ["question", "AskUserQuestion", "ask"] {
+            let tools = [named(name, 10, 20 * MINUTE)];
+            assert_eq!(
+                cause_of(30 * MINUTE, &tools, &[], false).0,
+                RewriteCause::User,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn in_an_interactive_unit_a_non_shell_tool_is_the_user_cause_and_a_shell_tool_the_tool() {
+        let edit = [named("edit", 10, 20 * MINUTE)];
+        assert_eq!(
+            cause_of(30 * MINUTE, &edit, &[], true).0,
+            RewriteCause::User
+        );
+        // The same tool in an unattended unit is the tool.
+        assert_eq!(
+            cause_of(30 * MINUTE, &edit, &[], false),
+            (RewriteCause::Tool, Some("edit".to_string()))
+        );
+        for shell in ["bash", "Bash", "shell"] {
+            let tools = [named(shell, 10, 20 * MINUTE)];
+            assert_eq!(
+                cause_of(30 * MINUTE, &tools, &[], true),
+                (RewriteCause::Tool, Some(shell.to_string()))
+            );
+        }
+    }
+
+    #[test]
+    fn the_longest_tool_of_the_gap_is_the_one_named() {
+        let tools = [
+            named("grep", 10, 20),
+            named("bash", 30, 30 + 8 * MINUTE),
+            named("read", 600, 700),
+            // Outside the gap, and longer.
+            named("build", 40 * MINUTE, 80 * MINUTE),
+        ];
+        assert_eq!(
+            cause_of(20 * MINUTE, &tools, &[], false),
+            (RewriteCause::Tool, Some("bash".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_gap_past_the_lifetime_with_no_long_tool_is_expired() {
+        assert_eq!(
+            cause_of(10 * MINUTE, &[], &[], false).0,
+            RewriteCause::Expired
+        );
+        let short = [named("bash", 10, 100)];
+        assert_eq!(
+            cause_of(10 * MINUTE, &short, &[], false).0,
+            RewriteCause::Expired
+        );
+        // A tool with no end is ignored.
+        let open = [ToolSpan {
+            name: "bash".to_string(),
+            started_at: Some(t(10)),
+            ended_at: None,
+        }];
+        assert_eq!(
+            cause_of(10 * MINUTE, &open, &[], false).0,
+            RewriteCause::Expired
+        );
+    }
+
+    #[test]
+    fn a_gap_within_the_lifetime_is_unknown() {
+        assert_eq!(
+            cause_of(4 * MINUTE, &[], &[], false).0,
+            RewriteCause::Unknown
+        );
+        assert_eq!(
+            cause_of(5 * MINUTE, &[], &[], false).0,
+            RewriteCause::Unknown
+        );
+    }
+
+    #[test]
+    fn a_gap_with_a_missing_date_is_unknown() {
+        let mut calls = pair(10 * MINUTE, 0);
+        calls[1].started_at = None;
+        calls[1].ended_at = None;
+        assert_eq!(
+            rewrites_of(calls, &[], &[], false)[0].cause,
+            RewriteCause::Unknown
+        );
+    }
+
+    #[test]
+    fn the_cache_lifetime_depends_on_the_source() {
+        assert_eq!(cache_lifetime(SourceKind::OpenCode), TimeDelta::minutes(5));
+        assert_eq!(cache_lifetime(SourceKind::ClaudeCode), TimeDelta::hours(1));
+        assert_eq!(cache_lifetime(SourceKind::OhMyPi), TimeDelta::hours(1));
+    }
+
+    #[test]
+    fn a_20_minute_gap_expires_the_cache_of_opencode_but_not_of_claude_code() {
+        let history = history();
+        let calls = [pair(20 * MINUTE, 0)];
+        let cause = |source| {
+            find_cache_rewrites(
+                &calls,
+                &RewriteContext {
+                    tools: &[],
+                    states: &[],
+                    lifetime: cache_lifetime(source),
+                    interactive: false,
+                    history: &history,
+                },
+            )[0]
+            .cause
+        };
+        assert_eq!(cause(SourceKind::OpenCode), RewriteCause::Expired);
+        assert_eq!(cause(SourceKind::ClaudeCode), RewriteCause::Unknown);
+    }
+
+    #[test]
+    fn rewrite_stats_break_down_by_cause_and_tool_and_merge() {
+        let mut calls = vec![sized(0, 1000, 0)];
+        // user (gap in a user wait), tool bash, tool bash, expired, unknown.
+        let mut at = 0;
+        let mut tools = Vec::new();
+        let mut states = Vec::new();
+        for gap in [
+            ("user", 10 * MINUTE),
+            ("bash", 10 * MINUTE),
+            ("bash", 10 * MINUTE),
+            ("expired", 10 * MINUTE),
+            ("unknown", MINUTE),
+        ] {
+            let end = at + gap.1;
+            match gap.0 {
+                "user" => states.push(wait(UnitState::User, at + 1, end - 1)),
+                "bash" => tools.push(named("bash", at + 1, end - 1)),
+                _ => {}
+            }
+            calls.push(sized(end, 0, 1000));
+            // The next call reads everything again, so only the gap's call
+            // is a rewrite; then the cache is rewritten again below.
+            at = end + 2;
+            calls.push(sized(at, 1000, 0));
+        }
+
+        let stats = RewriteStats::of(&rewrites_of(calls, &tools, &states, false));
+
+        let by_cause: Vec<(RewriteCause, u32)> = stats
+            .by_cause
+            .iter()
+            .map(|(cause, totals)| (*cause, totals.count))
+            .collect();
+        assert_eq!(
+            by_cause,
+            vec![
+                (RewriteCause::User, 1),
+                (RewriteCause::Tool, 2),
+                (RewriteCause::Expired, 1),
+                (RewriteCause::Unknown, 1),
+            ]
+        );
+        assert_eq!(stats.total.count, 5);
+        assert_eq!(stats.total.tokens, 5000);
+        assert_eq!(usd(stats.total.cost), 5000.0 * 1.5);
+        assert_eq!(stats.by_tool.len(), 1);
+        assert_eq!(stats.by_tool[0].0, "bash");
+        assert_eq!(stats.by_tool[0].1.count, 2);
+
+        let mut merged = stats.clone();
+        merged.merge(&stats);
+        assert_eq!(merged.total.count, 10);
+        assert_eq!(merged.by_tool[0].1.tokens, 4000);
+        assert_eq!(merged.by_cause[2].1.count, 2);
     }
 }

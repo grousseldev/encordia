@@ -5,6 +5,10 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
 
 - `claude-code/projects/…` mirrors `~/.claude/projects/…`.
 - `omp/sessions/…` mirrors `~/.omp/agent/sessions/…`.
+- `rewrites/claude-code/projects/…` holds one synthetic Claude Code session
+  (spec #504): a gap of 90 minutes then an LLM call that writes the context
+  again, a Cache rewrite past Claude Code's 1-hour Cache lifetime. It sits apart
+  so the tests that index the other roots keep their counts.
 - `calls/{claude-code/projects,omp/sessions}/…` hold the synthetic sessions
   of the per-call model (ADR 0017), three per Source: a model switch inside
   one agent, a compaction, a subagent woken up twice. They sit apart from
@@ -28,6 +32,9 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
   compaction, a tool error, an unknown message type, an unreadable record…);
   `real-session.sql` is a real session, anonymized (one root, one subagent,
   two models, real tokens and costs).
+  `rewrite-session.sql` is that session with one change (spec #504): a
+  10-minute tool call then an LLM call that writes the whole context again, a
+  Cache rewrite after a long tool.
 - `subscription/` holds the synthetic `~/.claude.json` files of Claude Code's
   Subscription cache (milestone 4c): `claude-code-pro.json` (the 5-hour and
   Weekly windows), `claude-code-enterprise.json` (`extra_usage` alone, other
