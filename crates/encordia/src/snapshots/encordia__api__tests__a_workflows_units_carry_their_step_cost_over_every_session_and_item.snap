@@ -30,6 +30,43 @@ expression: units
           input: 49
           output: 340
     cache_hit_rate: 0.950985422
+    cache_rewrites:
+      by_cause:
+        - cause: user
+          cost:
+            kind: unknown
+            unknown_calls: 0
+            usd: ~
+          count: 0
+          tokens: 0
+        - cause: tool
+          cost:
+            kind: unknown
+            unknown_calls: 0
+            usd: ~
+          count: 0
+          tokens: 0
+        - cause: expired
+          cost:
+            kind: unknown
+            unknown_calls: 0
+            usd: ~
+          count: 0
+          tokens: 0
+        - cause: unknown
+          cost:
+            kind: unknown
+            unknown_calls: 0
+            usd: ~
+          count: 0
+          tokens: 0
+      by_tool: []
+      cost:
+        kind: unknown
+        unknown_calls: 0
+        usd: ~
+      count: 0
+      tokens: 0
     conflict_resolutions: 0
     cost:
       kind: recorded
@@ -77,6 +114,43 @@ expression: units
               input: 2120
               output: 82
         cache_hit_rate: 0.533333333
+        cache_rewrites:
+          by_cause:
+            - cause: user
+              cost:
+                kind: unknown
+                unknown_calls: 0
+                usd: ~
+              count: 0
+              tokens: 0
+            - cause: tool
+              cost:
+                kind: unknown
+                unknown_calls: 0
+                usd: ~
+              count: 0
+              tokens: 0
+            - cause: expired
+              cost:
+                kind: unknown
+                unknown_calls: 1
+                usd: ~
+              count: 1
+              tokens: 520
+            - cause: unknown
+              cost:
+                kind: unknown
+                unknown_calls: 2
+                usd: ~
+              count: 2
+              tokens: 1040
+          by_tool: []
+          cost:
+            kind: unknown
+            unknown_calls: 3
+            usd: ~
+          count: 3
+          tokens: 1560
         conflict_resolutions: 0
         cost:
           kind: recorded
@@ -126,6 +200,43 @@ expression: units
           input: 2120
           output: 82
     cache_hit_rate: 0.533333333
+    cache_rewrites:
+      by_cause:
+        - cause: user
+          cost:
+            kind: unknown
+            unknown_calls: 0
+            usd: ~
+          count: 0
+          tokens: 0
+        - cause: tool
+          cost:
+            kind: unknown
+            unknown_calls: 0
+            usd: ~
+          count: 0
+          tokens: 0
+        - cause: expired
+          cost:
+            kind: unknown
+            unknown_calls: 1
+            usd: ~
+          count: 1
+          tokens: 520
+        - cause: unknown
+          cost:
+            kind: unknown
+            unknown_calls: 2
+            usd: ~
+          count: 2
+          tokens: 1040
+      by_tool: []
+      cost:
+        kind: unknown
+        unknown_calls: 3
+        usd: ~
+      count: 3
+      tokens: 1560
     conflict_resolutions: 0
     cost:
       kind: recorded
