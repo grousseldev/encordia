@@ -300,6 +300,22 @@ _Avoid_: error, failure (those fail the step), notice, alert (reserved for V2 al
 What a step or an item cost: the cost of every LLM call of every session it ran (the current one and the earlier ones replaced by a Retry or a Resume), with all their agents, subagents included. For a repeated step, the sum of its items; for a Workflow, the sum of its steps. Shown with its breakdown by model and by token kind and its Cache hit rate.
 _Avoid_: step price, workflow cost (that is the sum of the Step costs), usage
 
+**Cache rewrite**:
+An LLM call that reads less than 60 % of the Context size of the same agent's previous call on the same model, while its own Context size did not shrink. Shown in the Usage tab of a step and of an item with its tokens, its Rewrite cost and its Rewrite cause.
+_Avoid_: cache miss, cache break, cache invalidation
+
+**Cache lifetime**:
+How long a Source's prompt cache survives without being read: 5 min for OpenCode, 1 h for Claude Code and oh-my-pi.
+_Avoid_: TTL (only for the provider's mechanism), expiry
+
+**Rewrite cause**:
+Why a Cache rewrite happened: `user` (the unit waited for the user, a question tool, or a tool the user approved in an interactive or taken-over unit), `tool` (with the tool: the longest tool of the gap outlived the Cache lifetime), `expired` (the gap outlived the Cache lifetime) or `unknown` (the gap did not).
+_Avoid_: reason, origin
+
+**Rewrite cost**:
+The cost of a Cache rewrite: rewritten tokens × (cache write price − cache read price) from the Price history, whatever cost the Source recorded; `+?` when the model has no price.
+_Avoid_: waste, cache cost
+
 **Rework cost**:
 The part of a Step cost that came from replaced sessions (Retry, Resume) and from the work redone after a refused gate, a Takeover or a Conflict resolution: the cost of the earlier sessions, plus that of the current session's calls that started after the first refusal, Takeover or Conflict resolution, each call counted once. Unknown ("not recorded") for a gated step of a workflow launched before its Status history existed, since a refusal left no trace there.
 _Avoid_: waste, retry cost

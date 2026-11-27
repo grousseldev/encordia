@@ -1732,7 +1732,13 @@ time** and its **Waiting time** by cause (gate, user, queue, stopped, other), it
 **Rework cost** (the cost of the sessions a Retry or a Resume replaced, plus that
 of the calls made after a refused gate or a Takeover) and its counts of failures,
 Retries, Takeovers and gate refusals; what a workflow launched before this was
-recorded cannot tell reads "not recorded". Then **Current session**: what that session used so far,
+recorded cannot tell reads "not recorded". The **Cache rewrites** block tells
+why a step cost more than expected: the LLM calls that read less than 60 % of
+the previous context of their agent (the prompt cache had been lost), how many
+tokens they wrote again and what that cost, by cause: `user` (you took time to
+answer or approve a tool), `tool` (a long tool outlived the Source's cache, with
+the tool named), `expired` (the pause outlived it: 5 minutes for OpenCode, 1
+hour for Claude Code and oh-my-pi) or `unknown`. A step with none says so. Then **Current session**: what that session used so far,
 summed over its agents (cost, elapsed time, input, output, cache read and
 cache write tokens, LLM calls, agents), as the Terminal's Usage section shows
 it, updated live; the elapsed time ticks while the step or item, or its
