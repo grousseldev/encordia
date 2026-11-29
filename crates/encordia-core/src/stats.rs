@@ -662,25 +662,26 @@ impl RewriteStats {
     }
 }
 
-/// What [`find_cache_rewrites`] needs to tell why a cache was rewritten.
-pub struct RewriteContext<'a> {
-    /// The tools of the session, every agent's.
-    pub tools: &'a [ToolSpan],
-    /// The Status history of the unit.
-    pub states: &'a [StateInterval],
+/// What [`find_cache_rewrites`] needs, besides the calls, the tools and the
+/// Status history, to tell why a cache was rewritten.
+pub struct RewriteContext {
     pub lifetime: TimeDelta,
     /// The unit is an Interactive step or was taken over.
     pub interactive: bool,
-    pub history: &'a PriceHistory,
 }
 
 /// The Cache rewrites among the LLM calls of each agent of a session (spec
 /// #504, ADR 0053). Calls of size zero and `<synthetic>` ones are skipped.
 /// A call is a rewrite when, against the previous kept call of its agent,
 /// the model is the same, the Context size did not shrink and it reads less
-/// than [`CACHE_REWRITE_THRESHOLD`] of that previous Context size.
+/// than [`CACHE_REWRITE_THRESHOLD`] of that previous Context size. `tools`
+/// are those of the session, every agent's, and `states` the Status history
+/// of the unit.
 pub fn find_cache_rewrites(
     agents: &[Vec<LlmCallUsage>],
+    tools: &[ToolSpan],
+    states: &[StateInterval],
+    history: &PriceHistory,
     context: &RewriteContext,
 ) -> Vec<CacheRewrite> {
     let mut rewrites = Vec::new();
@@ -700,11 +701,11 @@ pub fn find_cache_rewrites(
                 && (call.usage.cache_read as f64) < CACHE_REWRITE_THRESHOLD * before as f64;
             if is_rewrite {
                 let tokens = before - call.usage.cache_read;
-                let (cause, tool) = rewrite_cause(previous, call, context);
+                let (cause, tool) = rewrite_cause(previous, call, tools, states, context);
                 rewrites.push(CacheRewrite {
                     agent,
                     tokens,
-                    cost: rewrite_cost(call, tokens, context.history),
+                    cost: rewrite_cost(call, tokens, history),
                     cause,
                     tool,
                     model: call.model.clone(),
@@ -718,8 +719,16 @@ pub fn find_cache_rewrites(
 
 /// The Cache rewrites of a session, summed: [`find_cache_rewrites`] as
 /// [`RewriteStats`].
-pub fn cache_rewrites(agents: &[Vec<LlmCallUsage>], context: &RewriteContext) -> RewriteStats {
-    RewriteStats::of(&find_cache_rewrites(agents, context))
+pub fn cache_rewrites(
+    agents: &[Vec<LlmCallUsage>],
+    tools: &[ToolSpan],
+    states: &[StateInterval],
+    history: &PriceHistory,
+    context: &RewriteContext,
+) -> RewriteStats {
+    RewriteStats::of(&find_cache_rewrites(
+        agents, tools, states, history, context,
+    ))
 }
 
 /// The Rewrite cost: the rewritten tokens at the price of a cache write
@@ -745,6 +754,8 @@ fn rewrite_cost(call: &LlmCallUsage, tokens: u64, history: &PriceHistory) -> Cos
 fn rewrite_cause(
     previous: &LlmCallUsage,
     call: &LlmCallUsage,
+    tools: &[ToolSpan],
+    states: &[StateInterval],
     context: &RewriteContext,
 ) -> (RewriteCause, Option<String>) {
     let (Some(from), Some(to)) = (
@@ -755,7 +766,7 @@ fn rewrite_cause(
     };
     let overlaps = |start: DateTime<Utc>, end: DateTime<Utc>| start < to && end > from;
 
-    let user_wait = context.states.iter().any(|interval| {
+    let user_wait = states.iter().any(|interval| {
         matches!(
             interval.state,
             UnitState::User | UnitState::Gate | UnitState::Stopped
@@ -764,8 +775,7 @@ fn rewrite_cause(
             interval.ended_at.unwrap_or(DateTime::<Utc>::MAX_UTC),
         )
     });
-    let longest = context
-        .tools
+    let longest = tools
         .iter()
         .filter_map(|tool| Some((tool, tool.started_at?, tool.ended_at?)))
         .filter(|(_, start, end)| overlaps(*start, *end))
@@ -3175,12 +3185,12 @@ mod tests {
         let history = history();
         find_cache_rewrites(
             &[calls],
+            tools,
+            states,
+            &history,
             &RewriteContext {
-                tools,
-                states,
                 lifetime: cache_lifetime(SourceKind::OpenCode),
                 interactive,
-                history: &history,
             },
         )
     }
@@ -3279,12 +3289,12 @@ mod tests {
         let sub = vec![sized(5, 0, 1000), sized(15, 1000, 0)];
         let rewrites = find_cache_rewrites(
             &[main, sub],
+            &[],
+            &[],
+            &history,
             &RewriteContext {
-                tools: &[],
-                states: &[],
                 lifetime: CACHE_LIFETIME_SHORT,
                 interactive: false,
-                history: &history,
             },
         );
         assert!(rewrites.is_empty());
@@ -3422,12 +3432,12 @@ mod tests {
         let cause = |source| {
             find_cache_rewrites(
                 &calls,
+                &[],
+                &[],
+                &history,
                 &RewriteContext {
-                    tools: &[],
-                    states: &[],
                     lifetime: cache_lifetime(source),
                     interactive: false,
-                    history: &history,
                 },
             )[0]
             .cause
@@ -3506,12 +3516,12 @@ mod tests {
         let history = history();
         let found = find_cache_rewrites(
             &calls,
+            &[],
+            &[],
+            &history,
             &RewriteContext {
-                tools: &[],
-                states: &[],
                 lifetime: CACHE_LIFETIME_SHORT,
                 interactive: false,
-                history: &history,
             },
         );
         agent_kind_stats(kinds, &calls, &found, &history)
