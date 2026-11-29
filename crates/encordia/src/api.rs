@@ -17506,7 +17506,7 @@ mod tests {
         )
         .await;
 
-        // The session pauses 90 minutes; the call after it, with a context
+        // The session has a 90-minute gap; the call after it, with a context
         // of 2022 tokens before, reads nothing.
         assert_eq!(rewrites["count"], 1);
         assert_eq!(rewrites["tokens"], 2022);
