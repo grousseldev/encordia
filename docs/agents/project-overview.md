@@ -26,7 +26,10 @@ writes, and its Rework cost with its counters of failures, Retries, Takeovers
 and gate refusals (and Conflict resolutions, milestone 6h). These figures are followed over time (milestone 7c, ADR
 0020): a project's Stats tab (cost per day, week or month, the time of its
 Workflows, the templates that have Workflows), a template's Workflows tab, a
-Workflow's header figures and a step's context curve, drawn with Recharts. A
+Workflow's header figures and a step's context curve, drawn with Recharts. The Usage tab also audits a
+step's cost (milestone 7d, spec #504, ADR 0053): its Cache rewrites with their
+cause and Rewrite cost, and a "By Agent kind" table (Main agent, each Subagent
+type, untyped) by model. A
 Workflow can be cancelled (milestone 6g, ADR 0021, spec #238): closed for
 good, nothing of it can run again. The merge conflict of a parallel item
 (milestone 6h, ADR 0028, spec #285) is resolved once, in the background, by

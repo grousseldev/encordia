@@ -1453,6 +1453,21 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   tab's "Cache rewrites" block shows "No Cache rewrite" for a count of 0,
   else the count, the tokens written again, the Rewrite cost, a row per cause
   that happened and, for `tool`, a row per tool.
+  `UnitStats.by_agent_kind` (milestone 7d, spec #504, no migration): one
+  `AgentKindStats` row per (Agent kind, model), `{kind, model, agents,
+  llm_calls, avg_context, cost, share, cache_rewrites}`, "Main agent" first,
+  then each Subagent type as the Source writes it (alphabetical), then
+  "untyped"; within a kind, models alphabetical. A nested Subagent counts
+  under its own type; an agent with calls on two models counts in each
+  model's row; `<synthetic>` calls are left out. `avg_context` is the
+  average Context size of the sized calls (`null` without one), `cost` a
+  `Cost` (`+?` for a model the Price history does not know), `share` the
+  row's cost over the unit's Step cost (`null` when either is zero or
+  unknown) and `cache_rewrites` the number of Cache rewrites of the row's
+  agents on its model. A repeated step's rows are its items' summed. The pure
+  rules are `encordia_core::stats::agent_kind_stats`, `merge_agent_kinds`
+  and `AgentKind`; the Archive read is `read_session_agent_kinds`. The Usage
+  tab's "By Agent kind" table is always shown (at least the Main agent row).
   The Workflow page header figures (milestone 7c, spec #214, ticket #231):
   `GET /api/workflows/{id}` carries `stats: WorkflowStats` next to `steps`
   (`{cost, rework_cost, elapsed_ms, active_ms, waiting}`, read from

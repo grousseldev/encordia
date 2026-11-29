@@ -1738,7 +1738,11 @@ the previous context of their agent (the prompt cache had been lost), how many
 tokens they wrote again and what that cost, by cause: `user` (you took time to
 answer or approve a tool), `tool` (a long tool outlived the Source's cache, with
 the tool named), `expired` (the pause outlived it: 5 minutes for OpenCode, 1
-hour for Claude Code and oh-my-pi) or `unknown`. A step with none says so. Then **Current session**: what that session used so far,
+hour for Claude Code and oh-my-pi) or `unknown`. A step with none says so. The **By Agent kind** table tells who
+spent it: one row per kind of agent and model, the Main agent first, then each
+Subagent type as the Source writes it, then the untyped ones, with the number of
+agents and of LLM calls, their average context size, their cost, their share of
+the Step cost and their Cache rewrites. Then **Current session**: what that session used so far,
 summed over its agents (cost, elapsed time, input, output, cache read and
 cache write tokens, LLM calls, agents), as the Terminal's Usage section shows
 it, updated live; the elapsed time ticks while the step or item, or its
