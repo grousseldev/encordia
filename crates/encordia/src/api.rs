@@ -17566,4 +17566,74 @@ mod tests {
         let share = rows[1]["share"].as_f64().unwrap();
         assert!((share - 0.0324555 / 0.05752671).abs() < 1e-9, "{share}");
     }
+
+    #[tokio::test]
+    async fn the_real_opencode_step_reports_its_cost_by_agent_kind() {
+        let store = crate::opencode_store::OpenCodeStore::real_fixture();
+
+        let stats = step_unit_stats(
+            "opencode",
+            crate::opencode_store::REAL_FIXTURE_SESSION_ID,
+            |conn| {
+                index_source(
+                    conn,
+                    &encordia_core::opencode::OpenCodeAdapter,
+                    store.root(),
+                )
+                .unwrap()
+            },
+        )
+        .await;
+
+        let rows = stats["by_agent_kind"].as_array().unwrap();
+        let row = |index: usize| {
+            let row = &rows[index];
+            (
+                row["kind"].as_str().unwrap().to_string(),
+                row["model"].as_str().unwrap().to_string(),
+                row["agents"].as_u64().unwrap(),
+                row["llm_calls"].as_u64().unwrap(),
+                row["avg_context"].as_u64().unwrap(),
+                row["cache_rewrites"].as_u64().unwrap(),
+            )
+        };
+        let expected = |kind: &str, model: &str, calls, avg| {
+            (kind.to_string(), model.to_string(), 1, calls, avg, 0)
+        };
+        assert_eq!(rows.len(), 3);
+        // The Main agent first, one row per model; then the Subagent type.
+        // The average Context sizes are those of the real calls: 56115 and
+        // 57183 on haiku, 12647 on sonnet, six calls from 11400 to 61554.
+        assert_eq!(row(0), expected("Main agent", "claude-haiku-5-5", 2, 56649));
+        assert_eq!(
+            row(1),
+            expected("Main agent", "claude-sonnet-5-5", 1, 12647)
+        );
+        assert_eq!(row(2), expected("general", "claude-haiku-5-5", 6, 42915));
+        // The rows' recorded costs, worked out by hand from the real
+        // calls, add up to the Step cost and their shares to 1.
+        let costs: Vec<f64> = rows
+            .iter()
+            .map(|row| row["cost"]["usd"].as_f64().unwrap())
+            .collect();
+        assert!((costs[0] - 0.008223835).abs() < 1e-9, "{costs:?}");
+        assert!((costs[1] - 0.0324555).abs() < 1e-9, "{costs:?}");
+        assert!((costs[2] - 0.01039461).abs() < 1e-9, "{costs:?}");
+        let step_cost = stats["cost"]["usd"].as_f64().unwrap();
+        assert!((step_cost - 0.051073945).abs() < 1e-9);
+        assert!((costs.iter().sum::<f64>() - step_cost).abs() < 1e-9);
+        let shares: Vec<f64> = rows
+            .iter()
+            .map(|row| row["share"].as_f64().unwrap())
+            .collect();
+        assert!(
+            (shares[1] - 0.0324555 / 0.051073945).abs() < 1e-9,
+            "{shares:?}"
+        );
+        assert!(
+            (shares.iter().sum::<f64>() - 1.0).abs() < 1e-9,
+            "{shares:?}"
+        );
+        assert_eq!(stats["cache_rewrites"]["count"], 0);
+    }
 }
