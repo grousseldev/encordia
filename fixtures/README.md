@@ -33,7 +33,8 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
   `real-session.sql` is a real session, anonymized (one root, one subagent,
   two models, real tokens and costs).
   `rewrite-session.sql` is that session with one change (spec #504): a
-  10-minute tool call then an LLM call that writes the whole context again, a
+  10-minute tool call (the subagent runs 10 minutes longer) then an LLM call
+  that writes the whole context again, with its recorded cost recomputed, a
   Cache rewrite after a long tool.
 - `subscription/` holds the synthetic `~/.claude.json` files of Claude Code's
   Subscription cache (milestone 4c): `claude-code-pro.json` (the 5-hour and

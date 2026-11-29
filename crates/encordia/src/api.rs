@@ -17558,12 +17558,12 @@ mod tests {
             .iter()
             .map(|row| row["cost"]["usd"].as_f64().unwrap())
             .collect();
-        assert!((costs[0] - 0.008223835).abs() < 1e-9, "{costs:?}");
+        assert!((costs[0] - 0.0146766).abs() < 1e-9, "{costs:?}");
         assert!((costs[1] - 0.0324555).abs() < 1e-9, "{costs:?}");
         assert!((costs[2] - 0.01039461).abs() < 1e-9, "{costs:?}");
         let step_cost = stats["cost"]["usd"].as_f64().unwrap();
-        assert!((step_cost - 0.051073945).abs() < 1e-9);
+        assert!((step_cost - 0.05752671).abs() < 1e-9);
         let share = rows[1]["share"].as_f64().unwrap();
-        assert!((share - 0.0324555 / 0.051073945).abs() < 1e-9, "{share}");
+        assert!((share - 0.0324555 / 0.05752671).abs() < 1e-9, "{share}");
     }
 }
