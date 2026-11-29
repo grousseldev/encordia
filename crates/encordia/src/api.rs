@@ -3073,7 +3073,7 @@ type SessionStats = HashMap<(String, String), CallsStats>;
 
 /// The LLM calls of each agent of a session (the main agent first) and its
 /// Tool calls, every agent's.
-struct SessionTrace {
+struct SessionCallsAndTools {
     agents: Vec<Vec<LlmCallUsage>>,
     /// The Agent kind of each of `agents`.
     kinds: Vec<stats::AgentKind>,
@@ -3092,7 +3092,7 @@ struct WorkflowFigures {
     dated_costs: HashMap<(String, String), Vec<stats::DatedCost>>,
     /// The LLM calls of each agent and the Tool calls of each of those
     /// sessions: what the Cache rewrites (spec #504) are found in.
-    traces: HashMap<(String, String), SessionTrace>,
+    calls: HashMap<(String, String), SessionCallsAndTools>,
     /// The Price history the Rewrite cost is priced with.
     prices: PriceHistory,
     /// The Status history of every unit.
@@ -3117,7 +3117,7 @@ fn workflow_figures(
         states: archive::read_unit_states(conn, stored.id)?,
         now,
         dated_costs: HashMap::new(),
-        traces: HashMap::new(),
+        calls: HashMap::new(),
         prices: prices.clone(),
     };
     for row in &stored.steps {
@@ -3149,9 +3149,9 @@ fn workflow_figures(
             figures.dated_costs.insert(key.clone(), dated);
             let tools = archive::read_session_tool_spans(conn, &key.0, &key.1)?;
             let kinds = archive::read_session_agent_kinds(conn, &key.0, &key.1)?;
-            figures.traces.insert(
+            figures.calls.insert(
                 key.clone(),
-                SessionTrace {
+                SessionCallsAndTools {
                     agents,
                     kinds,
                     tools,
@@ -3324,7 +3324,7 @@ fn unit_cache_rewrites(
     });
     let mut audit = CostAudit::default();
     for session_id in session_ids {
-        let Some(trace) = figures.traces.get(&(source.to_string(), session_id)) else {
+        let Some(session_calls) = figures.calls.get(&(source.to_string(), session_id)) else {
             continue;
         };
         let context = stats::RewriteContext {
@@ -3332,15 +3332,20 @@ fn unit_cache_rewrites(
             interactive,
         };
         let found = stats::find_cache_rewrites(
-            &trace.agents,
-            &trace.tools,
+            &session_calls.agents,
+            &session_calls.tools,
             states,
             &figures.prices,
             &context,
         );
         let session = CostAudit {
             rewrites: stats::RewriteStats::of(&found),
-            kinds: stats::agent_kind_stats(&trace.kinds, &trace.agents, &found, &figures.prices),
+            kinds: stats::agent_kind_stats(
+                &session_calls.kinds,
+                &session_calls.agents,
+                &found,
+                &figures.prices,
+            ),
         };
         audit.merge(&session);
     }
