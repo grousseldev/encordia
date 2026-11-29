@@ -19,6 +19,11 @@ import {
   formatRewriteCount,
   toolRows,
 } from "../lib/cacheRewrites";
+import {
+  formatAvgContext,
+  formatKindModel,
+  formatShare,
+} from "../lib/agentKinds";
 import { KIND_SERIES } from "../lib/costSeries";
 import {
   formatCacheHitRate,
@@ -232,6 +237,41 @@ export function StepCost({ stats, items = [] }: StepCostProps) {
           )}
         </>
       )}
+
+      <h3 className="mt-4 font-medium">By Agent kind</h3>
+      <table className="mt-1 w-full text-left">
+        <thead className="text-muted">
+          <tr>
+            <th className="pr-2 font-normal">Agent kind</th>
+            <th className="pr-2 font-normal">Model</th>
+            <th className="pr-2 font-normal">Agents</th>
+            <th className="pr-2 font-normal">LLM calls</th>
+            <th className="pr-2 font-normal">Avg context</th>
+            <th className="pr-2 font-normal">Cost</th>
+            <th className="pr-2 font-normal">Share</th>
+            <th className="font-normal">Cache rewrites</th>
+          </tr>
+        </thead>
+        <tbody>
+          {stats.by_agent_kind.map((row) => (
+            <tr
+              key={`${row.kind}/${row.model ?? ""}`}
+              data-agent-kind={row.kind}
+            >
+              <td className="break-all pr-2">{row.kind}</td>
+              <td className="break-all pr-2">{formatKindModel(row.model)}</td>
+              <td className="pr-2">{row.agents}</td>
+              <td className="pr-2">{row.llm_calls}</td>
+              <td className="pr-2">{formatAvgContext(row.avg_context)}</td>
+              <td className="pr-2">
+                <CostText cost={row.cost} />
+              </td>
+              <td className="pr-2">{formatShare(row.share)}</td>
+              <td>{row.cache_rewrites}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
 
       {started.length > 0 && (
         <>

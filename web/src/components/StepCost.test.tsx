@@ -49,3 +49,48 @@ describe("StepCost Cache rewrites", () => {
     expect(html).toContain('data-tool="bash"');
   });
 });
+
+describe("StepCost By Agent kind", () => {
+  it("always shows the table, with the Main agent row", () => {
+    const html = renderToStaticMarkup(<StepCost stats={unitStats()} />);
+
+    expect(html).toContain("By Agent kind");
+    expect(html).toContain('data-agent-kind="Main agent"');
+    expect(html).toContain("100.0%");
+  });
+
+  it("shows one row per kind and model, in the API order, with its figures", () => {
+    const row = (kind: string, model: string | null) => ({
+      kind,
+      model,
+      agents: 2,
+      llm_calls: 7,
+      avg_context: 42_915,
+      cost: known(0.0123, 1),
+      share: 0.2,
+      cache_rewrites: 3,
+    });
+    const html = renderToStaticMarkup(
+      <StepCost
+        stats={unitStats({
+          by_agent_kind: [
+            row("Main agent", "haiku"),
+            row("explore", "haiku"),
+            { ...row("untyped", null), avg_context: null, share: null },
+          ],
+        })}
+      />,
+    );
+
+    expect(html.indexOf('data-agent-kind="Main agent"')).toBeLessThan(
+      html.indexOf('data-agent-kind="explore"'),
+    );
+    expect(html.indexOf('data-agent-kind="explore"')).toBeLessThan(
+      html.indexOf('data-agent-kind="untyped"'),
+    );
+    expect(html).toContain("42.9k");
+    expect(html).toContain("~$0.0123 +?");
+    expect(html).toContain("20.0%");
+    expect(html).toContain("—");
+  });
+});
