@@ -853,6 +853,14 @@ impl AgentKindStats {
         }
     }
 
+    /// The row of a unit with no archived session yet, so that its table
+    /// always has the Main agent: no agent, no call, a cost of 0.
+    pub fn main_agent_without_session() -> Self {
+        let mut row = AgentKindStats::new(AgentKind::Main, None);
+        row.cost = CostSum::recorded(0.0);
+        row
+    }
+
     /// The average Context size of the sized calls, `None` without one.
     pub fn avg_context(&self) -> Option<u64> {
         (self.context_calls > 0)
@@ -3628,6 +3636,18 @@ mod tests {
         assert_eq!(rows[0].avg_context(), Some(201));
         assert_eq!(rows[0].llm_calls, 3);
         assert_eq!(rows[1].avg_context(), None);
+    }
+
+    #[test]
+    fn a_unit_with_no_session_has_a_main_agent_row_with_nothing_in_it() {
+        let row = AgentKindStats::main_agent_without_session();
+
+        assert_eq!(row.kind, AgentKind::Main);
+        assert_eq!(row.model, None);
+        assert_eq!((row.agents, row.llm_calls, row.rewrites), (0, 0, 0));
+        assert_eq!(row.avg_context(), None);
+        assert_eq!(row.cost.usd(), Some(0.0));
+        assert_eq!(row.share_of(&CostSum::recorded(0.0)), None);
     }
 
     #[test]

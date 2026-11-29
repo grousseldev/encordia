@@ -537,7 +537,18 @@ expression: body
       items: ~
       stats:
         active_ms: 0
-        by_agent_kind: []
+        by_agent_kind:
+          - agents: 0
+            avg_context: ~
+            cache_rewrites: 0
+            cost:
+              kind: recorded
+              unknown_calls: 0
+              usd: 0
+            kind: Main agent
+            llm_calls: 0
+            model: ~
+            share: ~
         by_model: []
         cache_hit_rate: ~
         cache_rewrites:
