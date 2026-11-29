@@ -10,7 +10,7 @@ use crate::execution::{UnitState, WorkflowStatus};
 use crate::model::{
     Agent, LlmCallUsage, SYNTHETIC_MODEL, Session, SourceKind, TimelineEntry, Usage,
 };
-use crate::pricing::{CostSum, KindCosts, PriceHistory, call_costs, call_kind_costs};
+use crate::pricing::{CostSum, KindCosts, PriceHistory, call_costs, call_kind_costs, rewrite_cost};
 
 /// A closed span of time, `(start, end)`.
 pub type Interval = (DateTime<Utc>, DateTime<Utc>);
@@ -729,24 +729,6 @@ pub fn cache_rewrites(
     RewriteStats::of(&find_cache_rewrites(
         agents, tools, states, history, context,
     ))
-}
-
-/// The Rewrite cost: the rewritten tokens at the price of a cache write
-/// minus that of a cache read, from the Price history at the call's date,
-/// whatever the Source recorded. A model the history does not know is an
-/// unknown cost.
-fn rewrite_cost(call: &LlmCallUsage, tokens: u64, history: &PriceHistory) -> CostSum {
-    let price = call.model.as_deref().and_then(|model| {
-        history.price_at(
-            model,
-            call.provider.as_deref(),
-            call.started_at.or(call.ended_at),
-        )
-    });
-    match price {
-        Some(price) => CostSum::estimated(tokens as f64 * (price.cache_write - price.cache_read)),
-        None => CostSum::unknown_call(),
-    }
 }
 
 /// The Rewrite cause of `call`, from the gap since `previous` started, and
