@@ -12,7 +12,7 @@ When a step costs more than expected, its Usage tab shows the Step cost but not 
 
 ## Considered options
 
-1. One 5-minute Cache lifetime for every Source: rejected, it would call every long Claude Code gap an expiry.
+1. One 5-minute Cache lifetime for every Source: rejected, it would call every long Claude Code gap an `expired` rewrite.
 2. The lifetime read call by call from the usage (Claude Code `ephemeral_5m` / `ephemeral_1h`): needs a migration of `llm_calls`; left for later.
 3. A threshold at 50, 80 or 90 %: 60 % chosen from the measures below.
 4. The price from the Recorded cost, or a 1-hour cache write price: rejected, a Recorded cost is not comparable across Sources, and the 1-hour price (`cache_creation_input_token_cost_above_1hr`) is not in `model_prices`.
