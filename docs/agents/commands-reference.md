@@ -1468,7 +1468,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   agents on its model. A repeated step's rows are its items' summed. The pure
   rules are `encordia_core::stats::agent_kind_stats`, `merge_agent_kinds`
   and `AgentKind`; the Archive read is `read_session_agent_kinds`. The Usage
-  tab's "By Agent kind" table is always shown (at least the Main agent row).
+  tab's "By Agent kind" table is always shown: a unit with no archived session
+  has one Main agent row with no model, zero agents, zero calls, no average
+  Context size, a cost of 0, no share and zero Cache rewrites.
   The Workflow page header figures (milestone 7c, spec #214, ticket #231):
   `GET /api/workflows/{id}` carries `stats: WorkflowStats` next to `steps`
   (`{cost, rework_cost, elapsed_ms, active_ms, waiting}`, read from

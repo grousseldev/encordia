@@ -517,6 +517,8 @@ struct AgentKindStatsJson {
 }
 
 fn agent_kind_rows(rows: &[stats::AgentKindStats], step_cost: &CostSum) -> Vec<AgentKindStatsJson> {
+    let empty = [stats::AgentKindStats::main_agent_without_session()];
+    let rows = if rows.is_empty() { &empty[..] } else { rows };
     rows.iter()
         .map(|row| AgentKindStatsJson {
             kind: row.kind.label().to_string(),
@@ -17565,6 +17567,33 @@ mod tests {
         assert!((step_cost - 0.05752671).abs() < 1e-9);
         let share = rows[1]["share"].as_f64().unwrap();
         assert!((share - 0.0324555 / 0.05752671).abs() < 1e-9, "{share}");
+    }
+
+    #[tokio::test]
+    async fn a_step_with_no_archived_session_still_reports_the_main_agent() {
+        let store = crate::opencode_store::OpenCodeStore::real_fixture();
+
+        let stats = step_unit_stats("opencode", "ses_not_archived", |conn| {
+            index_source(
+                conn,
+                &encordia_core::opencode::OpenCodeAdapter,
+                store.root(),
+            )
+            .unwrap()
+        })
+        .await;
+
+        let rows = stats["by_agent_kind"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{stats}");
+        let row = &rows[0];
+        assert_eq!(row["kind"], "Main agent");
+        assert_eq!(row["model"], Value::Null);
+        assert_eq!(row["agents"], 0);
+        assert_eq!(row["llm_calls"], 0);
+        assert_eq!(row["avg_context"], Value::Null);
+        assert_eq!(row["cost"]["usd"], 0.0);
+        assert_eq!(row["share"], Value::Null);
+        assert_eq!(row["cache_rewrites"], 0);
     }
 
     #[tokio::test]
