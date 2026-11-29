@@ -316,6 +316,10 @@ _Avoid_: reason, origin
 The cost of a Cache rewrite: rewritten tokens × (cache write price − cache read price) from the Price history, whatever cost the Source recorded; `+?` when the model has no price.
 _Avoid_: waste, cache cost
 
+**Agent kind**:
+What kind of agent a row of the Usage tab's "By Agent kind" table counts: "Main agent" (the root of a session), the type a Source gives a Subagent (`explore`, `general`…, as the Source writes it; a nested Subagent keeps its own type) or "untyped". One row per Agent kind and model.
+_Avoid_: agent type (that is the field), role
+
 **Rework cost**:
 The part of a Step cost that came from replaced sessions (Retry, Resume) and from the work redone after a refused gate, a Takeover or a Conflict resolution: the cost of the earlier sessions, plus that of the current session's calls that started after the first refusal, Takeover or Conflict resolution, each call counted once. Unknown ("not recorded") for a gated step of a workflow launched before its Status history existed, since a refusal left no trace there.
 _Avoid_: waste, retry cost
