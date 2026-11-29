@@ -3340,6 +3340,18 @@ mod tests {
     }
 
     #[test]
+    fn an_interactive_gap_without_a_tool_is_not_blamed_on_the_user() {
+        assert_eq!(
+            cause_of(30 * MINUTE, &[], &[], true),
+            (RewriteCause::Expired, None)
+        );
+        assert_eq!(
+            cause_of(2 * MINUTE, &[], &[], true),
+            (RewriteCause::Unknown, None)
+        );
+    }
+
+    #[test]
     fn the_longest_tool_of_the_gap_is_the_one_named() {
         let tools = [
             named("grep", 10, 20),
