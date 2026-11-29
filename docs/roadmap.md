@@ -88,7 +88,8 @@ Une nouvelle idée s'ajoute avec la skill `roadmap-idea`
    - [x] 7b temps (ADR 0019, ferme #16) : Active time, Status history (workflow_unit_states), Waiting time par cause, Rework cost et compteurs d'échecs, de relances, de reprises en main et de refus de gate ; Archive en schéma v12
    - [x] 7c écrans (ADR 0020) : onglet Stats de la page projet (coût dans le temps par jour, semaine ou mois, temps actif et d'attente des Workflows, templates qui ont des Workflows), onglet Workflows de la page template (coût et temps par Workflow, vue par étape avec ses compteurs), chiffres dans l'en-tête d'un Workflow, courbe de contexte, Peak context size et compactions dans l'onglet Usage, Recharts
    - [x] page projet en quatre onglets (spec #236) : Overview (Repository, Terminaux, Templates), Workflows, Stats, Sessions ; bouton « In progress (N) » sur chaque template, qui liste ses Workflows `running`, `waiting` ou `stopped` ; web seulement
-   - [ ] 7d plus tard : sous-agents par type, outils, distribution des items, attente dans la file parallèle
+   - [x] 7d audit de coût d'une étape (spec #504, ADR 0053) : Cache rewrites avec leur Rewrite cause et leur Rewrite cost, coût par Agent kind et par modèle dans l'onglet Usage d'une étape ou d'un item ; sans migration
+   - [ ] 7d questions ouvertes : outils, distribution des items, attente dans la file parallèle
    - [x] Questions tranchées : un coût enregistré et un coût estimé dans un même Workflow donnent une somme « estimée » ; la vue comparative de deux exécutions est abandonnée
    - [x] Questions déplacées : la part du quota d'abonnement est une question ouverte du jalon 4c (Subscription)
 8. **Terminal de la Source dans l'interface** : jalon vidé, son contenu passe au jalon 3 bis b (terminal interactif dans le navigateur). Le numéro est conservé.
