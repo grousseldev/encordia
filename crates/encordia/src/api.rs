@@ -3328,13 +3328,16 @@ fn unit_cache_rewrites(
             continue;
         };
         let context = stats::RewriteContext {
-            tools: &trace.tools,
-            states,
             lifetime,
             interactive,
-            history: &figures.prices,
         };
-        let found = stats::find_cache_rewrites(&trace.agents, &context);
+        let found = stats::find_cache_rewrites(
+            &trace.agents,
+            &trace.tools,
+            states,
+            &figures.prices,
+            &context,
+        );
         let session = CostAudit {
             rewrites: stats::RewriteStats::of(&found),
             kinds: stats::agent_kind_stats(&trace.kinds, &trace.agents, &found, &figures.prices),
