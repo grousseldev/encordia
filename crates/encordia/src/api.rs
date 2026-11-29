@@ -3310,7 +3310,7 @@ impl CostAudit {
 /// session, with the Cache lifetime of the Source and the unit's own Status
 /// history `states`. `interactive` is whether the unit is an Interactive
 /// step or was taken over.
-fn unit_cache_rewrites(
+fn unit_cost_audit(
     figures: &WorkflowFigures,
     source: &str,
     session_ids: impl Iterator<Item = String>,
@@ -3353,14 +3353,14 @@ fn unit_cache_rewrites(
 }
 
 /// The cost audit of an item.
-fn item_cache_rewrites(
+fn item_cost_audit(
     figures: &WorkflowFigures,
     step: &Step,
     source: &str,
     item: &archive::StoredWorkflowItem,
 ) -> CostAudit {
     let states = unit_states(figures, &step.id, Some(&item.item_id), false);
-    unit_cache_rewrites(
+    unit_cost_audit(
         figures,
         source,
         item_session_ids(item),
@@ -3502,7 +3502,7 @@ fn step_figures(
     for item in &row.items {
         rework.add(&item_rework(figures, &row.source, &row.step_id, item));
     }
-    let mut audit = unit_cache_rewrites(
+    let mut audit = unit_cost_audit(
         figures,
         &row.source,
         row_session_ids(row),
@@ -3510,7 +3510,7 @@ fn step_figures(
         step.interactive || row.taken_over_at.is_some(),
     );
     for item in &row.items {
-        audit.merge(&item_cache_rewrites(figures, step, &row.source, item));
+        audit.merge(&item_cost_audit(figures, step, &row.source, item));
     }
     StepFigures {
         calls,
@@ -3652,7 +3652,7 @@ fn item_stats(
         item.ended_at,
     );
     let rework = item_rework(figures, source, &step.id, item);
-    let audit = item_cache_rewrites(figures, step, source, item);
+    let audit = item_cost_audit(figures, step, source, item);
     Some(unit_stats(
         figures, step.gate, &calls, time, &rework, &audit,
     ))
