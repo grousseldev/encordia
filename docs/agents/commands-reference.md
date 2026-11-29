@@ -1452,7 +1452,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `read_session_tool_spans` next to `read_session_agent_calls`. The Usage
   tab's "Cache rewrites" block shows "No Cache rewrite" for a count of 0,
   else the count, the tokens written again, the Rewrite cost, a row per cause
-  that happened and, for `tool`, a row per tool.
+  that happened and, for `tool`, a row per tool, which the web sorts by
+  tokens written again, the most first (a tie keeps the API's order).
   `UnitStats.by_agent_kind` (milestone 7d, spec #504, no migration): one
   `AgentKindStats` row per (Agent kind, model), `{kind, model, agents,
   llm_calls, avg_context, cost, share, cache_rewrites}`, "Main agent" first,
