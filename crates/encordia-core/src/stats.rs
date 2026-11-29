@@ -566,6 +566,8 @@ pub struct CacheRewrite {
     pub cause: RewriteCause,
     /// The longest tool of the gap, for the `tool` cause.
     pub tool: Option<String>,
+    /// The model of the rewriting call.
+    pub model: Option<String>,
 }
 
 /// What a set of Cache rewrites amounts to: tokens and Rewrite cost.
@@ -705,6 +707,7 @@ pub fn find_cache_rewrites(
                     cost: rewrite_cost(call, tokens, context.history),
                     cause,
                     tool,
+                    model: call.model.clone(),
                 });
             }
             previous = call;
@@ -786,6 +789,177 @@ fn rewrite_cause(
         }
         _ => (RewriteCause::Expired, None),
     }
+}
+
+/// The kind of an agent in the Usage tab's "By Agent kind" table: the root
+/// of a session, the type its Source gives a Subagent, or none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentKind {
+    Main,
+    Type(String),
+    Untyped,
+}
+
+impl AgentKind {
+    /// The kind of an agent from its parent and its `agent_type`: a
+    /// nested Subagent keeps its own type.
+    pub fn of(parent_id: Option<&str>, agent_type: Option<&str>) -> Self {
+        match (parent_id, agent_type) {
+            (None, _) => AgentKind::Main,
+            (Some(_), Some(kind)) if !kind.is_empty() => AgentKind::Type(kind.to_string()),
+            _ => AgentKind::Untyped,
+        }
+    }
+
+    /// The name the table shows.
+    pub fn label(&self) -> &str {
+        match self {
+            AgentKind::Main => "Main agent",
+            AgentKind::Type(kind) => kind,
+            AgentKind::Untyped => "untyped",
+        }
+    }
+
+    /// Main agent first, then the types alphabetically, then untyped.
+    fn order(&self) -> (u8, &str) {
+        match self {
+            AgentKind::Main => (0, ""),
+            AgentKind::Type(kind) => (1, kind),
+            AgentKind::Untyped => (2, ""),
+        }
+    }
+}
+
+/// One row of the "By Agent kind" table: an Agent kind on one model. A merge
+/// adds the rows of the same (kind, model); the average Context size and the
+/// share of the Step cost are derived, since neither adds up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentKindStats {
+    pub kind: AgentKind,
+    pub model: Option<String>,
+    /// Agents with a call on this model; an agent with calls on two models
+    /// counts in each row.
+    pub agents: u32,
+    pub llm_calls: u32,
+    pub cost: CostSum,
+    pub rewrites: u32,
+    context_sum: u64,
+    context_calls: u32,
+}
+
+impl AgentKindStats {
+    fn new(kind: AgentKind, model: Option<String>) -> Self {
+        AgentKindStats {
+            kind,
+            model,
+            agents: 0,
+            llm_calls: 0,
+            cost: CostSum::default(),
+            rewrites: 0,
+            context_sum: 0,
+            context_calls: 0,
+        }
+    }
+
+    /// The average Context size of the sized calls, `None` without one.
+    pub fn avg_context(&self) -> Option<u64> {
+        (self.context_calls > 0)
+            .then(|| (self.context_sum as f64 / self.context_calls as f64).round() as u64)
+    }
+
+    /// The share of the Step cost `total`; `None` when either is unknown or
+    /// the total is zero.
+    pub fn share_of(&self, total: &CostSum) -> Option<f64> {
+        let total = total.usd().filter(|usd| *usd > 0.0)?;
+        Some(self.cost.usd()? / total)
+    }
+}
+
+fn sort_agent_kinds(rows: &mut [AgentKindStats]) {
+    rows.sort_by(|a, b| {
+        a.kind
+            .order()
+            .cmp(&b.kind.order())
+            .then(a.model.is_none().cmp(&b.model.is_none()))
+            .then(a.model.cmp(&b.model))
+    });
+}
+
+fn kind_row<'a>(
+    rows: &'a mut Vec<AgentKindStats>,
+    kind: &AgentKind,
+    model: &Option<String>,
+) -> &'a mut AgentKindStats {
+    let position = match rows
+        .iter()
+        .position(|row| row.kind == *kind && row.model == *model)
+    {
+        Some(position) => position,
+        None => {
+            rows.push(AgentKindStats::new(kind.clone(), model.clone()));
+            rows.len() - 1
+        }
+    };
+    &mut rows[position]
+}
+
+/// Adds the rows `other` to `rows`: those of the same Agent kind and model
+/// are summed. A repeated step merges its items' this way.
+pub fn merge_agent_kinds(rows: &mut Vec<AgentKindStats>, other: &[AgentKindStats]) {
+    for row in other {
+        let mine = kind_row(rows, &row.kind, &row.model);
+        mine.agents += row.agents;
+        mine.llm_calls += row.llm_calls;
+        mine.cost += row.cost;
+        mine.rewrites += row.rewrites;
+        mine.context_sum += row.context_sum;
+        mine.context_calls += row.context_calls;
+    }
+    sort_agent_kinds(rows);
+}
+
+/// The "By Agent kind" rows of a session (spec #504): one row per (kind,
+/// model), from each agent's LLM calls (`calls[i]` is the agent `kinds[i]`)
+/// priced by [`call_costs`]' rule, and the Cache `rewrites` found among them
+/// ([`find_cache_rewrites`], whose `agent` indexes the same lists).
+/// `<synthetic>` calls are no model's and are left out. An agent with no
+/// call of a model still shows its kind, with no model.
+pub fn agent_kind_stats(
+    kinds: &[AgentKind],
+    calls: &[Vec<LlmCallUsage>],
+    rewrites: &[CacheRewrite],
+    history: &PriceHistory,
+) -> Vec<AgentKindStats> {
+    let mut rows: Vec<AgentKindStats> = Vec::new();
+    for (index, (kind, agent_calls)) in kinds.iter().zip(calls).enumerate() {
+        let costs = call_costs(agent_calls, history);
+        let mut models: Vec<Option<String>> = Vec::new();
+        for (call, cost) in agent_calls.iter().zip(costs) {
+            if call.model.as_deref() == Some(SYNTHETIC_MODEL) {
+                continue;
+            }
+            if !models.contains(&call.model) {
+                models.push(call.model.clone());
+                kind_row(&mut rows, kind, &call.model).agents += 1;
+            }
+            let row = kind_row(&mut rows, kind, &call.model);
+            row.llm_calls += 1;
+            row.cost += cost;
+            let size = call.usage.prompt_tokens();
+            if size != 0 {
+                row.context_sum += size;
+                row.context_calls += 1;
+            }
+        }
+        if models.is_empty() {
+            kind_row(&mut rows, kind, &None).agents += 1;
+        }
+        for rewrite in rewrites.iter().filter(|rewrite| rewrite.agent == index) {
+            kind_row(&mut rows, kind, &rewrite.model).rewrites += 1;
+        }
+    }
+    sort_agent_kinds(&mut rows);
+    rows
 }
 
 /// One point of the context curve: the Context size of an LLM call, at its
@@ -3317,5 +3491,211 @@ mod tests {
         assert_eq!(merged.total.count, 10);
         assert_eq!(merged.by_tool[0].1.tokens, 4000);
         assert_eq!(merged.by_cause[2].1.count, 2);
+    }
+
+    // --- By Agent kind (7d, spec #504)
+
+    fn call_on(model: &str, at: i64, cache_read: u64, rest: u64) -> LlmCallUsage {
+        LlmCallUsage {
+            model: Some(model.to_string()),
+            ..sized(at, cache_read, rest)
+        }
+    }
+
+    fn kinds_of(kinds: &[AgentKind], calls: Vec<Vec<LlmCallUsage>>) -> Vec<AgentKindStats> {
+        let history = history();
+        let found = find_cache_rewrites(
+            &calls,
+            &RewriteContext {
+                tools: &[],
+                states: &[],
+                lifetime: CACHE_LIFETIME_SHORT,
+                interactive: false,
+                history: &history,
+            },
+        );
+        agent_kind_stats(kinds, &calls, &found, &history)
+    }
+
+    fn typed(name: &str) -> AgentKind {
+        AgentKind::Type(name.to_string())
+    }
+
+    fn labels(rows: &[AgentKindStats]) -> Vec<(&str, Option<&str>)> {
+        rows.iter()
+            .map(|row| (row.kind.label(), row.model.as_deref()))
+            .collect()
+    }
+
+    #[test]
+    fn the_agent_kind_is_main_for_a_root_its_own_type_for_a_subagent_and_untyped_without_one() {
+        assert_eq!(AgentKind::of(None, Some("explore")), AgentKind::Main);
+        assert_eq!(AgentKind::of(Some("a"), Some("explore")), typed("explore"));
+        assert_eq!(AgentKind::of(Some("a"), None), AgentKind::Untyped);
+        assert_eq!(AgentKind::of(Some("a"), Some("")), AgentKind::Untyped);
+    }
+
+    #[test]
+    fn rows_are_main_first_then_types_alphabetically_then_untyped() {
+        let calls = |at| vec![call_on("model-a", at, 0, 100)];
+        let rows = kinds_of(
+            &[
+                AgentKind::Untyped,
+                typed("general"),
+                AgentKind::Main,
+                typed("explore"),
+            ],
+            vec![calls(0), calls(1), calls(2), calls(3)],
+        );
+
+        assert_eq!(
+            labels(&rows),
+            vec![
+                ("Main agent", Some("model-a")),
+                ("explore", Some("model-a")),
+                ("general", Some("model-a")),
+                ("untyped", Some("model-a")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_nested_subagent_counts_under_its_own_type_and_agents_of_a_type_add_up() {
+        let calls = |at| {
+            vec![
+                call_on("model-a", at, 0, 100),
+                call_on("model-a", at + 1, 100, 0),
+            ]
+        };
+        let rows = kinds_of(
+            &[AgentKind::Main, typed("explore"), typed("explore")],
+            vec![calls(0), calls(10), calls(20)],
+        );
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].kind, typed("explore"));
+        assert_eq!(rows[1].agents, 2);
+        assert_eq!(rows[1].llm_calls, 4);
+        assert_eq!(rows[0].agents, 1);
+    }
+
+    #[test]
+    fn a_kind_that_used_two_models_has_a_row_per_model_and_the_agent_counts_in_each() {
+        let rows = kinds_of(
+            &[AgentKind::Main],
+            vec![vec![
+                call_on("model-b", 0, 0, 100),
+                call_on("model-a", 1, 0, 100),
+                call_on("model-a", 2, 0, 100),
+            ]],
+        );
+
+        assert_eq!(
+            labels(&rows),
+            vec![
+                ("Main agent", Some("model-a")),
+                ("Main agent", Some("model-b"))
+            ]
+        );
+        assert_eq!((rows[0].agents, rows[0].llm_calls), (1, 2));
+        assert_eq!((rows[1].agents, rows[1].llm_calls), (1, 1));
+        // 100 input tokens at 1.0 on model-a, at 2.0 on model-b.
+        assert_eq!(usd(rows[0].cost), 200.0);
+        assert_eq!(usd(rows[1].cost), 200.0);
+    }
+
+    #[test]
+    fn the_average_context_counts_sized_calls_only_and_is_none_without_one() {
+        let mut synthetic = call_on("model-a", 3, 0, 9000);
+        synthetic.model = Some(SYNTHETIC_MODEL.to_string());
+        let rows = kinds_of(
+            &[AgentKind::Main, typed("explore")],
+            vec![
+                vec![
+                    call_on("model-a", 0, 0, 100),
+                    call_on("model-a", 1, 0, 0),
+                    call_on("model-a", 2, 0, 301),
+                    synthetic,
+                ],
+                vec![call_on("model-a", 4, 0, 0)],
+            ],
+        );
+
+        assert_eq!(rows[0].avg_context(), Some(201));
+        assert_eq!(rows[0].llm_calls, 3);
+        assert_eq!(rows[1].avg_context(), None);
+    }
+
+    #[test]
+    fn an_agent_with_no_call_still_shows_its_kind_with_no_model() {
+        let rows = kinds_of(&[AgentKind::Main], vec![vec![]]);
+
+        assert_eq!(labels(&rows), vec![("Main agent", None)]);
+        assert_eq!((rows[0].agents, rows[0].llm_calls), (1, 0));
+    }
+
+    #[test]
+    fn the_share_of_the_step_cost_is_none_for_a_zero_or_unknown_total_or_row() {
+        let rows = kinds_of(
+            &[AgentKind::Main],
+            vec![vec![call_on("model-a", 0, 0, 100)]],
+        );
+        let row = &rows[0];
+
+        assert_eq!(row.share_of(&CostSum::estimated(400.0)), Some(0.25));
+        assert_eq!(row.share_of(&CostSum::estimated(0.0)), None);
+        assert_eq!(row.share_of(&CostSum::default()), None);
+
+        let unknown = kinds_of(
+            &[AgentKind::Main],
+            vec![vec![call_on("mystery", 0, 0, 100)]],
+        );
+        assert_eq!(unknown[0].cost.usd(), None);
+        assert_eq!(unknown[0].share_of(&CostSum::estimated(400.0)), None);
+    }
+
+    #[test]
+    fn a_row_counts_the_cache_rewrites_of_its_agents_on_its_model() {
+        let rewriting = vec![
+            call_on("model-a", 0, 1000, 0),
+            call_on("model-a", 10, 0, 1000),
+        ];
+        let calm = vec![
+            call_on("model-a", 5, 1000, 0),
+            call_on("model-a", 15, 1000, 0),
+        ];
+        let rows = kinds_of(&[AgentKind::Main, typed("explore")], vec![rewriting, calm]);
+
+        assert_eq!((rows[0].kind.label(), rows[0].rewrites), ("Main agent", 1));
+        assert_eq!((rows[1].kind.label(), rows[1].rewrites), ("explore", 0));
+    }
+
+    #[test]
+    fn merging_sums_the_rows_of_the_same_kind_and_model_and_keeps_the_order() {
+        let session = |at| {
+            kinds_of(
+                &[AgentKind::Main, typed("explore")],
+                vec![
+                    vec![call_on("model-a", at, 0, 100)],
+                    vec![call_on("model-a", at + 1, 0, 300)],
+                ],
+            )
+        };
+        let mut rows = session(0);
+        let other = kinds_of(&[typed("build")], vec![vec![call_on("model-a", 9, 0, 50)]]);
+        merge_agent_kinds(&mut rows, &session(10));
+        merge_agent_kinds(&mut rows, &other);
+
+        assert_eq!(
+            labels(&rows),
+            vec![
+                ("Main agent", Some("model-a")),
+                ("build", Some("model-a")),
+                ("explore", Some("model-a")),
+            ]
+        );
+        assert_eq!((rows[0].agents, rows[0].llm_calls), (2, 2));
+        assert_eq!(rows[2].avg_context(), Some(300));
+        assert_eq!(usd(rows[2].cost), 600.0);
     }
 }

@@ -290,6 +290,18 @@ export function unitStats(overrides: Partial<UnitStats> = {}): UnitStats {
       ),
       by_tool: [],
     },
+    by_agent_kind: [
+      {
+        kind: "Main agent",
+        model: "m",
+        agents: 1,
+        llm_calls: 1,
+        avg_context: 1000,
+        cost: { kind: "recorded", usd: 0.5, unknown_calls: 0 },
+        share: 1,
+        cache_rewrites: 0,
+      },
+    ],
     ...overrides,
   };
 }

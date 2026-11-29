@@ -17,8 +17,8 @@ use encordia_core::source::{
     DiscoveredSession, FileFingerprint, FileKind, Fingerprint, SessionFile, SourceAdapter,
     SourceError,
 };
+use encordia_core::stats::{AgentKind, PeriodProject, PeriodSession, SessionCalls, ToolSpan};
 use encordia_core::stats::{DatedSpan, Interval, StateInterval, activity_intervals};
-use encordia_core::stats::{PeriodProject, PeriodSession, SessionCalls, ToolSpan};
 use encordia_core::workflow::Item;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -3909,6 +3909,30 @@ mod reads {
         .context("reading the tool spans")
     }
 
+    /// The Agent kind of each agent of an archived session, in the order of
+    /// [`read_session_agent_calls`], read from `agents` with no re-parse
+    /// (spec #504).
+    pub fn read_session_agent_kinds(
+        conn: &Connection,
+        source: &str,
+        session_id: &str,
+    ) -> Result<Vec<AgentKind>> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT parent_id, agent_type FROM agents \
+                 WHERE source = ?1 AND session_id = ?2 ORDER BY position",
+            )
+            .context("preparing the agent kinds query")?;
+        stmt.query_map(params![source, session_id], |row| {
+            let parent_id: Option<String> = row.get(0)?;
+            let agent_type: Option<String> = row.get(1)?;
+            Ok(AgentKind::of(parent_id.as_deref(), agent_type.as_deref()))
+        })
+        .context("querying the agent kinds")?
+        .collect::<rusqlite::Result<_>>()
+        .context("reading the agent kinds")
+    }
+
     /// One row of `workflow_unit_states`: the Status history of a unit
     /// (ADR 0019).
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4763,9 +4787,9 @@ pub use reads::{
     list_every_workflow, list_projects, list_sessions, list_template_workflows,
     list_visible_workflows, list_workflows, newest_frozen_template, open_read_only, project_root,
     read_period_sessions, read_project, read_project_session_calls, read_session,
-    read_session_activity, read_session_agent_calls, read_session_tool_spans, read_unit_diff,
-    read_unit_states, read_workflow, session_launch, session_project, session_resume_target,
-    session_trigger_check, session_workflow,
+    read_session_activity, read_session_agent_calls, read_session_agent_kinds,
+    read_session_tool_spans, read_unit_diff, read_unit_states, read_workflow, session_launch,
+    session_project, session_resume_target, session_trigger_check, session_workflow,
 };
 
 #[cfg(test)]

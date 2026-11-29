@@ -493,6 +493,42 @@ struct UnitStats {
     /// The Cache rewrites of the unit's LLM calls, every session and agent
     /// of it; a repeated step's is its items' summed (spec #504).
     cache_rewrites: CacheRewritesJson,
+    /// The cost of the unit by Agent kind and model: one row per pair, the
+    /// Main agent first, then the types alphabetically, then `untyped`; a
+    /// repeated step's rows are its items' summed (spec #504).
+    by_agent_kind: Vec<AgentKindStatsJson>,
+}
+
+/// One row of the "By Agent kind" table (`AgentKindStats`). `share` is the
+/// row's cost over the unit's Step cost, `null` when either is zero or
+/// unknown; `avg_context` is `null` without a sized call.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export, rename = "AgentKindStats")]
+struct AgentKindStatsJson {
+    kind: String,
+    model: Option<String>,
+    agents: u32,
+    llm_calls: u32,
+    #[ts(type = "number | null")]
+    avg_context: Option<u64>,
+    cost: CostJson,
+    share: Option<f64>,
+    cache_rewrites: u32,
+}
+
+fn agent_kind_rows(rows: &[stats::AgentKindStats], step_cost: &CostSum) -> Vec<AgentKindStatsJson> {
+    rows.iter()
+        .map(|row| AgentKindStatsJson {
+            kind: row.kind.label().to_string(),
+            model: row.model.clone(),
+            agents: row.agents,
+            llm_calls: row.llm_calls,
+            avg_context: row.avg_context(),
+            cost: CostJson::from(row.cost),
+            share: row.share_of(step_cost),
+            cache_rewrites: row.rewrites,
+        })
+        .collect()
 }
 
 /// One Rewrite cause, as the API serializes it and TypeScript sees it
@@ -3039,6 +3075,8 @@ type SessionStats = HashMap<(String, String), CallsStats>;
 /// Tool calls, every agent's.
 struct SessionTrace {
     agents: Vec<Vec<LlmCallUsage>>,
+    /// The Agent kind of each of `agents`.
+    kinds: Vec<stats::AgentKind>,
     tools: Vec<stats::ToolSpan>,
 }
 
@@ -3110,9 +3148,15 @@ fn workflow_figures(
             figures.activity.insert(key.clone(), activity);
             figures.dated_costs.insert(key.clone(), dated);
             let tools = archive::read_session_tool_spans(conn, &key.0, &key.1)?;
-            figures
-                .traces
-                .insert(key.clone(), SessionTrace { agents, tools });
+            let kinds = archive::read_session_agent_kinds(conn, &key.0, &key.1)?;
+            figures.traces.insert(
+                key.clone(),
+                SessionTrace {
+                    agents,
+                    kinds,
+                    tools,
+                },
+            );
             figures.sessions.insert(key, calls);
         }
     }
@@ -3247,7 +3291,22 @@ impl Rework {
     }
 }
 
-/// The Cache rewrites of the unit that ran `session_ids`: those of each
+/// What the cost audit of a unit (spec #504) finds in its sessions: the Cache
+/// rewrites and the rows of the "By Agent kind" table.
+#[derive(Default)]
+struct CostAudit {
+    rewrites: stats::RewriteStats,
+    kinds: Vec<stats::AgentKindStats>,
+}
+
+impl CostAudit {
+    fn merge(&mut self, other: &CostAudit) {
+        self.rewrites.merge(&other.rewrites);
+        stats::merge_agent_kinds(&mut self.kinds, &other.kinds);
+    }
+}
+
+/// The cost audit of the unit that ran `session_ids`: that of each
 /// session, with the Cache lifetime of the Source and the unit's own Status
 /// history `states`. `interactive` is whether the unit is an Interactive
 /// step or was taken over.
@@ -3257,13 +3316,13 @@ fn unit_cache_rewrites(
     session_ids: impl Iterator<Item = String>,
     states: &[stats::StateInterval],
     interactive: bool,
-) -> stats::RewriteStats {
+) -> CostAudit {
     let lifetime = stats::cache_lifetime(match source {
         "opencode" => SourceKind::OpenCode,
         "claude-code" => SourceKind::ClaudeCode,
         _ => SourceKind::OhMyPi,
     });
-    let mut rewrites = stats::RewriteStats::default();
+    let mut audit = CostAudit::default();
     for session_id in session_ids {
         let Some(trace) = figures.traces.get(&(source.to_string(), session_id)) else {
             continue;
@@ -3275,18 +3334,23 @@ fn unit_cache_rewrites(
             interactive,
             history: &figures.prices,
         };
-        rewrites.merge(&stats::cache_rewrites(&trace.agents, &context));
+        let found = stats::find_cache_rewrites(&trace.agents, &context);
+        let session = CostAudit {
+            rewrites: stats::RewriteStats::of(&found),
+            kinds: stats::agent_kind_stats(&trace.kinds, &trace.agents, &found, &figures.prices),
+        };
+        audit.merge(&session);
     }
-    rewrites
+    audit
 }
 
-/// The Cache rewrites of an item.
+/// The cost audit of an item.
 fn item_cache_rewrites(
     figures: &WorkflowFigures,
     step: &Step,
     source: &str,
     item: &archive::StoredWorkflowItem,
-) -> stats::RewriteStats {
+) -> CostAudit {
     let states = unit_states(figures, &step.id, Some(&item.item_id), false);
     unit_cache_rewrites(
         figures,
@@ -3354,7 +3418,7 @@ fn unit_stats(
     calls: &CallsStats,
     time: TimeFigures,
     rework: &Rework,
-    rewrites: &stats::RewriteStats,
+    audit: &CostAudit,
 ) -> UnitStats {
     let recorded = !figures.states.is_empty();
     UnitStats {
@@ -3372,7 +3436,8 @@ fn unit_stats(
         takeovers: rework.counters.takeovers,
         gate_refusals: recorded.then_some(rework.gate_refusals),
         conflict_resolutions: rework.conflict_resolutions,
-        cache_rewrites: CacheRewritesJson::from(rewrites),
+        cache_rewrites: CacheRewritesJson::from(&audit.rewrites),
+        by_agent_kind: agent_kind_rows(&audit.kinds, &calls.cost),
     }
 }
 
@@ -3381,7 +3446,7 @@ fn unit_stats(
 struct StepFigures {
     calls: CallsStats,
     rework: Rework,
-    rewrites: stats::RewriteStats,
+    audit: CostAudit,
 }
 
 /// The [`StepFigures`] of each of `steps`, in their order.
@@ -3429,7 +3494,7 @@ fn step_figures(
     for item in &row.items {
         rework.add(&item_rework(figures, &row.source, &row.step_id, item));
     }
-    let mut rewrites = unit_cache_rewrites(
+    let mut audit = unit_cache_rewrites(
         figures,
         &row.source,
         row_session_ids(row),
@@ -3437,12 +3502,12 @@ fn step_figures(
         step.interactive || row.taken_over_at.is_some(),
     );
     for item in &row.items {
-        rewrites.merge(&item_cache_rewrites(figures, step, &row.source, item));
+        audit.merge(&item_cache_rewrites(figures, step, &row.source, item));
     }
     StepFigures {
         calls,
         rework,
-        rewrites,
+        audit,
     }
 }
 
@@ -3474,7 +3539,7 @@ fn step_stats(
         &own.calls,
         time,
         &own.rework,
-        &own.rewrites,
+        &own.audit,
     ))
 }
 
@@ -3579,9 +3644,9 @@ fn item_stats(
         item.ended_at,
     );
     let rework = item_rework(figures, source, &step.id, item);
-    let rewrites = item_cache_rewrites(figures, step, source, item);
+    let audit = item_cache_rewrites(figures, step, source, item);
     Some(unit_stats(
-        figures, step.gate, &calls, time, &rework, &rewrites,
+        figures, step.gate, &calls, time, &rework, &audit,
     ))
 }
 
@@ -17311,9 +17376,9 @@ mod tests {
         .unwrap()
     }
 
-    /// The `cache_rewrites` of the only step of a Workflow that ran
-    /// `session_id` of `source`, archived by `index`.
-    async fn step_cache_rewrites<Indexed>(
+    /// The `stats` of the only step of a Workflow that ran `session_id` of
+    /// `source`, archived by `index`.
+    async fn step_unit_stats<Indexed>(
         source: &str,
         session_id: &str,
         index: impl FnOnce(&mut Connection) -> Indexed,
@@ -17326,7 +17391,16 @@ mod tests {
         let (status, detail) = request(&router, &format!("/api/workflows/{id}")).await;
 
         assert_eq!(status, StatusCode::OK);
-        detail["steps"][0]["stats"]["cache_rewrites"].clone()
+        detail["steps"][0]["stats"].clone()
+    }
+
+    /// The `cache_rewrites` of that step.
+    async fn step_cache_rewrites<Indexed>(
+        source: &str,
+        session_id: &str,
+        index: impl FnOnce(&mut Connection) -> Indexed,
+    ) -> Value {
+        step_unit_stats(source, session_id, index).await["cache_rewrites"].clone()
     }
 
     fn cause_counts(rewrites: &Value) -> Vec<(String, u64)> {
@@ -17431,5 +17505,57 @@ mod tests {
         let usd = rewrites["cost"]["usd"].as_f64().unwrap();
         assert!((usd - 0.0069759).abs() < 1e-9, "{usd}");
         assert_eq!(cause_counts(&rewrites), counts(0, 0, 1, 0));
+    }
+
+    #[tokio::test]
+    async fn an_opencode_step_reports_its_cost_by_agent_kind() {
+        let store = crate::opencode_store::OpenCodeStore::rewrite_fixture();
+
+        let stats = step_unit_stats(
+            "opencode",
+            crate::opencode_store::REAL_FIXTURE_SESSION_ID,
+            |conn| {
+                index_source(
+                    conn,
+                    &encordia_core::opencode::OpenCodeAdapter,
+                    store.root(),
+                )
+                .unwrap()
+            },
+        )
+        .await;
+
+        let rows = stats["by_agent_kind"].as_array().unwrap();
+        let row = |index: usize| {
+            let row = &rows[index];
+            (
+                row["kind"].as_str().unwrap().to_string(),
+                row["model"].as_str().unwrap().to_string(),
+                row["agents"].as_u64().unwrap(),
+                row["llm_calls"].as_u64().unwrap(),
+                row["avg_context"].as_u64().unwrap(),
+                row["cache_rewrites"].as_u64().unwrap(),
+            )
+        };
+        let text = |kind: &str, model: &str, calls, avg, rewrites| {
+            (kind.to_string(), model.to_string(), 1, calls, avg, rewrites)
+        };
+        assert_eq!(rows.len(), 3);
+        // The Main agent first, one row per model; then the Subagent type.
+        assert_eq!(row(0), text("Main agent", "claude-haiku-5-5", 2, 56649, 1));
+        assert_eq!(row(1), text("Main agent", "claude-sonnet-5-5", 1, 12647, 0));
+        assert_eq!(row(2), text("general", "claude-haiku-5-5", 6, 42915, 0));
+        // The rows' costs, worked out by hand, add up to the Step cost.
+        let costs: Vec<f64> = rows
+            .iter()
+            .map(|row| row["cost"]["usd"].as_f64().unwrap())
+            .collect();
+        assert!((costs[0] - 0.008223835).abs() < 1e-9, "{costs:?}");
+        assert!((costs[1] - 0.0324555).abs() < 1e-9, "{costs:?}");
+        assert!((costs[2] - 0.01039461).abs() < 1e-9, "{costs:?}");
+        let step_cost = stats["cost"]["usd"].as_f64().unwrap();
+        assert!((step_cost - 0.051073945).abs() < 1e-9);
+        let share = rows[1]["share"].as_f64().unwrap();
+        assert!((share - 0.0324555 / 0.051073945).abs() < 1e-9, "{share}");
     }
 }
