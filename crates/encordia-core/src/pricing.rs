@@ -311,7 +311,18 @@ enum CallBasis {
 }
 
 /// The price a call is estimated at is that in force at its start, falling
-/// back to its end.
+/// back to its end; `None` when it has no model or the history does not know it.
+fn call_price(call: &LlmCallUsage, history: &PriceHistory) -> Option<ModelPrice> {
+    call.model.as_deref().and_then(|model| {
+        history.price_at(
+            model,
+            call.provider.as_deref(),
+            call.started_at.or(call.ended_at),
+        )
+    })
+}
+
+/// What a call is priced on, under the agent's rule.
 fn call_basis(
     call: &LlmCallUsage,
     recorded_is_complete: bool,
@@ -323,14 +334,7 @@ fn call_basis(
     if call.usage.total() == 0 {
         return CallBasis::NoToken;
     }
-    let price = call.model.as_deref().and_then(|model| {
-        history.price_at(
-            model,
-            call.provider.as_deref(),
-            call.started_at.or(call.ended_at),
-        )
-    });
-    match price {
+    match call_price(call, history) {
         Some(price) => CallBasis::Estimated(price),
         None => CallBasis::Unknown,
     }
@@ -342,6 +346,17 @@ fn call_cost(call: &LlmCallUsage, recorded_is_complete: bool, history: &PriceHis
         CallBasis::NoToken => CostSum::estimated(0.0),
         CallBasis::Estimated(price) => CostSum::estimated(price.cost(&call.usage)),
         CallBasis::Unknown => CostSum::unknown_call(),
+    }
+}
+
+/// The Rewrite cost of `tokens` rewritten by `call` (spec #504, ADR 0053):
+/// the tokens at the price of a cache write minus that of a cache read, from
+/// the Price history at the call's date, whatever the Source recorded. A
+/// model the history does not know is an unknown cost.
+pub fn rewrite_cost(call: &LlmCallUsage, tokens: u64, history: &PriceHistory) -> CostSum {
+    match call_price(call, history) {
+        Some(price) => CostSum::estimated(tokens as f64 * (price.cache_write - price.cache_read)),
+        None => CostSum::unknown_call(),
     }
 }
 
@@ -824,6 +839,23 @@ mod tests {
 
         assert_eq!(total.kind(), CostKind::Unknown);
         assert_eq!(total.unknown_calls, 0);
+    }
+
+    #[test]
+    fn a_rewrite_costs_its_tokens_at_cache_write_minus_cache_read() {
+        let history = PriceHistory::single(PriceTable::from_litellm_json(TABLE).unwrap());
+
+        let known = rewrite_cost(
+            &call(Some("fake-model"), None, input(1_000)),
+            1_000,
+            &history,
+        );
+        let unknown = rewrite_cost(&call(Some("mystery"), None, input(1_000)), 1_000, &history);
+
+        assert_eq!(known.kind(), CostKind::Estimated);
+        assert!((usd(known) - 0.0019).abs() < 1e-12);
+        assert_eq!(unknown.kind(), CostKind::Unknown);
+        assert_eq!(unknown.unknown_calls, 1);
     }
 
     // --- Sums
