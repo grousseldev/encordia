@@ -1737,7 +1737,7 @@ why a step cost more than expected: the LLM calls that read less than 60 % of
 the previous context of their agent (the prompt cache had been lost), how many
 tokens they wrote again and what that cost, by cause: `user` (you took time to
 answer or approve a tool), `tool` (a long tool outlived the Source's cache, with
-the tool named), `expired` (the pause outlived it: 5 minutes for OpenCode, 1
+the tool named), `expired` (the gap outlived it: 5 minutes for OpenCode, 1
 hour for Claude Code and oh-my-pi) or `unknown`. A step with none says so. The **By Agent kind** table tells who
 spent it: one row per kind of agent and model, the Main agent first, then each
 Subagent type as the Source writes it, then the untyped ones, with the number of
