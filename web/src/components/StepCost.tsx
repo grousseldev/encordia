@@ -10,111 +10,69 @@
 // computes; nothing is priced or measured here. The Cache rewrites block
 // (milestone 7d, spec #504) is the last before the detail per item.
 
-import type { StepStatus } from "../bindings/StepStatus";
-import type { UnitStats } from "../bindings/UnitStats";
+import type { StepStatus } from '../bindings/StepStatus'
+import type { UnitStats } from '../bindings/UnitStats'
 import {
   NO_CACHE_REWRITE,
   REWRITE_CAUSE_LABELS,
   causeRows,
   formatRewriteCount,
   toolRows,
-} from "../lib/cacheRewrites";
-import {
-  formatAvgContext,
-  formatKindModel,
-  formatShare,
-} from "../lib/agentKinds";
-import { KIND_SERIES } from "../lib/costSeries";
-import {
-  formatCacheHitRate,
-  formatCostPart,
-  formatDurationMs,
-  formatTokens,
-} from "../lib/format";
-import { NOT_RECORDED, WAITING_CAUSES, waitingMs } from "../lib/waiting";
-import { CostText } from "./CostText";
-import { UsageField } from "./SessionUsage";
+} from '../lib/cacheRewrites'
+import { formatAvgContext, formatKindModel, formatShare } from '../lib/agentKinds'
+import { KIND_SERIES } from '../lib/costSeries'
+import { formatCacheHitRate, formatCostPart, formatDurationMs, formatTokens } from '../lib/format'
+import { NOT_RECORDED, WAITING_CAUSES, waitingMs } from '../lib/waiting'
+import { CostText } from './CostText'
+import { UsageField } from './SessionUsage'
 
 /** An item of a repeated step, with the figures it has (`null` until it
  * first starts: it then has no row). */
 export interface StepCostItem {
-  id: string;
-  status: StepStatus;
-  stats: UnitStats | null;
+  id: string
+  status: StepStatus
+  stats: UnitStats | null
 }
 
 export interface StepCostProps {
-  stats: UnitStats;
+  stats: UnitStats
   /** The items of a repeated step, for the detail per item; omitted for a
    * step that does not repeat and for an item. */
-  items?: StepCostItem[];
+  items?: StepCostItem[]
 }
 
 /** The token kinds of the Step cost, labelled as fields. */
-const KINDS = KIND_SERIES.map(
-  ({ key, label }) => [key, `${label} cost`] as const,
-);
+const KINDS = KIND_SERIES.map(({ key, label }) => [key, `${label} cost`] as const)
 
 export function StepCost({ stats, items = [] }: StepCostProps) {
-  const started = items.filter((item) => item.stats !== null);
+  const started = items.filter((item) => item.stats !== null)
   return (
     <section className="mt-2">
       <dl>
         <UsageField label="Step cost" value={<CostText cost={stats.cost} />} />
-        <UsageField
-          label="Cache hit rate"
-          value={formatCacheHitRate(stats.cache_hit_rate)}
-        />
-        <UsageField
-          label="Elapsed time"
-          value={formatDurationMs(stats.elapsed_ms)}
-        />
-        <UsageField
-          label="Active time"
-          value={formatDurationMs(stats.active_ms)}
-        />
-        <UsageField
-          label="Waiting time"
-          value={formatDurationMs(waitingMs(stats.waiting))}
-        />
+        <UsageField label="Cache hit rate" value={formatCacheHitRate(stats.cache_hit_rate)} />
+        <UsageField label="Elapsed time" value={formatDurationMs(stats.elapsed_ms)} />
+        <UsageField label="Active time" value={formatDurationMs(stats.active_ms)} />
+        <UsageField label="Waiting time" value={formatDurationMs(waitingMs(stats.waiting))} />
       </dl>
       <dl className="mt-1 pl-4">
-        {WAITING_CAUSES.filter(([cause]) => stats.waiting[cause] > 0).map(
-          ([cause, label]) => (
-            <UsageField
-              key={cause}
-              label={label}
-              value={formatDurationMs(stats.waiting[cause])}
-            />
-          ),
-        )}
+        {WAITING_CAUSES.filter(([cause]) => stats.waiting[cause] > 0).map(([cause, label]) => (
+          <UsageField key={cause} label={label} value={formatDurationMs(stats.waiting[cause])} />
+        ))}
       </dl>
       <dl className="mt-1">
         <UsageField
           label="Rework cost"
-          value={
-            stats.rework_cost === null ? (
-              NOT_RECORDED
-            ) : (
-              <CostText cost={stats.rework_cost} />
-            )
-          }
+          value={stats.rework_cost === null ? NOT_RECORDED : <CostText cost={stats.rework_cost} />}
         />
         <UsageField label="Failures" value={String(stats.failures)} />
         <UsageField label="Retries" value={String(stats.retries)} />
         <UsageField label="Takeovers" value={String(stats.takeovers)} />
         <UsageField
           label="Gate refusals"
-          value={
-            stats.gate_refusals === null
-              ? NOT_RECORDED
-              : String(stats.gate_refusals)
-          }
+          value={stats.gate_refusals === null ? NOT_RECORDED : String(stats.gate_refusals)}
         />
-        <UsageField
-          label="Conflict resolutions"
-          value={String(stats.conflict_resolutions)}
-        />
+        <UsageField label="Conflict resolutions" value={String(stats.conflict_resolutions)} />
       </dl>
 
       {stats.by_model.length > 0 && (
@@ -132,9 +90,9 @@ export function StepCost({ stats, items = [] }: StepCostProps) {
             </thead>
             <tbody>
               {stats.by_model.map((model) => (
-                <tr key={`${model.provider ?? ""}/${model.model ?? ""}`}>
-                  <td className="break-all pr-2">{model.model ?? "?"}</td>
-                  <td className="pr-2">{model.provider ?? "—"}</td>
+                <tr key={`${model.provider ?? ''}/${model.model ?? ''}`}>
+                  <td className="break-all pr-2">{model.model ?? '?'}</td>
+                  <td className="pr-2">{model.provider ?? '—'}</td>
                   <td className="pr-2">{model.llm_calls}</td>
                   <td className="pr-2">
                     {formatTokens(
@@ -156,15 +114,15 @@ export function StepCost({ stats, items = [] }: StepCostProps) {
 
       <h3 className="mt-4 font-medium">By token kind</h3>
       <dl className="mt-1">
-        {KINDS.filter(
-          ([kind]) => kind !== "unsplit" || stats.cost_by_kind.unsplit > 0,
-        ).map(([kind, label]) => (
-          <UsageField
-            key={kind}
-            label={label}
-            value={formatCostPart(stats.cost, stats.cost_by_kind[kind])}
-          />
-        ))}
+        {KINDS.filter(([kind]) => kind !== 'unsplit' || stats.cost_by_kind.unsplit > 0).map(
+          ([kind, label]) => (
+            <UsageField
+              key={kind}
+              label={label}
+              value={formatCostPart(stats.cost, stats.cost_by_kind[kind])}
+            />
+          ),
+        )}
       </dl>
 
       <h3 className="mt-4 font-medium">Cache rewrites</h3>
@@ -254,10 +212,7 @@ export function StepCost({ stats, items = [] }: StepCostProps) {
         </thead>
         <tbody>
           {stats.by_agent_kind.map((row) => (
-            <tr
-              key={`${row.kind}/${row.model ?? ""}`}
-              data-agent-kind={row.kind}
-            >
+            <tr key={`${row.kind}/${row.model ?? ''}`} data-agent-kind={row.kind}>
               <td className="break-all pr-2">{row.kind}</td>
               <td className="break-all pr-2">{formatKindModel(row.model)}</td>
               <td className="pr-2">{row.agents}</td>
@@ -301,5 +256,5 @@ export function StepCost({ stats, items = [] }: StepCostProps) {
         </>
       )}
     </section>
-  );
+  )
 }
