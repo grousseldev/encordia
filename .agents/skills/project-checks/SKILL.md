@@ -37,8 +37,9 @@ changes keeps the same code, so the result carries over to the commit.
 
 ## Running it
 
-Every printed line except the `PASS`/`FAIL`/`SKIP`/`NOTE`/`RESULT` ones is cut at 300 characters (`… [+N chars]`) and a failing
-log shows 30 lines at most: the output is bounded, read it whole.
+Every printed line except the `PASS`/`FAIL`/`SKIP`/`NOTE`/`RESULT` ones is
+cut at 300 characters (`… [+N chars]`) and a failing log shows 30 lines at
+most: the output is bounded, read it whole.
 
 A run can outlast the tool timeout. Start it in the background (`shell` with
 `background: true`), its output in a file, then poll in the foreground:
@@ -52,8 +53,8 @@ for i in $(seq 40); do grep -q '^RESULT' "$TMPDIR/encordia-checks/out-${PWD##*/}
 ```
 
 The loop stops as soon as the `RESULT` line appears, after 200 s at most.
-While `RESULT` is missing, run the loop again (not `check.sh`). Never end the turn to wait for the
-completion notification.
+While `RESULT` is missing, run the loop again (not `check.sh`). Never end the
+turn to wait for the completion notification.
 
 ## Rules
 
