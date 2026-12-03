@@ -1,0 +1,155 @@
+name: Release
+
+# Manual only. Tags the commit this run was started on (it must be `main`)
+# with `v<version in Cargo.toml>`, builds the binary for each target and
+# publishes the archives and their checksums as a GitHub Release. Nothing is
+# tagged or published unless every build succeeded. Bump the version in
+# `[workspace.package]` of Cargo.toml (and commit it) before running it.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - name: only main can be released
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::run this workflow on main (it was started on $GITHUB_REF)"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - name: read the version and check the tag is free
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(awk -F'"' '
+            /^\[/ { in_pkg = ($0 == "[workspace.package]") }
+            in_pkg && /^version[ \t]*=/ { print $2; exit }
+          ' Cargo.toml)
+          if ! echo "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; then
+            echo "::error::'$version' (Cargo.toml) is not a semver version"
+            exit 1
+          fi
+          tag="v$version"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+            echo "::error::the tag $tag already exists: bump the version in Cargo.toml first"
+            exit 1
+          fi
+          prerelease=false
+          case "$version" in *-*) prerelease=true ;; esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "Releasing $tag from $GITHUB_SHA"
+      - name: refuse a commit whose checks failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          failed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" --paginate \
+            --jq '.check_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name')
+          if [ -n "$failed" ]; then
+            echo "::error::checks failed on $GITHUB_SHA:"
+            echo "$failed"
+            exit 1
+          fi
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            can_run: true
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            can_run: false
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            can_run: true
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            can_run: true
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: build the web front
+        working-directory: web
+        run: npm ci && npm run build
+      - name: build the release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: check the binary reports the released version
+        if: matrix.can_run
+        run: |
+          reported=$(target/${{ matrix.target }}/release/encordia --version)
+          echo "$reported"
+          case "$reported" in
+            *"${{ needs.prepare.outputs.version }}"*) ;;
+            *) echo "::error::the binary does not report ${{ needs.prepare.outputs.version }}"; exit 1 ;;
+          esac
+      - name: pack the archive and its checksum
+        run: |
+          name="encordia-${{ needs.prepare.outputs.tag }}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/encordia" README.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
+          rm -rf "dist/$name"
+          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256" && shasum -a 256 -c "$name.tar.gz.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encordia-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: encordia-*
+          merge-multiple: true
+      - name: tag the commit and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          ls -l dist
+          flags=""
+          [ "$PRERELEASE" = "true" ] && flags="--prerelease"
+          # `--target` makes GitHub create the tag on this exact commit.
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --generate-notes \
+            $flags
