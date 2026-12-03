@@ -2,6 +2,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import html from '../../index.html?raw'
+import script from '../../public/theme-init.js?raw'
 import { THEME_STORAGE_KEY } from './themeState'
 
 /** A `localStorage` stand-in, or one that throws. */
@@ -144,13 +145,15 @@ describe('useTheme', () => {
   })
 })
 
-describe('the boot script of index.html', () => {
-  const script = /<script>([\s\S]*?)<\/script>/.exec(html)?.[1]
-
+describe('the boot script (public/theme-init.js, loaded by index.html)', () => {
   function boot() {
-    if (script === undefined) throw new Error('no inline script')
     new Function(script)()
   }
+
+  it('is loaded from a file: the Content-Security-Policy allows no inline script', () => {
+    expect(html).toContain('<script src="/theme-init.js"></script>')
+    expect(/<script(?![^>]*\bsrc=)[^>]*>/.test(html)).toBe(false)
+  })
 
   it('sets data-theme to light with a stored light', () => {
     vi.stubGlobal('localStorage', fakeStorage({ [THEME_STORAGE_KEY]: 'light' }))

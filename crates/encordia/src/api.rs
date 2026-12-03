@@ -292,6 +292,7 @@ pub fn router(state: AppState) -> Router {
             crate::security::guard,
         ))
         .fallback(crate::front::fallback)
+        .layer(middleware::from_fn(crate::security::security_headers))
         .with_state(state)
 }
 
@@ -15562,6 +15563,41 @@ mod tests {
                 let response = raw_response(&router, method, uri, &headers).await;
 
                 assert!(passed_the_layer(&response), "{method} {uri} {origin:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn every_response_carries_the_security_headers_and_the_api_is_not_cached() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        for (uri, headers) in [
+            ("/api/sessions", vec![host()]),
+            ("/api/sessions", vec![host(), bearer(TEST_TOKEN)]),
+            ("/", vec![host()]),
+            ("/no/such/page", vec![host()]),
+        ] {
+            let response = raw_response(&router, "GET", uri, &headers).await;
+            let get = |name: &str| {
+                response
+                    .headers()
+                    .get(name)
+                    .unwrap_or_else(|| panic!("{uri}: no {name}"))
+                    .to_str()
+                    .unwrap()
+                    .to_string()
+            };
+
+            let csp = get("content-security-policy");
+            assert!(csp.contains("script-src 'self';"), "{uri}: {csp}");
+            assert!(!csp.contains("script-src 'self' 'unsafe"), "{uri}: {csp}");
+            assert!(csp.contains("frame-ancestors 'none'"), "{uri}: {csp}");
+            assert_eq!(get("x-content-type-options"), "nosniff", "{uri}");
+            assert_eq!(get("x-frame-options"), "DENY", "{uri}");
+            assert_eq!(get("referrer-policy"), "no-referrer", "{uri}");
+            if uri.starts_with("/api/") {
+                assert_eq!(get("cache-control"), "no-store", "{uri}");
             }
         }
     }

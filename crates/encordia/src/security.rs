@@ -36,6 +36,44 @@ pub(crate) async fn guard(State(state): State<AppState>, request: Request, next:
     next.run(request).await
 }
 
+/// What the browser may load and where it may connect. The page holds a
+/// shell (Terminals), so nothing from elsewhere runs in it (`script-src
+/// 'self'`: no inline script), it cannot be framed (`frame-ancestors`) and it
+/// talks only to its own origin, WebSocket included. `style-src` allows
+/// inline styles: React sets `style` attributes.
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; \
+     script-src 'self'; \
+     style-src 'self' 'unsafe-inline'; \
+     img-src 'self' data:; \
+     font-src 'self'; \
+     connect-src 'self' ws://127.0.0.1:* ws://localhost:*; \
+     base-uri 'none'; \
+     form-action 'none'; \
+     frame-ancestors 'none'";
+
+/// Middleware over the whole router (API and front): the security headers
+/// every response carries, and `Cache-Control: no-store` on `/api` so
+/// session data is not kept by the browser's cache. A header a handler set
+/// itself is kept.
+pub(crate) async fn security_headers(request: Request, next: Next) -> Response {
+    let is_api = request.uri().path().starts_with("/api/");
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    let mut set = |name: header::HeaderName, value: &'static str| {
+        headers
+            .entry(name)
+            .or_insert(header::HeaderValue::from_static(value));
+    };
+    set(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY);
+    set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    set(header::X_FRAME_OPTIONS, "DENY");
+    set(header::REFERRER_POLICY, "no-referrer");
+    if is_api {
+        set(header::CACHE_CONTROL, "no-store");
+    }
+    response
+}
+
 /// `Host` (or, for an HTTP/2 request, the URI's authority) is
 /// `127.0.0.1:<port>` or `localhost:<port>`.
 fn host_is_expected(request: &Request, port: u16) -> bool {

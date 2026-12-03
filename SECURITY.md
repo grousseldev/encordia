@@ -23,6 +23,13 @@ Encordia is a local tool, but it handles sensitive things. These are in scope:
 - **Access to `serve`**: it listens on `127.0.0.1` only, and every `/api` route
   checks the `Host`, `Origin` and the access token. A bypass of one of these
   checks (DNS rebinding, cross-origin requests, token leak) is a vulnerability.
+- **Files on disk**: the data folder (Archive, token, worktrees) is created
+  `0700` and the Archive and its WAL files `0600` (Unix), whatever the umask;
+  an older, wider folder or Archive is tightened at the next start.
+- **Browser hardening**: every response carries a `Content-Security-Policy`
+  (no inline script, no framing, same-origin connections only),
+  `X-Content-Type-Options`, `X-Frame-Options` and `Referrer-Policy`; `/api`
+  answers are `Cache-Control: no-store`.
 - **Terminals and Workflows**: `serve` runs a shell in the browser (PTY over a
   WebSocket) and runs agent commands. Any way to reach them without the token,
   or to run something a Template or Trigger did not declare, is a vulnerability.
