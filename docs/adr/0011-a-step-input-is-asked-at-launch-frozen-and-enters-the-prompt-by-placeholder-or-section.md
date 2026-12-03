@@ -4,7 +4,7 @@ A step declares `input`, a question. The text answering it is typed when the Wor
 
 The text replaces `{{input}}` in the step's prompt (inner spaces and tabs tolerated: `{{ input }}`). When the prompt holds no placeholder, the text is added in an `## Input` section, between the step's text and the deliverables of previous steps. `input` is the only name recognised: any other `{{…}}` stays as written, and nothing else is ever substituted. A `{{input}}` in the prompt of a step that declares no `input` is a template error, so a placeholder is never sent unfilled.
 
-The frozen text is in every prompt vibetrace builds for the step, so Retry and Resume reuse the same text.
+The frozen text is in every prompt encordia builds for the step, so Retry and Resume reuse the same text.
 
 ## Considered Options
 

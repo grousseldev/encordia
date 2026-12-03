@@ -5,6 +5,10 @@ sont dans `docs/architecture.md`, le besoin dans `docs/besoin-fonctionnel.md`.
 Une nouvelle idée s'ajoute avec la skill `roadmap-idea`
 (`.agents/skills/roadmap-idea/SKILL.md`).
 
+> Note : le projet s'appelait `vibetrace` avant Encordia. Les jalons terminés
+> gardent l'ancien nom (commandes, chemins `.vibetrace/`) tel qu'il était à
+> l'époque. Voir « Switching over from vibetrace » dans `docs/guide.md`.
+
 ## Conventions
 - Un jalon garde son numéro pour toujours : le code, le README, les ADR et les issues y font référence (« milestone 2 »). On ne renumérote jamais.
 - Un jalon inséré entre deux autres prend le numéro du précédent suivi de `bis`, puis `ter`, `quater` (ex. `0 bis` entre 0 et 1). Un jalon ajouté après le dernier prend le numéro suivant.

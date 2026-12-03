@@ -2,7 +2,7 @@
 
 The deliverable of every step and every Item is the content, between a line `<deliverable>` and a line `</deliverable>`, of the last Marked reply of the main agent of its current session. The tags are exact (lowercase) and alone on their line; within a Reply the first opening line and the last closing line after it delimit the content, which is kept as written without the tags and without the blank lines at its start and end. An opening tag with no closing one, or a blank content, does not make a deliverable. Unmarked Replies after a Marked reply do not overwrite it.
 
-vibetrace announces the convention in every prompt it builds (first run, each Item, Retry, a Resume that runs a killed step again, an interactive step's Terminal opened on its prompt) and applies the rule with no fallback on the last Reply. The extraction is one pure function of `vibetrace-core` (`execution::deliverable`), used by the engine and the API; the front holds no deliverable rule.
+encordia announces the convention in every prompt it builds (first run, each Item, Retry, a Resume that runs a killed step again, an interactive step's Terminal opened on its prompt) and applies the rule with no fallback on the last Reply. The extraction is one pure function of `encordia-core` (`execution::deliverable`), used by the engine and the API; the front holds no deliverable rule.
 
 This replaces the "last Reply" rule of ADRs 0008 and 0009, which are left as written. The rest of ADR 0009 holds: an interactive step ends when the user says so and has no gate.
 

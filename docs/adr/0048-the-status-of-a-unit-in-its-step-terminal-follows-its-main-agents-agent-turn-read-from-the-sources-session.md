@@ -1,11 +1,11 @@
 # The status of a unit in its Step terminal follows its Main agent's Agent turn, read from the Source's session
 
-A unit in its Step terminal (an interactive step, an interactive item, a Takeover, a Terminal reopened by "Reopen terminal") has been `waiting` for the user from the moment its Terminal opened until "Step done" (ADR 0009), even while the agent worked on the step's prompt for twenty minutes. The user could not tell from vibetrace whether the agent worked or waited for them, the Workflow was shown `waiting` the whole time, and the "user" cause of the Waiting time (ADR 0019) counted the agent's own work as time spent waiting for the user. Yet the three Sources already write, in their own session, when each Agent turn ends; the adapters threw that fact away (spec #424, milestone 6o, which corrects 6b).
+A unit in its Step terminal (an interactive step, an interactive item, a Takeover, a Terminal reopened by "Reopen terminal") has been `waiting` for the user from the moment its Terminal opened until "Step done" (ADR 0009), even while the agent worked on the step's prompt for twenty minutes. The user could not tell from encordia whether the agent worked or waited for them, the Workflow was shown `waiting` the whole time, and the "user" cause of the Waiting time (ADR 0019) counted the agent's own work as time spent waiting for the user. Yet the three Sources already write, in their own session, when each Agent turn ends; the adapters threw that fact away (spec #424, milestone 6o, which corrects 6b).
 
 ## Decision
 
 - **A unit in its Step terminal is `running` during the Agent turn of its Main agent and `waiting` (for the user) once that turn has ended.** It alternates as the user and the agent talk. No new Step status is added; autonomous steps do not change.
-- **The signal is a fact the Source writes in its own session**, read by each adapter into the common model as `Agent.turn` (`in_progress`, `ended`, or unknown) with one pure "last fact of the agent decides" rule in `vibetrace-core`, then handed to the engine in memory with the Session change. The facts, per Source:
+- **The signal is a fact the Source writes in its own session**, read by each adapter into the common model as `Agent.turn` (`in_progress`, `ended`, or unknown) with one pure "last fact of the agent decides" rule in `encordia-core`, then handed to the engine in memory with the Session change. The facts, per Source:
 
   | Source | End of an Agent turn | Turn still in progress |
   |---|---|---|
@@ -31,7 +31,7 @@ A unit in its Step terminal (an interactive step, an interactive item, a Takeove
 - A unit and its Workflow alternate `running` ↔ `waiting`.
 - The Status history has one row per switch.
 - The "user" Waiting time no longer counts the agent's work, with no recomputation of the past (amends ADR 0019): a past Workflow keeps its single "user" interval.
-- The step still ends with "Step done": vibetrace now knows a turn has ended, still not that the step is finished (amends ADR 0009 without replacing it).
+- The step still ends with "Step done": encordia now knows a turn has ended, still not that the step is finished (amends ADR 0009 without replacing it).
 - The delay comes from Watching (about 2 s).
 - A change of a Source's format brings back the 6b behaviour.
 - The rules "the unit is in its Step terminal", the priority of `resume_action` and the exclusion of such a unit from Conflict resolution follow from it.

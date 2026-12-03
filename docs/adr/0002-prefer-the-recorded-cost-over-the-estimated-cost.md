@@ -1,6 +1,6 @@
 # Prefer the recorded cost over the estimated cost
 
-vibetrace never hard-codes model prices and estimates cost from the LiteLLM table. oh-my-pi already writes a cost for every LLM call, computed from its own model catalog. For an agent, vibetrace shows the recorded cost when the source wrote one for every billed LLM call, and falls back to the estimated cost otherwise. The source knows which model and tier it actually billed, including mid-session model switches, while LiteLLM keys often don't match the source's model ids.
+encordia never hard-codes model prices and estimates cost from the LiteLLM table. oh-my-pi already writes a cost for every LLM call, computed from its own model catalog. For an agent, encordia shows the recorded cost when the source wrote one for every billed LLM call, and falls back to the estimated cost otherwise. The source knows which model and tier it actually billed, including mid-session model switches, while LiteLLM keys often don't match the source's model ids.
 
 ## Considered Options
 

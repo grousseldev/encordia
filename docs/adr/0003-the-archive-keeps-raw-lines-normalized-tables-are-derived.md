@@ -1,6 +1,6 @@
 # The archive keeps raw lines; normalized tables are derived
 
-Sources delete their own session files (Claude Code drops transcripts after `cleanupPeriodDays`, 30 days by default), while vibetrace must keep every session without limit. So the SQLite store is an archive, not a rebuildable index: it stores every raw line of every session file it reads, and those raw lines are the source of truth. The normalized tables (sessions, agents, tool calls, parse issues) are derived from the raw lines and can be dropped and rebuilt by re-parsing the archive, without the original files.
+Sources delete their own session files (Claude Code drops transcripts after `cleanupPeriodDays`, 30 days by default), while encordia must keep every session without limit. So the SQLite store is an archive, not a rebuildable index: it stores every raw line of every session file it reads, and those raw lines are the source of truth. The normalized tables (sessions, agents, tool calls, parse issues) are derived from the raw lines and can be dropped and rebuilt by re-parsing the archive, without the original files.
 
 ## Considered Options
 

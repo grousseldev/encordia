@@ -2,7 +2,7 @@
 
 It closes #16.
 
-An agent's **Active time** is the time during which it was working: an LLM call in progress, or a Tool call waiting for its result. It is the length of the union of those intervals, so overlapping ones count once. It is computed from the session files alone, so it also covers old sessions and sessions outside any Workflow, and it replaces the first-to-last span as the duration vibetrace shows for an agent, the span staying next to it.
+An agent's **Active time** is the time during which it was working: an LLM call in progress, or a Tool call waiting for its result. It is the length of the union of those intervals, so overlapping ones count once. It is computed from the session files alone, so it also covers old sessions and sessions outside any Workflow, and it replaces the first-to-last span as the duration encordia shows for an agent, the span staying next to it.
 
 A unit's (and a Workflow's) **Waiting time** is its **Elapsed time** minus its Active time. Its causes (gate, user, queue, stopped, other) come from the **Status history**: the engine writes, for each step and item, the dated intervals it spent in each state, in the table `workflow_unit_states` (user data, ADR 0003: indexing never reads, rebuilds or deletes it).
 

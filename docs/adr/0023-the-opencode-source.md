@@ -24,4 +24,4 @@ OpenCode v2 keeps its sessions in the SQLite database `opencode.db` (milestone 9
 - The Agent graph works unchanged; project cost and Stats are not inflated by forks; a fork's Timeline starts at the fork.
 - v1-only history is invisible until OpenCode itself imports it into `session_v2`.
 - A recorded OpenCode cost has no split by token kind.
-- SQLite may touch `opencode.db-shm`; vibetrace never writes `opencode.db` nor its WAL.
+- SQLite may touch `opencode.db-shm`; encordia never writes `opencode.db` nor its WAL.

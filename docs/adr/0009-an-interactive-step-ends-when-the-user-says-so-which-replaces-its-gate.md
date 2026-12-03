@@ -1,6 +1,6 @@
 # An interactive step ends when the user says so, which replaces its gate
 
-An interactive step runs its Source's own interface in a Terminal, started with the step's prompt, model, effort and permissions. vibetrace cannot tell when an interactive Source has finished (ADR 0008), so the step ends only when the user clicks "step done" in vibetrace: its deliverable is then the last Reply of the session's main agent, read from the Archive, and the Terminal is closed. Ending the step is the user's approval of that deliverable, so an interactive step has no gate: the template validation rejects `gate: true` on an interactive step (ADR 0007). Takeover follows the same rule: an autonomous step that failed or waits for its gate is resumed in a Terminal, becomes a step the user ends by hand, and ending it approves it.
+An interactive step runs its Source's own interface in a Terminal, started with the step's prompt, model, effort and permissions. encordia cannot tell when an interactive Source has finished (ADR 0008), so the step ends only when the user clicks "step done" in encordia: its deliverable is then the last Reply of the session's main agent, read from the Archive, and the Terminal is closed. Ending the step is the user's approval of that deliverable, so an interactive step has no gate: the template validation rejects `gate: true` on an interactive step (ADR 0007). Takeover follows the same rule: an autonomous step that failed or waits for its gate is resumed in a Terminal, becomes a step the user ends by hand, and ending it approves it.
 
 ## Considered Options
 
@@ -10,7 +10,7 @@ An interactive step runs its Source's own interface in a Terminal, started with 
 
 ## Consequences
 
-- The user can click "step done" while the agent is still mid-turn: the deliverable is then the previous Reply. vibetrace shows a live preview of the last Reply next to the button instead of guarding the action.
+- The user can click "step done" while the agent is still mid-turn: the deliverable is then the previous Reply. encordia shows a live preview of the last Reply next to the button instead of guarding the action.
 - This repository's `feature.yaml` drops `gate` from its interactive steps.
 
 Amended by [ADR 0048](0048-the-status-of-a-unit-in-its-step-terminal-follows-its-main-agents-agent-turn-read-from-the-sources-session.md): a unit in its Step terminal is `running` during its Main agent's Agent turn and `waiting` for the user once it has ended; "Step done" is still how the step ends.

@@ -2,7 +2,7 @@
 
 A template declares at its top level the **Workflow inputs** it asks for at launch, `inputs:`, a list of entries with an `id` and a `question`. The Run box asks each question once, before the Step inputs. Each text is required and non-blank, and frozen in the Archive with the Workflow (schema v16, `workflows.inputs`): a Retry or a Resume reuses the same texts, a `serve` restart included, and a different text means a new Workflow.
 
-A Workflow input is text, never interpreted by vibetrace: a `branch` input is handed to the agents, never a checkout, a worktree or a `cwd`.
+A Workflow input is text, never interpreted by encordia: a `branch` input is handed to the agents, never a checkout, a worktree or a `cwd`.
 
 `{{id}}` is replaced in the steps' `prompt`s only, never in `deliverable`, the items' prompts or the skills. The replacement is one pass over the prompt together with `{{input}}` (ADR 0011): an inserted text is never read again, so a text that holds `{{branch}}` stays as typed. A Workflow input has no fallback section: a prompt that does not use it does not get it.
 
@@ -10,7 +10,7 @@ The placeholder keeps ADR 0011's syntax (`{{`, optional spaces or tabs, a name, 
 
 `input` is a reserved id, so `{{input}}` keeps meaning the Step input. Input ids and step ids are separate namespaces.
 
-The Step input is kept, and deprecated: `template check` and the template page report a **Template warning** on every step that uses it, and the `vibetrace-template` skill moves authors to `inputs`. Nothing is ever refused because of it: a template with warnings only is valid, launches, retries and resumes as before.
+The Step input is kept, and deprecated: `template check` and the template page report a **Template warning** on every step that uses it, and the `encordia-template` skill moves authors to `inputs`. Nothing is ever refused because of it: a template with warnings only is valid, launches, retries and resumes as before.
 
 This amends ADR 0011 without superseding it.
 
@@ -20,7 +20,7 @@ This amends ADR 0011 without superseding it.
 2. A complete cut-over to `inputs`, with no Step input: the frozen-template read path stays anyway, and every template's series would break.
 3. A step `input` as a shorthand for `inputs`: two syntaxes for one concept.
 4. Optional inputs, or inputs with a default: they need a rendering of the empty placeholder.
-5. Typed inputs, or inputs vibetrace interprets (a branch checkout).
+5. Typed inputs, or inputs encordia interprets (a branch checkout).
 6. A one-line or several-lines field choice declared by the template.
 7. An unknown `{{x}}` left as written: a typo would pass silently.
 8. An error for every `{{…}}`: no literal would be possible without an escape.

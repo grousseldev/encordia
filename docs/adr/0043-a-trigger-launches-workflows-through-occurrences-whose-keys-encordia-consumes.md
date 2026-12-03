@@ -1,11 +1,11 @@
-# A Trigger launches Workflows through Occurrences whose keys vibetrace consumes
+# A Trigger launches Workflows through Occurrences whose keys encordia consumes
 
 A Trigger (spec #387, milestone 10) launches a Workflow when a condition holds, without anyone clicking Run. Whatever the condition (a cron due time, the end of a Workflow, a command's result, what an agent finds), a check yields **Occurrences**: a key that identifies one thing for good, an optional **Subject** (what it is about: a pull request, the Workflow that ended) and values for the markers. Deciding what to launch from them must not depend on the kind, and must not rest on a model, which could forget or repeat.
 
 ## Decision
 
-- **Every kind yields `{key, subject?, values}`, and vibetrace deduplicates, never the model.** Once a key is consumed, its Occurrence never launches again. Consumed keys are kept forever (Archive schema v19).
-- **A Firing is what vibetrace decided for one Occurrence: `launched`, `deferred` or `refused`.** The decision is the pure `vibetrace_core::firing::decide`: it takes the Occurrences left after the consumed keys are dropped, the Occurrences already pending in the Archive and the Subjects of the trigger's Workflows that are `running` or `waiting`.
+- **Every kind yields `{key, subject?, values}`, and encordia deduplicates, never the model.** Once a key is consumed, its Occurrence never launches again. Consumed keys are kept forever (Archive schema v19).
+- **A Firing is what encordia decided for one Occurrence: `launched`, `deferred` or `refused`.** The decision is the pure `encordia_core::firing::decide`: it takes the Occurrences left after the consumed keys are dropped, the Occurrences already pending in the Archive and the Subjects of the trigger's Workflows that are `running` or `waiting`.
 - **At most one Workflow of a trigger is running or waiting per Subject.** An Occurrence with no Subject is a group of its own. `stopped`, `failed`, `done` and `cancelled` Workflows do not block: a stopped Workflow is the user's to resume or cancel, and a failed one has its own Retry.
 - **A deferral keeps the key unconsumed and the Occurrence pending in the Archive.** A `deferred` Firing is recorded the first time only, not at every check. Pending Occurrences are retried at every Workflow change, so as soon as the blocking Workflow leaves `running` and `waiting`.
 - **One launch consumes every pending key of its Subject, with the values of the most recent Occurrence.** The Occurrences that arrived while a Workflow ran are handled by one later Workflow, not one each. The Workflow, its Firing, the consumed keys and the pending entries dropped are written in one transaction.
@@ -24,7 +24,7 @@ A Trigger (spec #387, milestone 10) launches a Workflow when a condition holds, 
 5. Catching up the due times missed while `serve` was off: rejected, a night of cron due times would launch at once on start.
 6. Refusing templates with gates or interactive steps: rejected, a Workflow that waits for the user is a legitimate end of an unattended chain.
 7. Recording every refusal: rejected, a failure that lasts would write a Firing at every check.
-8. **Chosen**: keys vibetrace consumes, deferral by Subject with a pending queue, one launch per Subject, one refusal record per reason.
+8. **Chosen**: keys encordia consumes, deferral by Subject with a pending queue, one launch per Subject, one refusal record per reason.
 
 ## Consequences
 

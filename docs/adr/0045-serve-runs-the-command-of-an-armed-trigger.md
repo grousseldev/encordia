@@ -5,7 +5,7 @@ A `command` Trigger (spec #387, milestone 10b, tickets #400 and #401) runs a pro
 ## Decision
 
 - The invariant becomes "the server launches the Sources, `git`, and the commands of the Triggers the user armed".
-- A command is `run: [program, arg...]`, one argument per value: argv only, vibetrace never runs a shell. A user who wants one writes `sh -c` explicitly, and arms that text.
+- A command is `run: [program, arg...]`, one argument per value: argv only, encordia never runs a shell. A user who wants one writes `sh -c` explicitly, and arms that text.
 - The program is looked up on `serve`'s `PATH` at each check, or taken as a path relative to the project root when it holds a `/`. A script of the repository named in `run` (the program when it holds a `/`, or any other word that names a file inside the repository) is one of the texts of the Arming (role `script`, path relative to the repository), so a changed script makes the trigger "needs review" and nothing runs until it is armed again. A file that is not text, or that is outside the repository, is not covered.
 - It runs in the project root, with `serve`'s environment (`PWD` set to the root), its stdin closed and a process group of its own. Its stdout and its stderr are read up to 64 KiB each; the rest is drained and dropped so that a chatty command never blocks on a full pipe.
 - A check has a timeout, 60 s by default and 10 min at most (`timeout`, 1 s at least), and `every` is 1 min at least. Past the timeout the process group gets `SIGTERM`, then `SIGKILL` 3 s later if any process of it is left. The same happens when the trigger is disarmed or armed again, when the Trigger pause is turned on and when `serve` stops: a check in progress never outlives them.
@@ -17,7 +17,7 @@ A `command` Trigger (spec #387, milestone 10b, tickets #400 and #401) runs a pro
 
 ## Considered Options
 
-1. Built-in kinds only (no command): rejected, every detector (a test suite, a `gh api` query) would need its own kind in vibetrace.
+1. Built-in kinds only (no command): rejected, every detector (a test suite, a `gh api` query) would need its own kind in encordia.
 2. An external "fire now" API that the user's own cron or script calls: rejected, it would add an inbound call (out of scope, spec #387), and it would not be covered by the Arming nor by the Trigger pause.
 3. **Chosen**: `serve` runs the armed command itself, argv only.
 

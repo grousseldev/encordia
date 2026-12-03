@@ -1,6 +1,6 @@
 # The Subscription is shown per Source, not per account; the account is read with each measurement
 
-vibetrace shows one Subscription per Tracked Source. The account (email, organization, type) is read with each measurement (the cache's `oauthAccount`, the provider's profile once per new token) and shown next to the gauges.
+encordia shows one Subscription per Tracked Source. The account (email, organization, type) is read with each measurement (the cache's `oauthAccount`, the provider's profile once per new token) and shown next to the gauges.
 
 ## Considered Options
 
