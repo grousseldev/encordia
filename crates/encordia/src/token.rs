@@ -50,7 +50,8 @@ pub fn rotate(path: &Path) -> Result<()> {
 
 fn create_parent(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        crate::private_fs::ensure_private_dir(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
     }
     Ok(())
 }

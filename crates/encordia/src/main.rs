@@ -12,6 +12,7 @@ mod launch;
 #[cfg(test)]
 mod opencode_store;
 mod prices;
+mod private_fs;
 mod project;
 mod repository;
 mod security;
@@ -319,16 +320,24 @@ fn load_prices(path: &PathBuf) -> Result<PriceTable> {
 /// given, else `<data dir>/encordia/encordia.db`, its parent directory
 /// created if missing.
 fn resolve_db_path(db: Option<PathBuf>) -> Result<PathBuf> {
-    let db_path = match db {
-        Some(path) => path,
+    // The default folder holds the Archive (raw session lines), the token
+    // and the worktrees: owner-only. A folder the user chose with `--db` is
+    // theirs, left as it is (the Archive file itself is `0600` either way).
+    let (db_path, default_folder) = match db {
+        Some(path) => (path, false),
         None => {
             let data_dir = dirs::data_dir()
                 .context("no standard data directory on this system; pass --db <path>")?;
-            data_dir.join("encordia").join("encordia.db")
+            (data_dir.join("encordia").join("encordia.db"), true)
         }
     };
     if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        let created = if default_folder {
+            private_fs::ensure_private_dir(parent)
+        } else {
+            fs::create_dir_all(parent)
+        };
+        created.with_context(|| format!("creating {}", parent.display()))?;
     }
     Ok(db_path)
 }
@@ -504,6 +513,8 @@ async fn run_serve(
     let encordia_dir = dirs::data_dir()
         .context("no standard data directory on this system")?
         .join("encordia");
+    private_fs::ensure_private_dir(&encordia_dir)
+        .with_context(|| format!("securing {}", encordia_dir.display()))?;
     let worktree_root = encordia_dir.join("worktrees");
     let session_worktree_root = encordia_dir.join("session-worktrees");
     let workflow_worktree_root = encordia_dir.join("workflow-worktrees");

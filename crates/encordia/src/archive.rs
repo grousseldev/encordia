@@ -126,10 +126,16 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// wrote it) is a hard error naming the file and both versions, instead
 /// of reading or writing a file this build cannot understand.
 pub fn open(path: &Path) -> Result<Connection> {
+    // The Archive holds raw session lines: owner-only from its creation on,
+    // so the `-wal` and `-shm` files SQLite derives from it are too.
+    crate::private_fs::create_private_file(path)
+        .with_context(|| format!("creating archive {}", path.display()))?;
     let mut conn =
         Connection::open(path).with_context(|| format!("opening archive {}", path.display()))?;
     conn.pragma_update(None, "journal_mode", "WAL")
         .with_context(|| format!("enabling WAL mode on {}", path.display()))?;
+    restrict_archive_files(path)
+        .with_context(|| format!("restricting the permissions of {}", path.display()))?;
     conn.busy_timeout(BUSY_TIMEOUT)
         .with_context(|| format!("setting the busy timeout on {}", path.display()))?;
 
@@ -151,6 +157,17 @@ pub fn open(path: &Path) -> Result<Connection> {
         );
     }
     Ok(conn)
+}
+
+/// Makes the Archive and its WAL side files `0600` (Unix), also those of an
+/// Archive an earlier version created with the user's umask.
+fn restrict_archive_files(path: &Path) -> std::io::Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        crate::private_fs::restrict_file(Path::new(&file))?;
+    }
+    Ok(())
 }
 
 /// Runs every migration from `from_version` up to [`SCHEMA_VERSION`] and
@@ -4807,6 +4824,27 @@ mod tests {
     use crate::opencode_store::{FIXTURE_SESSION_IDS, OpenCodeStore};
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_archive_and_its_wal_files_are_owner_only_whatever_the_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("encordia.db");
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        let conn = open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS probe (x); INSERT INTO probe VALUES (1);")
+            .unwrap();
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&temp.path().join("encordia.db-wal")), 0o600);
+        drop(conn);
+
+        // An Archive an earlier version created with a wider mode is tightened.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        drop(open(&path).unwrap());
+        assert_eq!(mode(&path), 0o600);
+    }
 
     #[test]
     fn empty_content_round_trips_to_no_lines() {
