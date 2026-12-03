@@ -87,15 +87,23 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "Releasing $tag ($current -> $version) on top of $GITHUB_SHA"
-      - name: refuse a commit whose checks failed
+      - name: refuse a commit whose CI did not pass
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          failed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" --paginate \
-            --jq '.check_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name')
-          if [ -n "$failed" ]; then
-            echo "::error::checks failed on $GITHUB_SHA:"
-            echo "$failed"
+          # Only the jobs of ci.yml count: other check runs on the commit
+          # (Dependabot's own, for example) say nothing about the code.
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" --paginate \
+            --jq '.check_runs[] | select(.name | test("^(rust|web|audit)( |$)")) | "\(.name)\t\(.status)\t\(.conclusion)"')
+          echo "$runs"
+          if [ -z "$runs" ]; then
+            echo "::error::no CI check found on $GITHUB_SHA: wait for the CI to start"
+            exit 1
+          fi
+          bad=$(echo "$runs" | awk -F'\t' '$2 != "completed" || ($3 != "success" && $3 != "skipped")')
+          if [ -n "$bad" ]; then
+            echo "::error::the CI of $GITHUB_SHA is not green (name, status, conclusion):"
+            echo "$bad"
             exit 1
           fi
       - name: write the version bump as a patch
