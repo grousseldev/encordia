@@ -8,9 +8,12 @@ name: Release
 #
 # The version is `version` when given, else the one in Cargo.toml bumped by
 # `bump`. A version with a suffix (`1.2.0-rc.1`) is published as a
-# pre-release. The commit is pushed with the workflow's own token: a branch
-# protection on main that requires pull requests refuses it (allow the
-# `github-actions[bot]` to bypass it, or use a token that can push).
+# pre-release. The commit is pushed with the `RELEASE_TOKEN` secret (a
+# fine-grained token with `Contents: Read and write` on this repository, or
+# a GitHub App token), not with the workflow's own token, which a branch
+# protection on main that requires pull requests would refuse: the owner of
+# that token must be in the bypass list of the ruleset. A push made with it
+# also runs the CI on the release commit.
 on:
   workflow_dispatch:
     inputs:
@@ -194,6 +197,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+          token: ${{ secrets.RELEASE_TOKEN }}
       - name: main has not moved since the builds started
         run: |
           if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then

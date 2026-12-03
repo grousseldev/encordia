@@ -154,8 +154,9 @@ build succeeded does it commit `chore(release): v<version>` (the bump of
 `encordia-v<version>-<target>.tar.gz` and their `.sha256` in a GitHub Release.
 If `main` moved on since the run started, nothing is committed or published:
 run it again. A version with a suffix (`1.2.0-rc.1`) is a pre-release. The
-commit is pushed with the workflow's token, so a branch protection requiring
-pull requests on `main` must let `github-actions[bot]` bypass it.
+commit is pushed with the `RELEASE_TOKEN` repository secret (a fine-grained
+token with `Contents: Read and write`, or a GitHub App token), so that a branch
+protection requiring pull requests on `main` can let its owner bypass it.
 
 **Update.** `git pull`, then run `scripts/install.sh` again. Your Archive and
 access token are kept.
