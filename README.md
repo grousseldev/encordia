@@ -101,6 +101,9 @@ the [guide](docs/guide.md#quick-start).
 - [Architecture](docs/architecture.md), [decisions (ADR)](docs/adr/) and
   [glossary](CONTEXT.md).
 - AI agents working on the code: [`CLAUDE.md`](CLAUDE.md).
+- Project: [contributing](CONTRIBUTING.md), [security policy](SECURITY.md),
+  [code of conduct](CODE_OF_CONDUCT.md), [third-party notices](NOTICE.md).
+  Some design notes (`docs/architecture.md`, `docs/roadmap.md`, ...) are in French.
 
 ## Development
 

@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest an idea or an improvement
+labels: [needs-triage]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What need are you trying to meet?
+      description: Describe the situation and what is hard today, before any solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to see?
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: markdown
+    attributes:
+      value: See [`docs/roadmap.md`](../blob/main/docs/roadmap.md) for what is already planned.

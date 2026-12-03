@@ -1,0 +1,47 @@
+name: Bug report
+description: Something does not work as documented
+labels: [needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste real agent transcripts or tokens: they may contain secrets.
+        For a security problem, use the private reporting in the Security tab instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Encordia version
+      description: Output of `encordia --version`
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and browser
+      placeholder: macOS 15, Firefox 130
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Source involved
+      multiple: true
+      options: [Claude Code, oh-my-pi, OpenCode, None / not applicable]
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Output with `RUST_LOG=debug`, with paths and secrets removed.
+      render: text
