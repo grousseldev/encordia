@@ -7,6 +7,11 @@ version = "1.0.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
+authors = ["grousseldev"]
+repository = "https://github.com/grousseldev/encordia"
+homepage = "https://github.com/grousseldev/encordia"
+readme = "README.md"
+publish = false
 description = "Local observability for AI-assisted dev workflows: watch your coding agents and subagents as a live graph."
 keywords = ["ai", "agents", "observability", "claude-code", "tracing"]
 
