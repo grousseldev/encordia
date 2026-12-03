@@ -17111,10 +17111,12 @@ impl Setup {
 
 /// A Workflow of one step that hangs, then stopped by the user.
 async fn stopped_workflow(setup: &Setup) -> i64 {
+    // Counted before the run: the fake may record its pid before `run` returns.
+    let already_hung = setup.hung_pids().len();
     let id = setup
         .run(&[step_with("hang", "omp", "do it FAKE_HANG", "")])
         .await;
-    setup.hanging(setup.hung_pids().len() + 1).await;
+    setup.hanging(already_hung + 1).await;
     let (status, body) = setup.stop(id).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     setup.stopped(id).await;
