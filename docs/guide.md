@@ -144,14 +144,18 @@ and its `.sha256`. It pushes nothing; the `publish` step pushes the commit
 and the tag and creates the GitHub Release only after your explicit go.
 
 **Releasing from GitHub.** The `Release` workflow (`.github/workflows/release.yml`)
-is started by hand from the Actions tab, on `main`. It reads the version in
-`[workspace.package]` of `Cargo.toml` (bump and commit it first), refuses a
-tag that already exists or a commit whose checks failed, builds the front and
-the binary for macOS (arm64, x86_64) and Linux (x86_64, arm64), then tags the
-commit it was started on and publishes the four
+is started by hand from the Actions tab, on `main`, with a `bump` (`patch`,
+`minor` or `major`) or an exact `version`. It computes the next version from
+`[workspace.package]` of `Cargo.toml`, refuses a tag that already exists or a
+commit whose checks failed, and builds the front and the binary with that
+version for macOS (arm64, x86_64) and Linux (x86_64, arm64). Only when every
+build succeeded does it commit `chore(release): v<version>` (the bump of
+`Cargo.toml` and `Cargo.lock`) on `main`, tag that commit and publish the four
 `encordia-v<version>-<target>.tar.gz` and their `.sha256` in a GitHub Release.
-Nothing is tagged or published unless every build succeeded. A version with a
-suffix (`1.2.0-rc.1`) is published as a pre-release.
+If `main` moved on since the run started, nothing is committed or published:
+run it again. A version with a suffix (`1.2.0-rc.1`) is a pre-release. The
+commit is pushed with the workflow's token, so a branch protection requiring
+pull requests on `main` must let `github-actions[bot]` bypass it.
 
 **Update.** `git pull`, then run `scripts/install.sh` again. Your Archive and
 access token are kept.
