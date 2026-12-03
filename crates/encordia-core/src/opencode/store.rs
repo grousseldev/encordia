@@ -242,7 +242,7 @@ fn store_error(path: &Path, reason: impl ToString) -> SourceError {
 }
 
 fn column_names(stmt: &rusqlite::Statement) -> Vec<String> {
-    stmt.column_names().iter().map(|n| n.to_string()).collect()
+    stmt.column_names().map(|n| n.to_string()).collect()
 }
 
 /// A row as one JSON line: its table's name, then each column in table
