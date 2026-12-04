@@ -132,7 +132,7 @@ when:
       List the open pull requests ... Change nothing.
 ```
 
-`source`, `model`, `effort`, `permissions`, `skills` follow the rules of a step (OpenCode: `provider/model` with no `#`, `permissions` `default` or `all`; skills must exist). The session is always autonomous, in the project root, **outside any Workflow**, with **no `timeout`** (a check runs until its process exits; stopping `serve`, the Trigger pause and disarming kill it). The `SKILL.md` of its skills are Arming texts.
+`source` (`claude-code`, `omp`, `opencode` or `copilot`), `model`, `effort`, `permissions`, `skills` follow the rules of a step (Copilot CLI: free `model`, any Permissions; OpenCode: `provider/model` with no `#`, `permissions` `default` or `all`; skills must exist). The session is always autonomous, in the project root, **outside any Workflow**, with **no `timeout`** (a check runs until its process exits; stopping `serve`, the Trigger pause and disarming kill it). The `SKILL.md` of its skills are Arming texts.
 
 encordia appends to the `prompt` by itself: the path of each skill, the deliverable instruction, the format of the `occurrences` block, the declared `values`. The keys already consumed are never sent to the agent: deduplication is encordia's. So the prompt says only **what to look for, how to decide, what not to touch, and how to build the key, the Subject and the values**. It never describes the block syntax. The agent answers with one fenced `occurrences` block in its deliverable, one JSON line each; an empty block means nothing found. A non-zero exit, no Marked reply, no block, several blocks and a bad line are Trigger check failures (good lines still count).
 

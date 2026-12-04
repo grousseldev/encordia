@@ -1,0 +1,30 @@
+# A Copilot CLI step runs `copilot --prompt=` on a session id encordia chooses
+
+Milestone 12c makes Copilot CLI a Source a Workflow step can run on, after 12a (observation, [ADR 0054](0054-copilot-cli-is-read-from-its-events-jsonl-never-from-session-store-db-copilot-chat-in-vs-code-is-excluded.md)) and 12b (Terminal). Copilot CLI has a non-interactive mode, a `--session-id` flag that gives a new session the id the caller chose, and a `--resume=<id>` flag. Its deliverable, Step diff and Step cost are read from the session's `events.jsonl` through the 12a adapter, so the engine only has to launch it and read how it failed.
+
+## Decision
+
+- An autonomous step runs `copilot --prompt=<prompt> --session-id <uuid> --model <model> --reasoning-effort <effort> --no-ask-user --no-color --output-format json --trust-folder [permissions]` in the unit's directory, one argument per flag and per value, never through a shell, nothing on stdin (`args::copilot_step_args`).
+- The session id is a UUID v4 chosen by encordia for every new session (first run, Retry, Resume of a killed step, each item). The step is linked to its session from that id before the process starts. A Conflict resolution keeps the item's session (ADR 0028).
+- Permissions: `default` passes no flag, `edits` passes `--allow-tool=write`, `all` passes `--allow-all`. The three are accepted for autonomous and interactive steps.
+- A refused gate resumes the same session: `copilot --resume=<id> --prompt=<comment>` with the same model, effort, non-interactive flags and Permissions (`args::copilot_resume_args`).
+- An Effort Copilot CLI refuses follows the [ADR 0027](0027-an-effort-opencode-does-not-know-falls-back-to-the-models-default-configuration-with-a-step-warning.md) rule: when a run exits non-zero and the last JSON error line of its stdout says the reasoning effort is not supported (`args::is_copilot_effort_unsupported`), encordia runs the unit once more on the same session without `--reasoning-effort` and writes a Step warning. Any other failure fails the step, with that error line's message as its reason, else the exit status.
+- An interactive step opens its Terminal on `copilot -i <prompt> --session-id <uuid> --model ... --reasoning-effort ...`; a Takeover and Reopen terminal run `copilot --resume=<id>` with the step's model, effort and Permissions and no prompt.
+- `model` is free text (`auto` accepted), `effort` stays required.
+
+## Considered Options
+
+- Prompt on stdin or as an argument: an argument (chosen), as `--prompt=<text>`, never `-p <text>`, so a prompt or a comment that starts with `-` is never read as a flag.
+- Session id read afterwards or chosen by encordia: chosen by encordia, so that the step is linked to its own session before the process starts, even when several sessions run in one project.
+- No `--trust-folder` or `--trust-folder`: `--trust-folder` on an autonomous run, which has nobody to answer Copilot CLI's folder trust prompt.
+- `--allow-all-tools` alone or `--allow-all`: `--allow-all`, which also allows the paths and URLs a step that runs commands needs.
+- `edits` refused (as for OpenCode) or mapped: `--allow-tool=write`, the narrowest flag that lets a step write files.
+
+## Consequences
+
+- No piped stdin for Copilot CLI.
+- An autonomous `default` step can neither write a file nor run a shell command, and an autonomous `edits` step cannot run a shell command, since nobody can approve them.
+- The repository's own configuration (hooks, MCP servers) is trusted during an autonomous step.
+- The failure reason and the effort fallback depend on Copilot CLI's JSON output and message, read tolerantly (an unknown or broken line is ignored): if they change, the step fails with the exit status.
+- `effort: max` is passed as is; if Copilot CLI refuses it, the fallback applies like for any other Effort.
+- The Step warning (ADR 0027) is reused as is.

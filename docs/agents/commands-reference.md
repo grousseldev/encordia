@@ -454,8 +454,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   Launched session with the model as typed and the Session name; an unknown
   Source stays `404` for a resume and `400` for a
   launch (its message names `claude-code`, `omp`, `opencode` and `copilot`;
-  `find_source` knows the four Sources, and `template check` still refuses
-  `source: copilot`, 12c). A launch or resume with `source: "copilot"`
+  `find_source` knows the four Sources). A launch or resume with `source: "copilot"`
   (milestone 12b, ADR 0056, spec #531) works as for the other Sources (model
   and name validation `400`, the `cwd` whitelist, `422` for a missing `copilot`
   program (`TerminalConfig.copilot_program`) or directory, a step's session
@@ -470,10 +469,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   state file (`~/.copilot/open-sessions-state.json` is never read): it follows
   only that session, and a session begun there with `/new`, `/fork` or
   `/resume` is an observed session, not a Launched one. The web
-  follows (tickets #254 and #265): the ts-rs override of `TerminalRow.source`
-  is `"claude-code" | "omp" | "opencode" | "copilot"`, that of
-  `WorkflowSession.source` stays `"claude-code" | "omp" | "opencode"` (Copilot
-  CLI steps are 12c);
+  follows (tickets #254 and #265): the ts-rs overrides of `TerminalRow.source`
+  and `WorkflowSession.source` are both
+  `"claude-code" | "omp" | "opencode" | "copilot"` (a Copilot CLI step is milestone 12c);
   `sourceLabel` (`web/src/lib/terminal.ts`) is the one display-name rule
   (`claude-code` "Claude Code", `omp` and `oh-my-pi` "oh-my-pi", `opencode`
   "OpenCode", `copilot` "Copilot CLI"), used by the session table (and so the project page), the
@@ -920,6 +918,26 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (`opencode: <message>`), never a silent fallback. Interactive `mini`
   replaces an unknown variant by itself and writes no warning. A repeated
   step's warnings live on its items.
+  An autonomous Copilot CLI step (milestone 12c, spec #535, ADR 0057) runs
+  `copilot --prompt=<prompt> --session-id <uuid> --model <model>
+  --reasoning-effort <effort> --no-ask-user --no-color --output-format json
+  --trust-folder [permission flag]` in the unit's directory, nothing on stdin
+  (`args::copilot_step_args`), `<uuid>` created by Encordia for every new
+  session (first run, Retry, Resume of a killed step, each item). `permissions`:
+  `default` no flag, `edits` `--allow-tool=write`, `all` `--allow-all`. A
+  refused gate runs `copilot --resume=<id> --prompt=<comment>` with the same
+  flags (`args::copilot_resume_args`). A run that exits non-zero with a last
+  JSON error line saying the reasoning effort is not supported
+  (`args::is_copilot_effort_unsupported`) is not a failure: it runs again once
+  on the same session without `--reasoning-effort`
+  (`args::copilot_fallback_args`) and records the Step warning `effort
+  "<effort>" is not supported by <model>: ran with the model's default
+  reasoning level`; any other failure has the message of the last error line
+  (`args::copilot_error_message`, unknown and broken lines ignored) as its
+  reason, else the exit status. The program is `WorkflowConfig.copilot_program`
+  (default `copilot`). A Conflict resolution on a Copilot CLI item resumes the
+  item's session, and an `agent` Trigger check runs on Copilot CLI with the
+  autonomous arguments.
   An interactive Copilot CLI step (milestone 12c, spec #535, ticket #540)
   opens its step Terminal as `copilot -i <prompt> --session-id <uuid> --model
   <model> --reasoning-effort <effort> [--allow-tool=write | --allow-all]` in the
@@ -932,7 +950,6 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   session. Takeover and Reopen terminal run `copilot --resume=<id> --model ...
   --reasoning-effort ...` (same Permissions flags) with no prompt
   (`args::copilot_interactive_resume_args`). All three Permissions are accepted.
-  A Copilot CLI Terminal outside a Workflow step stays refused until 12b.
   An interactive OpenCode step (milestone 9c, ADR 0026, spec #270, ticket #277)
   opens its step Terminal as `opencode mini --standalone --session <id> --model
   <provider/model>#<effort> --prompt=<prompt>` in the unit's directory
@@ -1917,7 +1934,15 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   else an error on the `model` line), an autonomous step takes `permissions:
   default|all` (`edits` is an error on the `permissions` line naming both) and
   an interactive one `default` only (one error, also for `edits`); `effort`
-  stays required. The web names the
+  stays required. `source: copilot` is a valid step Source too (milestone 12c,
+  spec #535, ADR 0057; `unknown source` lists `claude-code, omp, opencode,
+  copilot`): its `model` is any non-empty text (`auto` included, no provider
+  format; an empty one is an error on the `model` line, the only rule specific
+  to Copilot CLI), `effort` stays required with its five values, and the three
+  `permissions` are accepted for an autonomous and an interactive step. A
+  launch whose Template has a Copilot CLI step is refused with `422` when
+  `serve` does not index Copilot CLI (`--source`), with the message shape of the
+  other Sources (`Copilot CLI (steps a, b)`). The web names the
   Source with `sourceLabel` in the step panel and on the nodes of both graphs.
   `cargo test` checks every template of this repository's
   `.encordia/workflows/` (`feature-spec.yaml`, `feature-impl.yaml`,
@@ -2026,7 +2051,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (`trigger::parse_occurrences(deliverable, declared)`, built on
   `workflow::fenced_block`, the reader of the items block) is read with the
   line rules of a structured command, an empty block meaning no Occurrence.
-  A non-zero exit (`exit code <n>`, or OpenCode's last error line), no Marked
+  A non-zero exit (`exit code <n>`, or the last error line of OpenCode or Copilot CLI), no Marked
   reply, no block, several blocks, a Source this `serve` does not index and a
   bad line are Trigger check failures; the good lines still count. The manager
   (`Manager::check_tick`, `check_done`, `found_done`) runs command and agent

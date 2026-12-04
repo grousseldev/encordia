@@ -176,15 +176,15 @@ A non-empty string describing what the step must hand over to the steps after it
 
 What the step's session may do without asking, when nobody is there to answer. Come from the repository, so they are reviewed like code.
 
-| Value | `claude-code` | `omp` | `opencode` |
-|---|---|---|---|
-| `default` | no flag: the Source's own settings apply | no flag | no flag |
-| `edits` | `--permission-mode acceptEdits` | `--approval-mode write` (still refuses `bash`: a step that runs commands needs `all`) | **error** |
-| `all` | `--permission-mode bypassPermissions` | `--approval-mode yolo` | allowed on an autonomous step only |
+| Value | `claude-code` | `omp` | `opencode` | `copilot` |
+|---|---|---|---|---|
+| `default` | no flag: the Source's own settings apply | no flag | no flag | no flag (an autonomous step can neither write nor run a shell command) |
+| `edits` | `--permission-mode acceptEdits` | `--approval-mode write` (still refuses `bash`: a step that runs commands needs `all`) | **error** | `--allow-tool=write` (writes files, no shell command) |
+| `all` | `--permission-mode bypassPermissions` | `--approval-mode yolo` | allowed on an autonomous step only | `--allow-all` |
 
 Warning: `all` runs **any** command, with no confirmation, in the workflow's directory. Give it only to a step that needs to run commands (tests, `git`, `gh`) and whose prompt you trust. Give `edits` or `default` to a step that only reads or writes files.
 
-With `source: opencode`: `permissions` is `default` or `all`. An interactive `opencode` step takes `default` only (an error otherwise, `edits` included).
+With `source: opencode`: `permissions` is `default` or `all`. An interactive `opencode` step takes `default` only (an error otherwise, `edits` included). With `source: copilot`, the three values are accepted, autonomous or interactive.
 
 ### `deliverables_from`
 
@@ -353,7 +353,7 @@ The file format of a trigger, with an example for the `cron` kind, one for the `
 | `dependency cycle: a -> b -> a` | Break the cycle: a step cannot (indirectly) need itself. |
 | `malformed id "Fix_1"` | Use `a-z`, `0-9` and `-`, not starting with `-`. |
 | `must be a string, found the number 12 (quote it to use it as text)` | Quote it: `"12"`. |
-| `unknown source "claude"` | Use `claude-code`, `omp` or `opencode`. |
+| `unknown source "claude"` | Use `claude-code`, `omp`, `opencode` or `copilot`. |
 | `"model" must be "provider/model" for an OpenCode step` | Write `anthropic/claude-sonnet-5-5`. |
 | `"model" must not contain "#" for an OpenCode step` | Remove `#…`: the variant comes from `effort`. |
 | `OpenCode has no "edits" permissions, use default or all` | Use `default` or `all`. |
