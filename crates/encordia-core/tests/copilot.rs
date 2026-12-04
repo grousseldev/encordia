@@ -120,7 +120,7 @@ fn a_model_unknown_to_litellm_is_kept_as_it_is() {
     insta::assert_yaml_snapshot!(session);
 }
 
-fn main_turn(fixture: &str) -> Option<encordia_core::model::AgentTurn> {
+fn main_agent_turn(fixture: &str) -> Option<encordia_core::model::AgentTurn> {
     let main = fixtures_root().join(fixture).join("events.jsonl");
     let session = CopilotAdapter
         .read_session(&fixtures_root(), &main.to_string_lossy())
@@ -134,9 +134,12 @@ fn main_turn(fixture: &str) -> Option<encordia_core::model::AgentTurn> {
 fn the_agent_turn_follows_the_last_fact_of_the_session() {
     use encordia_core::model::AgentTurn::{Ended, InProgress};
 
-    assert_eq!(main_turn("synthetic-turn-in-progress"), Some(InProgress));
-    assert_eq!(main_turn("real-session"), Some(Ended));
-    assert_eq!(main_turn("synthetic-turn-aborted"), Some(Ended));
-    assert_eq!(main_turn("synthetic-turn-errored"), Some(Ended));
-    assert_eq!(main_turn("synthetic-turn-unknown"), None);
+    assert_eq!(
+        main_agent_turn("synthetic-agent-turn-in-progress"),
+        Some(InProgress)
+    );
+    assert_eq!(main_agent_turn("real-session"), Some(Ended));
+    assert_eq!(main_agent_turn("synthetic-agent-turn-aborted"), Some(Ended));
+    assert_eq!(main_agent_turn("synthetic-agent-turn-errored"), Some(Ended));
+    assert_eq!(main_agent_turn("synthetic-agent-turn-unknown"), None);
 }
