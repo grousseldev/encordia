@@ -1948,7 +1948,7 @@ async fn resuming_a_copilot_step_terminal_continues_its_session_with_no_prompt()
     assert_eq!(
         output,
         format!(
-            "arg:--resume=0b6f1c3e-8a4d-4f7e-9c21-5d3a7e9b1f40\r\narg:--model\r\narg:some-model\r\narg:--reasoning-effort\r\narg:low\r\narg:--allow-all\r\ndir:{}\r\n",
+            "arg:--session-id\r\narg:0b6f1c3e-8a4d-4f7e-9c21-5d3a7e9b1f40\r\narg:--model\r\narg:some-model\r\narg:--reasoning-effort\r\narg:low\r\narg:--allow-all\r\ndir:{}\r\n",
             server.project_root
         )
     );

@@ -23366,7 +23366,7 @@ async fn reopen_terminal_resumes_the_session_of_a_copilot_step_with_no_prompt() 
     assert_eq!(
         replies.last().unwrap(),
         &format!(
-            "args: --resume={session} --model m-talk --reasoning-effort low --allow-tool=write"
+            "args: --session-id {session} --model m-talk --reasoning-effort low --allow-tool=write"
         )
     );
 
@@ -23416,7 +23416,7 @@ async fn takeover_of_a_failed_autonomous_copilot_step_resumes_its_session_by_han
     let replies = setup.replies("copilot", &session, 2).await;
     assert_eq!(
         replies.last().unwrap(),
-        &format!("args: --resume={session} --model m-draft --reasoning-effort low --allow-all")
+        &format!("args: --session-id {session} --model m-draft --reasoning-effort low --allow-all")
     );
     let (status, _) = setup.takeover(id, "draft").await;
     assert_eq!(status, StatusCode::CONFLICT);

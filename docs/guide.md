@@ -1255,7 +1255,8 @@ with the model's default reasoning level`. Any other failure shows the message
 of the last JSON error line of Copilot CLI's output as its reason, or the exit
 status when there is none. An interactive step opens `copilot -i <prompt>`
 with the same session id, and a Takeover or a Reopen terminal runs
-`copilot --resume=<id>` without a prompt.
+`copilot --session-id <id>` (the exact id, never `--resume`) with the step's
+model, effort and Permissions flags and without a prompt.
 
 **Effort on OpenCode.** OpenCode has no reasoning-effort flag but Model
 variants: the step's `effort` is passed as `#<effort>` after the model.

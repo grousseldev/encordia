@@ -1,6 +1,6 @@
 # A Copilot CLI step runs `copilot --prompt=` on a session id encordia chooses
 
-Milestone 12c makes Copilot CLI a Source a Workflow step can run on, after 12a (observation, [ADR 0054](0054-copilot-cli-is-read-from-its-events-jsonl-never-from-session-store-db-copilot-chat-in-vs-code-is-excluded.md)) and 12b (Terminal). Copilot CLI has a non-interactive mode, a `--session-id` flag that gives a new session the id the caller chose, and a `--resume=<id>` flag. Its deliverable, Step diff and Step cost are read from the session's `events.jsonl` through the 12a adapter, so the engine only has to launch it and read how it failed.
+Milestone 12c makes Copilot CLI a Source a Workflow step can run on, after 12a (observation, [ADR 0054](0054-copilot-cli-is-read-from-its-events-jsonl-never-from-session-store-db-copilot-chat-in-vs-code-is-excluded.md)) and 12b (Terminal, [ADR 0056](0056-a-copilot-cli-terminal-runs-copilot-session-id-on-a-session-id-encordia-chooses-and-follows-only-that-session.md)). Copilot CLI has a non-interactive mode, a `--session-id` flag that gives a new session the id the caller chose, and a `--resume=<id>` flag. Its deliverable, Step diff and Step cost are read from the session's `events.jsonl` through the 12a adapter, so the engine only has to launch it and read how it failed.
 
 ## Decision
 
@@ -9,7 +9,7 @@ Milestone 12c makes Copilot CLI a Source a Workflow step can run on, after 12a (
 - Permissions: `default` passes no flag, `edits` passes `--allow-tool=write`, `all` passes `--allow-all`. The three are accepted for autonomous and interactive steps.
 - A refused gate resumes the same session: `copilot --resume=<id> --prompt=<comment>` with the same model, effort, non-interactive flags and Permissions (`args::copilot_resume_args`).
 - An Effort Copilot CLI refuses follows the [ADR 0027](0027-an-effort-opencode-does-not-know-falls-back-to-the-models-default-configuration-with-a-step-warning.md) rule: when a run exits non-zero and the last JSON error line of its stdout says the reasoning effort is not supported (`args::is_copilot_effort_unsupported`), encordia runs the unit once more on the same session without `--reasoning-effort` and writes a Step warning. Any other failure fails the step, with that error line's message as its reason, else the exit status.
-- An interactive step opens its Terminal on `copilot -i <prompt> --session-id <uuid> --model ... --reasoning-effort ...`; a Takeover and Reopen terminal run `copilot --resume=<id>` with the step's model, effort and Permissions and no prompt.
+- An interactive step opens its Terminal on `copilot -i <prompt> --session-id <uuid> --model ... --reasoning-effort ...`; a Takeover and Reopen terminal run `copilot --session-id <id>` on the exact id (the 12b rule of [ADR 0056](0056-a-copilot-cli-terminal-runs-copilot-session-id-on-a-session-id-encordia-chooses-and-follows-only-that-session.md), never `--resume`) with the step's model, effort and Permissions and no prompt.
 - `model` is free text (`auto` accepted), `effort` stays required.
 
 ## Considered Options
