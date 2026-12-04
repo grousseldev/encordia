@@ -30,8 +30,15 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
 - **Zero config**: reads the session data your tools already write on disk.
 - **Local only**: your session data never leaves your machine; the only network access
   is downloading the public LiteLLM price table (see below).
-- **Sources**: Claude Code, oh-my-pi and OpenCode (v2). `index` and `serve`
-  read all three by default and take `--source omp|claude-code|opencode`. OpenCode
+- **Sources**: Claude Code, oh-my-pi, OpenCode (v2) and Copilot CLI. `index` and `serve`
+  read all four by default and take `--source omp|claude-code|opencode|copilot`.
+  Copilot CLI (observation only) keeps one `events.jsonl` per session in
+  `~/.copilot/session-state/<uuid>/`; Encordia reads only that file, never
+  `session-store.db`, and a missing directory is no session and no warning.
+  A Copilot CLI session shows an Estimated cost only (a model LiteLLM does not
+  know shows `+?`), never premium requests or AIU as dollars, and cannot be
+  launched or resumed in a Terminal, nor used as a workflow step's Source yet
+  (`template check` refuses `source: copilot`). OpenCode
   keeps its sessions in a SQLite database, `$XDG_DATA_HOME/opencode/opencode.db`
   (else `~/.local/share/opencode/opencode.db`, on macOS too): Encordia opens
   it read only and never writes it, though SQLite may create or update its
@@ -338,11 +345,11 @@ oldest version.
 drops transcripts after `cleanupPeriodDays`, 30 days by default):
 
 ```sh
-# Index all three sources (oh-my-pi, Claude Code, then OpenCode) from their
+# Index all four sources (oh-my-pi, Claude Code, OpenCode, then Copilot CLI) from their
 # default locations
 cargo run -- index
 
-# Restrict to one source: omp, claude-code or opencode
+# Restrict to one source: omp, claude-code, opencode or copilot
 cargo run -- index --source opencode
 
 # Use another archive file, e.g. for a test run

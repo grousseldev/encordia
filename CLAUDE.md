@@ -7,7 +7,7 @@ is loaded in every session. Details live in the files listed under
 ## Project
 Encordia is a local, open-source tool to observe and drive AI-assisted dev
 workflows. It reads the session data written by coding agents (Sources: Claude
-Code, oh-my-pi, OpenCode), shows agents/subagents as a graph with tokens,
+Code, oh-my-pi, OpenCode, Copilot CLI), shows agents/subagents as a graph with tokens,
 duration and cost, groups sessions by project, launches and resumes sessions
 from the browser (Terminals), reads and validates workflow Templates versioned
 in a repository, runs them as Workflows inside `serve`, shows each step's diff
@@ -51,7 +51,7 @@ enable or activate for Arming.
 - `cargo test`: all tests. Snapshot tests use insta: `cargo insta review`.
 - `cargo clippy --all-targets -- -D warnings` and `cargo fmt` must pass (CI).
 - `cargo run -- prices update`: force a fresh price table download.
-- `cargo run -- index [--source omp|claude-code|opencode] [--db <path>] [--watch]`:
+- `cargo run -- index [--source omp|claude-code|opencode|copilot] [--db <path>] [--watch]`:
   copy sessions into the local SQLite Archive.
 - `cargo run -- serve [--port 4317] [--source ...] [--db <path>] [--prices prices.json] [--max-parallel-items 3]`:
   index + watch while serving the Archive on `http://127.0.0.1:<port>`. One

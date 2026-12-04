@@ -10,7 +10,7 @@ Une web app locale, open source, qui affiche en direct (et en replay) le graph d
 **Cap** : Encordia évolue d'un outil d'observation de sessions vers un outil de workflows d'agents pour une équipe. L'équipe versionne dans son repo un template YAML qui décrit les étapes de son workflow : pour chacune la Source, le modèle, l'effort et les skills, plus les dépendances, le parallélisme, le caractère interactif ou autonome et les entrées/sorties. Chaque étape tourne dans une session indépendante. Encordia exécute ce workflow, mesure le coût, la durée et les tokens de chaque étape et de chaque exécution et suit l'évolution des coûts dans le temps. But : maîtriser les dépenses de l'équipe et avoir des données pour optimiser le workflow (modèle par tâche, skills, fenêtre de contexte). Tout reste local, et le template optionnel : une session sans template reste observable comme aujourd'hui.
 
 ## Périmètre MVP
-- **Sources** : Claude Code (y compris Agent SDK), oh-my-pi (fork de l'agent pi / pi-mono) et OpenCode (v2 ; observation au jalon 9a, lancement au 9b, étapes de workflow au 9c). Copilot hors périmètre pour l'instant.
+- **Sources** : Claude Code (y compris Agent SDK), oh-my-pi (fork de l'agent pi / pi-mono) et OpenCode (v2 ; observation au jalon 9a, lancement au 9b, étapes de workflow au 9c). Copilot CLI (observation au jalon 12a, lancement au 12b, étapes de workflow au 12c ; Copilot Chat de VS Code hors périmètre).
 - **Collecte zéro config** : lecture et suivi (watch) des transcripts/sessions déjà écrits par les outils, fichiers sur disque ou, pour OpenCode, sa base de données lue en lecture seule, sans modifier le code ni la config de l'utilisateur.
 - **Temporalité** : live (le graph se construit pendant l'exécution) + replay des sessions passées.
 - **Graph** : un nœud = un agent ou un sous-agent. Le détail s'affiche dans un panneau latéral quand on sélectionne un nœud.
@@ -54,7 +54,7 @@ Jalon 10, hors du MVP, de « Après le MVP » et de la V2 jusque-là (ADR 0042 �
 - Alertes et budgets, dont la détection des dérives de coût d'un workflow.
 - Contexte et skills par étape : compactions, skills réellement chargées et leur poids en tokens (le remplissage de la fenêtre de contexte passe au jalon 6 bis).
 - Vue d'équipe : sessions et exécutions de plusieurs développeurs.
-- Autres sources : Copilot, Codex CLI, Cursor…
+- Autres sources : Codex CLI, Cursor…
 
 ## Hors besoin exprimé
 Recherche plein texte, comparaison de sessions hors workflow.
