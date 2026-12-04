@@ -500,6 +500,7 @@ impl Setup {
             claude_program: claude_tui,
             omp_program: omp_tui,
             opencode_program: opencode_tui,
+            copilot_program: MISSING_PROGRAM.to_string(),
             claude_state_dir: claude_state,
             omp_state_dir: omp_state,
             poll_interval: Duration::from_millis(50),
