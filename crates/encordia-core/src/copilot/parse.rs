@@ -6,8 +6,8 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 
 use super::raw::{
-    AssistantMessage, RawEvent, RawUsage, SubagentStart, ToolComplete, ToolStart, UsageRecord,
-    UserMessage,
+    AssistantMessage, EventKind, RawEvent, RawUsage, SubagentStart, ToolComplete, ToolStart,
+    UsageRecord, UserMessage,
 };
 use crate::model::{
     Agent, LlmCallUsage, ParseIssue, TimelineEntry, ToolCall, ToolResult, TurnFact, Usage,
@@ -60,7 +60,10 @@ fn issue(file: &str, line: usize, message: String) -> ParseIssue {
 /// The subagents the file launched, in the order of their `subagent.started`.
 pub fn subagent_starts(events: &[RawEvent]) -> Vec<(String, SubagentStart)> {
     let mut starts: Vec<(String, SubagentStart)> = Vec::new();
-    for event in events.iter().filter(|e| e.kind == "subagent.started") {
+    for event in events
+        .iter()
+        .filter(|e| e.kind == EventKind::SubagentStarted)
+    {
         let Some(id) = event.agent_id.clone() else {
             continue;
         };
@@ -147,8 +150,8 @@ fn build_agent(
             agent.ended_at = Some(at);
         }
         let mut read = || -> Result<(), serde_json::Error> {
-            match event.kind.as_str() {
-                "user.message" => {
+            match event.kind {
+                EventKind::UserMessage => {
                     let message: UserMessage = event.data()?;
                     if let Some(text) = message.content.filter(|text| !text.is_empty()) {
                         agent.timeline.push(TimelineEntry::Prompt {
@@ -157,7 +160,7 @@ fn build_agent(
                         });
                     }
                 }
-                "assistant.message" => {
+                EventKind::AssistantMessage => {
                     let message: AssistantMessage = event.data()?;
                     if let Some(text) = reasoning_of(&message) {
                         agent.timeline.push(TimelineEntry::Thinking {
@@ -172,7 +175,7 @@ fn build_agent(
                         });
                     }
                 }
-                "tool.execution_start" => {
+                EventKind::ToolExecutionStart => {
                     let start: ToolStart = event.data()?;
                     let (Some(id), Some(name)) = (start.tool_call_id, start.tool_name) else {
                         return Ok(());
@@ -193,7 +196,7 @@ fn build_agent(
                         result: None,
                     });
                 }
-                "tool.execution_complete" => {
+                EventKind::ToolExecutionComplete => {
                     let complete: ToolComplete = event.data()?;
                     let Some(id) = complete.tool_call_id.clone() else {
                         return Ok(());
@@ -212,20 +215,26 @@ fn build_agent(
                         });
                     }
                 }
-                "session.usage_record" => {
+                EventKind::UsageRecord => {
                     let record: UsageRecord = event.data()?;
                     if let Some(raw) = record.usage {
                         calls.push(call_of(&raw, event.timestamp));
                     }
                 }
-                "assistant.turn_start" => facts.push(TurnFact::InProgress),
-                "assistant.turn_end" | "abort" | "session.error" => facts.push(TurnFact::Ended),
+                EventKind::AssistantTurnStart => facts.push(TurnFact::InProgress),
+                EventKind::AssistantTurnEnd | EventKind::Abort | EventKind::SessionError => {
+                    facts.push(TurnFact::Ended)
+                }
                 _ => {}
             }
             Ok(())
         };
         if let Err(err) = read() {
-            issues.push(issue(file_label, 0, format!("{}: {err}", event.kind)));
+            issues.push(issue(
+                file_label,
+                0,
+                format!("{}: {err}", event.kind.name()),
+            ));
         }
     }
 

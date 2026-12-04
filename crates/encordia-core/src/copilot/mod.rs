@@ -24,7 +24,7 @@ use crate::source::{
 };
 
 use parse::{build_main_agent, build_subagent, parse_lines, subagent_starts};
-use raw::SessionStart;
+use raw::{EventKind, SessionStart};
 
 const EVENTS_FILE: &str = "events.jsonl";
 
@@ -83,7 +83,7 @@ impl SourceAdapter for CopilotAdapter {
         let Some(first) = parsed.events.first() else {
             return Err(not_a_session());
         };
-        if first.kind != "session.start" {
+        if first.kind != EventKind::SessionStart {
             return Err(not_a_session());
         }
         let start: SessionStart = first.data().unwrap_or_default();
