@@ -4476,15 +4476,16 @@ impl MergeRefusal {
 enum ProcessFailure {
     /// Its exit status, or why it could not start.
     Exit(String),
-    /// OpenCode's message from its last error line, `opencode: <message>`
-    /// on one line ([`opencode_failure`]): it already says what failed.
-    OpenCode(String),
+    /// The Source's message from its last error line, `<source>: <message>`
+    /// on one line ([`opencode_failure`], [`copilot_failure`]): it already
+    /// says what failed.
+    ErrorLine(String),
 }
 
 impl ProcessFailure {
     fn into_reason(self) -> String {
         match self {
-            ProcessFailure::Exit(reason) | ProcessFailure::OpenCode(reason) => reason,
+            ProcessFailure::Exit(reason) | ProcessFailure::ErrorLine(reason) => reason,
         }
     }
 }
@@ -4495,7 +4496,7 @@ impl ProcessFailure {
 fn resolution_failure(failure: ProcessFailure) -> String {
     match failure {
         ProcessFailure::Exit(reason) => format!("conflict resolution failed: {reason}"),
-        ProcessFailure::OpenCode(reason) => reason,
+        ProcessFailure::ErrorLine(reason) => reason,
     }
 }
 
@@ -4916,7 +4917,7 @@ pub(crate) fn skip_rest_of_line(reader: &mut impl BufRead) {
 /// `exit_reason`, the reason from its exit status.
 fn opencode_failure(exit_reason: &str, error_message: Option<&str>) -> ProcessFailure {
     match error_message {
-        Some(message) => ProcessFailure::OpenCode(one_line(&format!("opencode: {message}"))),
+        Some(message) => ProcessFailure::ErrorLine(one_line(&format!("opencode: {message}"))),
         None => ProcessFailure::Exit(exit_reason.to_string()),
     }
 }
@@ -4926,7 +4927,7 @@ fn opencode_failure(exit_reason: &str, error_message: Option<&str>) -> ProcessFa
 /// else `exit_reason`, the reason from its exit status.
 fn copilot_failure(exit_reason: &str, error_message: Option<&str>) -> ProcessFailure {
     match error_message {
-        Some(message) => ProcessFailure::OpenCode(one_line(&format!("copilot: {message}"))),
+        Some(message) => ProcessFailure::ErrorLine(one_line(&format!("copilot: {message}"))),
         None => ProcessFailure::Exit(exit_reason.to_string()),
     }
 }
@@ -5268,7 +5269,7 @@ mod tests {
     fn an_opencode_failure_is_its_error_message_on_one_line_else_its_exit_reason() {
         assert_eq!(
             opencode_failure("exit code 1", Some("model not found\n  try another")),
-            ProcessFailure::OpenCode("opencode: model not found try another".to_string())
+            ProcessFailure::ErrorLine("opencode: model not found try another".to_string())
         );
         assert_eq!(
             opencode_failure("exit code 1", None),
