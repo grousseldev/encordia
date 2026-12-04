@@ -179,7 +179,7 @@ One stage of a template, run as its own session with its own Source, model, effo
 _Avoid_: task (that is omp's tool and a `/feature` unit), phase, stage, job
 
 **Effort**:
-The reasoning level a template asks for a step (`low`, `medium`, `high`, `xhigh`, `max`), which Encordia passes to the step's Source: `--effort` for Claude Code, `--thinking` for oh-my-pi, the Model variant for OpenCode.
+The reasoning level a template asks for a step (`low`, `medium`, `high`, `xhigh`, `max`), which Encordia passes to the step's Source: `--effort` for Claude Code, `--thinking` for oh-my-pi, the Model variant for OpenCode, `--reasoning-effort` for Copilot CLI.
 _Avoid_: thinking level, reasoning effort, variant (that is OpenCode's mechanism)
 
 **Model variant**:
@@ -291,7 +291,7 @@ What Encordia reports on a valid template without refusing it, with its line: in
 _Avoid_: lint, notice, deprecation error, Step warning (that one is on a step of a workflow that ran, kept in the Archive)
 
 **Step warning**:
-What Encordia reports on a step or an item without failing it: in 9c, an Effort that is not a Model variant of the model, the step having run with OpenCode's default configuration. Kept in the Archive, replaced at each new autonomous run of the unit's Source.
+What Encordia reports on a step or an item without failing it: in 9c, an Effort that is not a Model variant of the model, the step having run with OpenCode's default configuration; in 12c, an Effort Copilot CLI refuses for the model, the step having run with the model's default reasoning level. Kept in the Archive, replaced at each new autonomous run of the unit's Source.
 _Avoid_: error, failure (those fail the step), notice, alert (reserved for V2 alerts), Template warning (that one is on a template, before any run)
 
 ### Workflow statistics

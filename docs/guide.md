@@ -36,9 +36,9 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
   `~/.copilot/session-state/<uuid>/`; Encordia reads only that file, never
   `session-store.db`, and a missing directory is no session and no warning.
   A Copilot CLI session shows an Estimated cost only (a model LiteLLM does not
-  know shows `+?`), never premium requests or AIU as dollars, and can be
-  launched and resumed in a Terminal (see Serve below), but not used as a workflow step's Source yet
-  (`template check` refuses `source: copilot`). OpenCode
+  know shows `+?`), never premium requests or AIU as dollars, can be
+  launched and resumed in a Terminal (see Serve below) and used as a workflow
+  step's Source (`source: copilot`, see Templates). OpenCode
   keeps its sessions in a SQLite database, `$XDG_DATA_HOME/opencode/opencode.db`
   (else `~/.local/share/opencode/opencode.db`, on macOS too): Encordia opens
   it read only and never writes it, though SQLite may create or update its
@@ -114,8 +114,8 @@ encordia --version
 - Rust stable, 1.89 or later ([rustup](https://rustup.rs));
 - Node 22 and npm: the web front is built first, then embedded in the binary;
 - `git`: projects, the Repository status, Step diffs and parallel items;
-- `claude` (Claude Code), `omp` (oh-my-pi) and/or `opencode` (OpenCode) on the
-  `PATH` to launch sessions and run workflow steps. A step on OpenCode needs `opencode` on `serve`'s `PATH`.
+- `claude` (Claude Code), `omp` (oh-my-pi), `opencode` (OpenCode) and/or `copilot` (Copilot CLI) on the
+  `PATH` to launch sessions and run workflow steps. A step on OpenCode needs `opencode` on `serve`'s `PATH`, a step on Copilot CLI `copilot`.
   Reading the sessions they already wrote needs none of them, and reading
   OpenCode's sessions needs no `opencode` program or running service either.
   Launching is macOS and Linux only.
@@ -293,7 +293,7 @@ repositories working, switch over by hand:
   if it leaked: restart `serve` and open the new link.
 - *`cannot listen on 127.0.0.1:4317`:* the port is taken; start with another,
   `encordia serve --port 4400`.
-- *Launching a session or a step answers `422`:* `claude`, `omp` or `opencode`
+- *Launching a session or a step answers `422`:* `claude`, `omp`, `opencode` or `copilot`
   is not on the `PATH` of the shell that started `serve`; fix it there and
   start `serve` again.
 - *A placeholder page instead of the UI, or `cargo build --release` refused:*
@@ -409,7 +409,7 @@ stopping at any moment never leaves the Archive half-written.
 ## Templates
 
 A **Template** describes a **Workflow**: the ordered **Steps** of a team's
-agent workflow, each with its Source (`claude-code`, `omp` or `opencode`),
+agent workflow, each with its Source (`claude-code`, `omp`, `opencode` or `copilot`),
 model, effort, skills, prompt and **Deliverable**, and the steps it needs. It
 lives in your repository, next to the code it is reviewed with:
 `.encordia/workflows/<name>.yaml` at the repository root. The file name
@@ -1206,7 +1206,7 @@ a non-interactive process of its Source, in the Workflow's directory
 (`PWD` is set to it, for every Source: OpenCode files its session under
 the directory it inherits), with `serve`'s environment, in its own process
 group, without input (OpenCode's prompt is written on its input, below).
-`claude`, `omp` or `opencode` is looked up in the `PATH` of `serve` at each
+`claude`, `omp`, `opencode` or `copilot` is looked up in the `PATH` of `serve` at each
 launch. For Claude Code and oh-my-pi the prompt is always the last
 argument, after `--`, and every value is its own argument (no shell):
 
@@ -1215,6 +1215,7 @@ argument, after `--`, and every value is its own argument (no shell):
 | `claude-code` | `claude -p --output-format stream-json --verbose --session-id <uuid> --model <model> --effort <effort> [permission flag] -- <prompt>` | `claude -p --output-format stream-json --verbose --resume <id> --model … --effort … [permission flag] -- <comment>` |
 | `omp` | `omp -p --mode json --model <model> --thinking <effort> [permission flag] -- <prompt>` | `omp -p --mode json --resume=<id> --model … --thinking … [permission flag] -- <comment>` |
 | `opencode` | `opencode run --standalone --session <new id> --format json --model <provider/model>#<effort> [--auto]`, prompt on stdin | the same command on the step's current session id, comment on stdin |
+| `copilot` | `copilot --prompt=<prompt> --session-id <new id> --model <model> --reasoning-effort <effort> --no-ask-user --no-color --output-format json --trust-folder [permission flag]` | `copilot --resume=<id> --prompt=<comment>` with the same model, effort and flags |
 
 `<effort>` is the template's level as written (`low` to `max`). oh-my-pi
 has no flag to choose a session id: it prints `{"type":"session","id":…}`
@@ -1237,6 +1238,25 @@ a `SIGKILL` of the client). A failed OpenCode step shows OpenCode's own
 message, `opencode: <message>`, read from the last `{"type":"error"}` line
 of its output, or the exit status when there is none.
 
+**Copilot CLI steps** (ADR 0057). `model` is free text (`auto` lets Copilot CLI
+pick its own model), `effort` is passed as `--reasoning-effort`. The prompt, or
+a refused gate's comment, is one `--prompt=<text>` argument (so a text that
+starts with `-` is never read as a flag), nothing goes on the standard input.
+Encordia chooses the session id (a UUID) before the launch, so the step is
+linked to its session at once; a first run, a Retry, a Resume that runs a
+killed step again and each item get a new id, a refused gate continues the
+current one. `--trust-folder` trusts the step's directory, so Copilot CLI's own
+trust prompt never blocks an unattended step, which also means the
+repository's configuration (hooks, MCP servers) is trusted. When Copilot CLI
+refuses the Effort for the model, Encordia runs the step again at once, once,
+on the same session without `--reasoning-effort`, and the step (or item)
+carries a **Step warning**, `effort "<effort>" is not supported by <model>: ran
+with the model's default reasoning level`. Any other failure shows the message
+of the last JSON error line of Copilot CLI's output as its reason, or the exit
+status when there is none. An interactive step opens `copilot -i <prompt>`
+with the same session id, and a Takeover or a Reopen terminal runs
+`copilot --resume=<id>` without a prompt.
+
 **Effort on OpenCode.** OpenCode has no reasoning-effort flag but Model
 variants: the step's `effort` is passed as `#<effort>` after the model.
 When OpenCode answers that the model has no such variant (`Variant
@@ -1255,11 +1275,11 @@ step's `permissions` decide what it may do. They come from the repository,
 not from Encordia: `permissions: all` lets a step run any command
 unattended, so review templates like code.
 
-| `permissions` | Claude Code | oh-my-pi | OpenCode |
-|---|---|---|---|
-| `default` (absent) | no flag: the Source's own settings apply (in print mode, what they do not allow is denied) | no flag: its own default approval mode applies | no flag |
-| `edits` | `--permission-mode acceptEdits` | `--approval-mode write` | no equivalent: the template is invalid |
-| `all` | `--permission-mode bypassPermissions` | `--approval-mode yolo` | `--auto` (everything OpenCode's configuration does not explicitly deny is approved) |
+| `permissions` | Claude Code | oh-my-pi | OpenCode | Copilot CLI |
+|---|---|---|---|---|
+| `default` (absent) | no flag: the Source's own settings apply (in print mode, what they do not allow is denied) | no flag: its own default approval mode applies | no flag | no flag: an autonomous step can neither write a file nor run a shell command |
+| `edits` | `--permission-mode acceptEdits` | `--approval-mode write` | no equivalent: the template is invalid | `--allow-tool=write`: it writes files but cannot run a shell command |
+| `all` | `--permission-mode bypassPermissions` | `--approval-mode yolo` | `--auto` (everything OpenCode's configuration does not explicitly deny is approved) | `--allow-all` |
 
 On oh-my-pi, `--approval-mode write` does not approve a `bash` call of a
 non-interactive run (the tool answers that it needs approval and no
