@@ -5944,13 +5944,27 @@ mod tests {
         "7e010600-0000-7000-8000-000000000006",
     ];
 
+    /// The synthetic Copilot CLI fixtures: each directory of
+    /// `fixtures/copilot/` but the real one.
+    const COPILOT_SYNTHETIC_FIXTURES: [&str; 8] = [
+        "synthetic-agent-turn-aborted",
+        "synthetic-agent-turn-errored",
+        "synthetic-agent-turn-in-progress",
+        "synthetic-agent-turn-unknown",
+        "synthetic-broken-line",
+        "synthetic-unknown-event",
+        "synthetic-unknown-model",
+        "synthetic-unreadable-data",
+    ];
+
     /// `(adapter, Session store root, Session reference)` for each fixture
     /// session: the 4 file sessions the Archive's own `list_sessions` test
     /// uses, then the Claude Code and oh-my-pi sessions of the Agent turn, then the
     /// OpenCode fixture's roots, read from the store at `opencode_root`,
     /// then the OpenCode sessions of the Agent turn, read from the store at
     /// `turns_opencode_root`, then the real OpenCode fixture's root, read
-    /// from the store at `real_opencode_root`.
+    /// from the store at `real_opencode_root`, then the Copilot CLI
+    /// fixtures: the real one, then each synthetic one.
     fn fixture_cases(
         opencode_root: &Path,
         real_opencode_root: &Path,
@@ -6026,6 +6040,12 @@ mod tests {
             &encordia_core::copilot::CopilotAdapter,
             fixture_root("copilot").join("real-session/events.jsonl"),
         ));
+        for fixture in COPILOT_SYNTHETIC_FIXTURES {
+            cases.push(file_case(
+                &encordia_core::copilot::CopilotAdapter,
+                fixture_root("copilot").join(fixture).join("events.jsonl"),
+            ));
+        }
         cases
     }
 

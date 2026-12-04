@@ -1,4 +1,4 @@
-{"type":"session.start","timestamp":"2026-12-04T09:00:00.000Z","data":{"sessionId":"s","context":{"cwd":"/Users/demo/code/turns"}}}
+{"type":"session.start","timestamp":"2026-12-04T09:00:00.000Z","data":{"sessionId":"synthetic-agent-turn-errored","context":{"cwd":"/Users/demo/code/turns"}}}
 {"type":"user.message","timestamp":"2026-12-04T09:00:01.000Z","data":{"content":"hello"}}
 {"type":"assistant.turn_start","timestamp":"2026-12-04T09:00:02.000Z","data":{"turnId":"0"}}
 {"type":"session.error","timestamp":"2026-12-04T09:00:03.000Z","data":{"errorType":"query","message":"boom"}}
