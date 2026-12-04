@@ -2547,20 +2547,29 @@ impl Manager {
             // The prompt (or the gate's comment) is an argument: nothing on
             // stdin (ADR 0057).
             (StepSource::Copilot, run) => {
-                let (args, chosen) = match run {
+                let (args, fallback_args, chosen) = match run {
                     Run::New { prompt } => {
                         let id = new_session_id().map_err(|err| format!("{err:#}"))?;
-                        (args::copilot_step_args(&id, step, prompt), Some(id))
+                        (
+                            args::copilot_step_args(&id, step, prompt),
+                            args::copilot_fallback_args(&id, step, prompt),
+                            Some(id),
+                        )
                     }
                     Run::Resume {
                         session_id,
                         comment,
-                    } => (args::copilot_resume_args(session_id, step, comment), None),
+                    } => (
+                        args::copilot_resume_args(session_id, step, comment),
+                        args::copilot_resume_fallback_args(session_id, step, comment),
+                        None,
+                    ),
                 };
-                (
-                    chosen,
-                    Launch::closed(program, args, cwd, Reading::CopilotErrorLines),
-                )
+                let launch = Launch {
+                    fallback_args: Some(fallback_args),
+                    ..Launch::closed(program, args, cwd, Reading::CopilotErrorLines)
+                };
+                (chosen, launch)
             }
             // The same command for a new session and a refused gate, which
             // continues the step's session: the text goes on stdin.
@@ -2691,6 +2700,12 @@ impl Manager {
                     (Reading::CopilotErrorLines, Some(exit)) => {
                         let _ = settled_rx.recv_timeout(STDOUT_GRACE);
                         let message = error_messages_rx.try_iter().last();
+                        if message
+                            .as_deref()
+                            .is_some_and(args::is_copilot_effort_unsupported)
+                        {
+                            variant_fallback = fallback;
+                        }
                         failure = Some(copilot_failure(&exit, message.as_deref()));
                     }
                     (Reading::ErrorLines, Some(exit)) => {
@@ -2772,7 +2787,10 @@ impl Manager {
             .active
             .get(&workflow_id)
             .and_then(|active| active.step(unit))
-            .map(args::variant_warning)
+            .map(|step| match step.source {
+                StepSource::Copilot => args::copilot_effort_warning(step),
+                _ => args::variant_warning(step),
+            })
         else {
             return;
         };

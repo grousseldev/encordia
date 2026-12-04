@@ -23111,6 +23111,115 @@ async fn retry_of_a_failed_copilot_step_runs_it_again_on_a_new_session_id() {
     );
 }
 
+/// Why a Copilot CLI unit that ran on the model's default has a warning, for
+/// a step `unit` of effort `low` on model `m-<unit>`.
+fn copilot_fallback_warning(unit: &str) -> String {
+    format!(
+        "effort \"low\" is not supported by m-{unit}: ran with the model's default reasoning level"
+    )
+}
+
+#[tokio::test]
+async fn an_effort_copilot_refuses_runs_the_step_once_more_on_the_same_session_without_it_and_warns()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with(
+            "build",
+            "copilot",
+            "Build it. FAKE_NO_EFFORT",
+            "permissions: all",
+        )])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let step = row(&detail, "build");
+    assert_eq!(step["warning"], copilot_fallback_warning("build"));
+    assert_eq!(step["failure"], Value::Null);
+    assert_eq!(step["earlier_sessions"], json!([]));
+    let session = session_id(&detail, "build");
+    let text = deliverable(&detail, "build");
+    assert!(
+        text.starts_with(&format!(
+            "args: --session-id {session} --model m-build --no-ask-user --no-color --output-format json --trust-folder --allow-all\n"
+        )),
+        "{text}"
+    );
+    let (_, raw) = setup.get(&format!("/api/workflows/{id}")).await;
+    let stats = &row(&raw, "build")["stats"];
+    assert_eq!(stats["by_model"][0]["llm_calls"], 1, "{stats:#}");
+}
+
+#[tokio::test]
+async fn a_refused_effort_that_is_refused_again_without_it_is_a_plain_failure() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with(
+            "build",
+            "copilot",
+            "Build it. FAKE_NO_EFFORT FAKE_EXIT_LATE",
+            "",
+        )])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    let step = row(&detail, "build");
+    assert_eq!(step["failure"], "exit code 3");
+    assert_eq!(step["warning"], copilot_fallback_warning("build"));
+}
+
+#[tokio::test]
+async fn a_refused_gate_that_falls_back_warns_on_the_same_session_then_a_clean_refusal_clears_the_warning()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("draft", "copilot", "Write it.", "gate: true")])
+        .await;
+    let first = setup.waiting(id, "draft").await;
+    let session = session_id(&first, "draft");
+    assert_eq!(row(&first, "draft")["warning"], Value::Null);
+
+    let (status, body) = setup.refuse(id, "draft", "FAKE_NO_EFFORT redo").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let fell_back = setup
+        .wait_for(id, "the refused gate to wait again", |detail| {
+            let step = row(detail, "draft");
+            step["status"] == "waiting"
+                && step["deliverable"] != row(&first, "draft")["deliverable"]
+        })
+        .await;
+    let step = row(&fell_back, "draft");
+    assert_eq!(step["warning"], copilot_fallback_warning("draft"));
+    assert_eq!(session_id(&fell_back, "draft"), session);
+    assert!(
+        deliverable(&fell_back, "draft").contains(&format!("--resume={session}")),
+        "{fell_back:#}"
+    );
+    assert!(
+        !deliverable(&fell_back, "draft").contains("--reasoning-effort"),
+        "{fell_back:#}"
+    );
+
+    let (status, body) = setup.refuse(id, "draft", "tighter please").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let clean = setup
+        .wait_for(id, "the second refusal to wait again", |detail| {
+            let step = row(detail, "draft");
+            step["status"] == "waiting"
+                && step["deliverable"] != row(&fell_back, "draft")["deliverable"]
+        })
+        .await;
+    assert_eq!(row(&clean, "draft")["warning"], Value::Null);
+    assert!(
+        deliverable(&clean, "draft").contains("--reasoning-effort low"),
+        "{clean:#}"
+    );
+}
+
 #[tokio::test]
 async fn stop_kills_a_running_copilot_step() {
     let setup = Setup::faked().await;
