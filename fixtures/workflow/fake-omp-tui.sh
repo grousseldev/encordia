@@ -126,10 +126,20 @@ if [ -n "$resume_id" ]; then
 else
   commit_if_asked
   dirty_if_asked
+  # The file is built aside and moved in whole: the watch must never index
+  # it with its first line only (no user turn yet, so no Agent turn), which
+  # would add a spurious `user` interval to the step's Status history.
+  real_dir=$dir
+  dir=$(mktemp -d) || fail "no temporary directory"
   new_file "01fa0000-0000-7000-8000-$(printf '%012d' $$)"
   add_user "$prompt"
   # FAKE_NO_REPLY: only the user turn.
   has_marker FAKE_NO_REPLY || add_reply "$(reply_text)"
+  built=$file
+  dir=$real_dir
+  file="$dir/${built##*/}"
+  mv "$built" "$file"
+  rmdir "${built%/*}"
 fi
 record_pid
 # FAKE_NO_STATE: no state file yet, so the session is not known (it is once
