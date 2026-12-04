@@ -291,7 +291,6 @@ pub fn copilot_resume_args(session_id: &str, step: &Step, comment: &str) -> Vec<
 
 /// [`copilot_step_args`] without `--reasoning-effort` and its value: the run
 /// that replaces one whose Effort Copilot CLI refused for the model.
-#[allow(dead_code)] // wired into the engine by #537
 pub fn copilot_fallback_args(session_id: &str, step: &Step, prompt: &str) -> Vec<String> {
     copilot_print_args(
         ["--session-id".to_string(), session_id.to_string()],
@@ -321,6 +320,22 @@ pub fn copilot_interactive_resume_args(session_id: &str, step: &Step) -> Vec<Str
     args.extend(copilot_model_effort(step, true));
     args.extend(copilot_permission_flags(step));
     args
+}
+
+/// [`copilot_resume_args`] without `--reasoning-effort` and its value: the
+/// run that replaces a refused gate's resume whose Effort Copilot CLI refused.
+pub fn copilot_resume_fallback_args(session_id: &str, step: &Step, comment: &str) -> Vec<String> {
+    copilot_print_args([format!("--resume={session_id}")], step, comment, false)
+}
+
+/// The Step warning of a unit that ran with the model's default reasoning
+/// level because Copilot CLI refused its Effort for the model.
+pub fn copilot_effort_warning(step: &Step) -> String {
+    format!(
+        "effort \"{}\" is not supported by {}: ran with the model's default reasoning level",
+        step.effort.as_str(),
+        step.model
+    )
 }
 
 fn copilot_print_args(
@@ -370,7 +385,6 @@ fn copilot_permission_flags(step: &Step) -> Vec<String> {
 /// Whether a Copilot CLI error message says the run's Effort is not
 /// supported by its model: the only message the engine runs the step again
 /// for (ADR 0027), any other being a plain failure.
-#[allow(dead_code)] // wired into the engine by #537
 pub fn is_copilot_effort_unsupported(message: &str) -> bool {
     let message = message.to_lowercase();
     (message.contains("reasoning effort") || message.contains("reasoning_effort"))

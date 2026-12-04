@@ -18,6 +18,11 @@
 #                   print Copilot CLI's JSON error line, message `fake
 #                   error: <text>` (the run does not exit by itself: with
 #                   FAKE_EXIT_LATE it fails with it, alone it still succeeds)
+#   FAKE_NO_EFFORT  a run given --reasoning-effort is refused before any
+#                   session is written: exit 1 and the error line
+#                   `Reasoning effort "<e>" is not supported by model <m>`;
+#                   a run without it is not (ADR 0027), and is the only one
+#                   allowed to omit it
 #   FAKE_SLEEP      sleep a second before writing the session
 #   FAKE_EXIT_LATE  write the session as usual, then exit with code 3
 #   FAKE_FAIL_UNTIL=<path>
@@ -50,11 +55,11 @@ for arg in "$@"; do
   flags="$flags $arg"
 done
 case "$flags" in
-  " --session-id "*" --model "*" --reasoning-effort "*" --no-ask-user --no-color --output-format json --trust-folder"*)
+  " --session-id "*" --model "*" --no-ask-user --no-color --output-format json --trust-folder"*)
     session_flag=--session-id
     session_id=$(flag_value --session-id)
     ;;
-  " --resume="*" --model "*" --reasoning-effort "*" --no-ask-user --no-color --output-format json --trust-folder"*)
+  " --resume="*" --model "*" --no-ask-user --no-color --output-format json --trust-folder"*)
     session_flag=--resume
     session_id=${flags# --resume=}
     session_id=${session_id%% *}
@@ -76,6 +81,17 @@ case "$session_id" in
 esac
 
 has_marker FAKE_EXIT_3 && exit 3
+case "$flags" in
+  *" --reasoning-effort "*)
+    if has_marker FAKE_NO_EFFORT; then
+      has_marker FAKE_SLEEP && sleep 1
+      printf '{"type":"error","message":"Reasoning effort \\"%s\\" is not supported by model %s"}\n' \
+        "$(flag_value --reasoning-effort)" "$(flag_value --model)"
+      exit 1
+    fi
+    ;;
+  *) has_marker FAKE_NO_EFFORT || fail "no --reasoning-effort:$flags" ;;
+esac
 marker_value FAKE_ERROR_LINE
 if [ -n "$marker_val" ]; then
   printf '{"type":"error","message":"fake error: %s"}\n' "$marker_val"
