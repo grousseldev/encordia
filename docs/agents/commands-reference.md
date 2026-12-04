@@ -470,8 +470,10 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   state file (`~/.copilot/open-sessions-state.json` is never read): it follows
   only that session, and a session begun there with `/new`, `/fork` or
   `/resume` is an observed session, not a Launched one. The web
-  follows (tickets #254 and #265): the ts-rs overrides of `TerminalRow.source`
-  and `WorkflowSession.source` are `"claude-code" | "omp" | "opencode"`;
+  follows (tickets #254 and #265): the ts-rs override of `TerminalRow.source`
+  is `"claude-code" | "omp" | "opencode" | "copilot"`, that of
+  `WorkflowSession.source` stays `"claude-code" | "omp" | "opencode"` (Copilot
+  CLI steps are 12c);
   `sourceLabel` (`web/src/lib/terminal.ts`) is the one display-name rule
   (`claude-code` "Claude Code", `omp` and `oh-my-pi` "oh-my-pi", `opencode`
   "OpenCode", `copilot` "Copilot CLI"), used by the session table (and so the project page), the
