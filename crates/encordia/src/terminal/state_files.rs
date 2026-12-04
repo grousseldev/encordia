@@ -56,6 +56,8 @@ pub fn read_current_session(
         // OpenCode keeps no file that tells which session a client is on
         // (ADR 0025): `Terminal::state_file` never gives it one.
         Source::OpenCode => None,
+        // Never run in a Terminal yet (milestone 12b).
+        Source::Copilot => None,
     }
 }
 

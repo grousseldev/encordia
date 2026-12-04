@@ -192,13 +192,13 @@ fn indexing_never_writes_to_the_opencode_database() {
 }
 
 #[test]
-fn index_and_serve_list_opencode_among_their_sources() {
+fn index_and_serve_list_opencode_and_copilot_among_their_sources() {
     let machine = Machine::new();
 
     for command in ["index", "serve"] {
         let help = String::from_utf8(machine.encordia(&[command, "--help"]).stdout).unwrap();
         assert!(
-            help.contains("[possible values: omp, claude-code, opencode]"),
+            help.contains("[possible values: omp, claude-code, opencode, copilot]"),
             "{command}: {help}"
         );
     }

@@ -512,6 +512,9 @@ pub const CACHE_REWRITE_THRESHOLD: f64 = 0.6;
 /// The Cache lifetime of OpenCode: its cache is written for 5 minutes.
 pub const CACHE_LIFETIME_SHORT: TimeDelta = TimeDelta::minutes(5);
 
+/// The Cache lifetime of Copilot CLI: 30 minutes.
+pub const CACHE_LIFETIME_MEDIUM: TimeDelta = TimeDelta::minutes(30);
+
 /// The Cache lifetime of Claude Code and oh-my-pi: 1 hour.
 pub const CACHE_LIFETIME_LONG: TimeDelta = TimeDelta::hours(1);
 
@@ -520,6 +523,7 @@ pub const CACHE_LIFETIME_LONG: TimeDelta = TimeDelta::hours(1);
 pub fn cache_lifetime(source: SourceKind) -> TimeDelta {
     match source {
         SourceKind::OpenCode => CACHE_LIFETIME_SHORT,
+        SourceKind::Copilot => CACHE_LIFETIME_MEDIUM,
         SourceKind::ClaudeCode | SourceKind::OhMyPi => CACHE_LIFETIME_LONG,
     }
 }
@@ -3425,6 +3429,7 @@ mod tests {
         assert_eq!(cache_lifetime(SourceKind::OpenCode), TimeDelta::minutes(5));
         assert_eq!(cache_lifetime(SourceKind::ClaudeCode), TimeDelta::hours(1));
         assert_eq!(cache_lifetime(SourceKind::OhMyPi), TimeDelta::hours(1));
+        assert_eq!(cache_lifetime(SourceKind::Copilot), TimeDelta::minutes(30));
     }
 
     #[test]

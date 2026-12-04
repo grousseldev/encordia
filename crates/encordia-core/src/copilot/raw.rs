@@ -1,0 +1,108 @@
+//! The lines of a Copilot CLI `events.jsonl`, as serde reads them. Every
+//! field is optional: the format is not a stable API.
+
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use serde_json::Value;
+
+/// One line: its type, its time, the subagent that wrote it (none for the
+/// main agent) and the type's own `data`, read apart by [`RawEvent::data`].
+#[derive(Debug, Deserialize)]
+pub struct RawEvent {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub timestamp: Option<DateTime<Utc>>,
+    #[serde(rename = "agentId")]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub data: Value,
+}
+
+impl RawEvent {
+    /// The `data` of this line as `T`.
+    pub fn data<T: serde::de::DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
+        serde_json::from_value(self.data.clone())
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct SessionStart {
+    #[serde(rename = "sessionId")]
+    pub session_id: Option<String>,
+    pub context: Option<StartContext>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct StartContext {
+    pub cwd: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct UserMessage {
+    pub content: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssistantMessage {
+    pub content: Option<String>,
+    #[serde(rename = "reasoningText")]
+    pub reasoning_text: Option<String>,
+    #[serde(rename = "reasoningBlocks")]
+    pub reasoning_blocks: Option<ReasoningBlocks>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ReasoningBlocks {
+    #[serde(default)]
+    pub blocks: Vec<ReasoningBlock>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ReasoningBlock {
+    #[serde(default)]
+    pub summary: Vec<Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ToolStart {
+    #[serde(rename = "toolCallId")]
+    pub tool_call_id: Option<String>,
+    #[serde(rename = "toolName")]
+    pub tool_name: Option<String>,
+    #[serde(default)]
+    pub arguments: Value,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ToolComplete {
+    #[serde(rename = "toolCallId")]
+    pub tool_call_id: Option<String>,
+    pub success: Option<bool>,
+    pub result: Option<ToolOutput>,
+    pub error: Option<Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ToolOutput {
+    pub content: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct UsageRecord {
+    pub usage: Option<RawUsage>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct RawUsage {
+    pub model: Option<String>,
+    #[serde(rename = "inputTokens")]
+    pub input_tokens: Option<u64>,
+    #[serde(rename = "outputTokens")]
+    pub output_tokens: Option<u64>,
+    #[serde(rename = "cacheReadTokens")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(rename = "cacheWriteTokens")]
+    pub cache_write_tokens: Option<u64>,
+    /// Milliseconds the call took.
+    pub duration: Option<f64>,
+}

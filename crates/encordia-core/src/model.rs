@@ -24,6 +24,7 @@ pub enum SourceKind {
     #[serde(rename = "opencode")]
     #[ts(rename = "opencode")]
     OpenCode,
+    Copilot,
 }
 
 /// Token counters. Cache reads and writes are billed differently, so they are

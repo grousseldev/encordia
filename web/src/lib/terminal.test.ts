@@ -18,6 +18,7 @@ describe('sourceLabel', () => {
     expect(sourceLabel('omp')).toBe('oh-my-pi')
     expect(sourceLabel('oh-my-pi')).toBe('oh-my-pi')
     expect(sourceLabel('opencode')).toBe('OpenCode')
+    expect(sourceLabel('copilot')).toBe('Copilot CLI')
   })
 
   it('shows a Source it does not know as it is', () => {

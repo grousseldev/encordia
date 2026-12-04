@@ -3,4 +3,4 @@
 /**
  * Which tool produced a session.
  */
-export type SourceKind = "claude-code" | "oh-my-pi" | "opencode";
+export type SourceKind = "claude-code" | "oh-my-pi" | "opencode" | "copilot";
