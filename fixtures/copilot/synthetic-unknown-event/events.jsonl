@@ -1,0 +1,5 @@
+{"type":"session.start","timestamp":"2026-12-05T09:00:00.000Z","data":{"sessionId":"synthetic-unknown-event","context":{"cwd":"/Users/demo/code/synthetic-app"}}}
+{"type":"user.message","timestamp":"2026-12-05T09:00:01.000Z","data":{"content":"say hello"}}
+{"type":"future.shiny_event","timestamp":"2026-12-05T09:00:02.000Z","data":{"anything":[1,2,3]}}
+{"type":"assistant.message","timestamp":"2026-12-05T09:00:03.000Z","data":{"content":"hello"}}
+{"type":"session.usage_record","timestamp":"2026-12-05T09:00:03.500Z","data":{"usage":{"model":"gpt-4.1","inputTokens":100,"outputTokens":5,"cacheReadTokens":0,"cacheWriteTokens":0,"duration":1200}}}

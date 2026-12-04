@@ -1,0 +1,49 @@
+---
+source: crates/encordia-core/tests/copilot.rs
+expression: session
+---
+id: synthetic-unknown-event
+source: copilot
+cwd: /Users/demo/code/synthetic-app
+agents:
+  - id: synthetic-unknown-event
+    parent_id: ~
+    spawned_by_tool_call: ~
+    agent_type: ~
+    description: ~
+    model: gpt-4.1
+    provider: ~
+    started_at: "2026-12-05T09:00:00Z"
+    ended_at: "2026-12-05T09:00:03.500Z"
+    llm_calls: 1
+    usage:
+      input: 100
+      output: 5
+      cache_read: 0
+      cache_write: 0
+    recorded_cost: ~
+    context:
+      tokens: 100
+      model: gpt-4.1
+      provider: ~
+    turn: ~
+    calls:
+      - started_at: "2026-12-05T09:00:02.300Z"
+        ended_at: "2026-12-05T09:00:03.500Z"
+        model: gpt-4.1
+        provider: ~
+        usage:
+          input: 100
+          output: 5
+          cache_read: 0
+          cache_write: 0
+        recorded_cost: ~
+    tool_calls: []
+    timeline:
+      - kind: prompt
+        timestamp: "2026-12-05T09:00:01Z"
+        text: say hello
+      - kind: reply
+        timestamp: "2026-12-05T09:00:03Z"
+        text: hello
+issues: []

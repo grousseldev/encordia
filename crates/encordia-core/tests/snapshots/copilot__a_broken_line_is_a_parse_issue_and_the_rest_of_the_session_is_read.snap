@@ -1,0 +1,39 @@
+---
+source: crates/encordia-core/tests/copilot.rs
+expression: session
+---
+id: synthetic-broken-line
+source: copilot
+cwd: /Users/demo/code/synthetic-app
+agents:
+  - id: synthetic-broken-line
+    parent_id: ~
+    spawned_by_tool_call: ~
+    agent_type: ~
+    description: ~
+    model: ~
+    provider: ~
+    started_at: "2026-12-05T09:00:00Z"
+    ended_at: "2026-12-05T09:00:03Z"
+    llm_calls: 0
+    usage:
+      input: 0
+      output: 0
+      cache_read: 0
+      cache_write: 0
+    recorded_cost: ~
+    context: ~
+    turn: ~
+    calls: []
+    tool_calls: []
+    timeline:
+      - kind: prompt
+        timestamp: "2026-12-05T09:00:01Z"
+        text: say hello
+      - kind: reply
+        timestamp: "2026-12-05T09:00:03Z"
+        text: hello
+issues:
+  - file: events.jsonl
+    line: 3
+    message: EOF while parsing a string at line 1 column 89
