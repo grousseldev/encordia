@@ -21752,6 +21752,7 @@ async fn an_agent_check_runs_each_source_with_the_arguments_of_a_step() {
         ("claude-code", "claude"),
         ("omp", "omp"),
         ("opencode", "opencode"),
+        ("copilot", "copilot"),
     ] {
         let (setup, _seconds, _hold, _reply) = Setup::armed_agent_on(source, "", true, |reply| {
             std::fs::write(reply, found(&pr_line("1@a", "1", "one"))).unwrap();
@@ -23428,4 +23429,73 @@ async fn takeover_of_a_failed_autonomous_copilot_step_resumes_its_session_by_han
     let detail = setup.finished(id).await;
     assert_eq!(detail["status"], "done", "{detail:#}");
     assert_eq!(row(&detail, "draft")["deliverable"], "the finished draft");
+}
+
+// --- A Conflict resolution on a Copilot CLI item (ticket #541, spec #535,
+// ADR 0028): the item's own session is resumed.
+
+#[tokio::test]
+async fn a_merge_conflict_of_a_copilot_item_is_resolved_by_resuming_its_own_session() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("go");
+    let block = items_block(&[
+        ("t1", &[], "do t1 FAKE_COMMIT=README:one"),
+        (
+            "t2",
+            &[],
+            &format!(
+                "do t2 FAKE_WAIT_UNTIL={} FAKE_COMMIT=README:two FAKE_RESOLVE=README:merged",
+                release.display()
+            ),
+        ),
+    ]);
+    let marker = setup.reply_marker("items", &block);
+    let id = setup
+        .run(&[
+            step_with("tickets", "omp", &format!("do tickets {marker}"), ""),
+            step_with(
+                "implement",
+                "copilot",
+                "do implement",
+                "for_each: tickets\nparallel: true\npermissions: all",
+            ),
+        ])
+        .await;
+    let head = setup.wait_for_conflicting_items_merged_t1(id).await;
+    let session = item_session_id(&setup.detail(id).await, "implement", "t2");
+    std::fs::write(&release, "").unwrap();
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let t2 = item_row(&detail, "implement", "t2");
+    assert_eq!(t2["failure"], Value::Null, "{t2:#}");
+    assert_eq!(t2["merge"]["state"], "merged", "{t2:#}");
+    assert_eq!(
+        t2["conflict_resolution"],
+        json!({"state": "resolved", "commit": head, "files": ["README"]}),
+        "{t2:#}"
+    );
+    assert_eq!(item_session_id(&detail, "implement", "t2"), session);
+    assert_eq!(t2["earlier_sessions"], json!([]), "{t2:#}");
+    assert_eq!(
+        std::fs::read_to_string(setup.repo.join("README")).unwrap(),
+        "merged\n"
+    );
+    assert_eq!(setup.states(id, "implement/t2"), ["running", "resolving"]);
+}
+
+impl Setup {
+    /// Waits until `t1` of workflow `id` is merged and returns the `HEAD`
+    /// of the Workflow's directory.
+    async fn wait_for_conflicting_items_merged_t1(&self, id: i64) -> String {
+        self.wait_for(id, "t1 to be merged", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "done"
+        })
+        .await;
+        self.git_in(&self.repo, &["rev-parse", "HEAD"])
+            .trim()
+            .to_string()
+    }
 }
