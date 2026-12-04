@@ -616,6 +616,12 @@ fn fixtures_never_leak_a_real_home_path() {
     collect_files(&root, &mut files);
     assert!(!files.is_empty(), "expected fixture files under {root:?}");
 
+    let copilot = root.join("copilot");
+    assert!(
+        files.iter().any(|file| file.starts_with(&copilot)),
+        "expected fixture files under {copilot:?}"
+    );
+
     for file in files {
         let content = fs::read_to_string(&file).unwrap();
         if let Some(leaked) = find_leaked_home_path(&content) {

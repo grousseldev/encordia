@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turn a real Claude Code, oh-my-pi or OpenCode session into an anonymized real fixture.
+"""Turn a real Claude Code, oh-my-pi, OpenCode or Copilot CLI session into an anonymized real fixture.
 
 Usage:
     anonymise.py <session.jsonl> --out <output-root>
@@ -27,6 +27,11 @@ header:
   ``<output-root>/real-session.sql``, that the tests load into a temporary
   database (no binary ``.db``). Run it on a copy of the database when it must
   stay byte-for-byte untouched (SQLite may update the ``-shm`` sidecar).
+
+- Copilot CLI: reads the ``events.jsonl`` given as argument (Copilot CLI's
+  on-disk layout, ``~/.copilot/session-state/<uuid>/events.jsonl``) and
+  writes an anonymized copy to ``<output-root>/real-session/events.jsonl``.
+  `<output-root>` is ``fixtures/copilot``.
 
 Anonymization is an allowlist, matched by **exact structural position**, not
 by key name alone: a string is kept verbatim only at one of the specific
@@ -868,6 +873,164 @@ def build_opencode_output(db_path: Path, root_id: str | None) -> str:
     )
 
 
+# --- Copilot CLI -------------------------------------------------------------
+#
+# One session = one `<uuid>/events.jsonl` in `~/.copilot/session-state/`. Each
+# line is `{type, data, id, parentId, timestamp[, agentId]}`; the events of a
+# subagent carry its `agentId` at the top level, the launching `task` tool
+# call is named by `subagent.started.data.toolCallId`. Only `events.jsonl` is
+# read (never `session-store.db`). The allowlist is matched by event type and
+# exact path inside `data`; an array is crossed without adding to the path.
+
+ANONYMOUS_COPILOT_DIR = "real-session"
+ANONYMOUS_COPILOT_CWD = "/Users/demo/code/real-copilot-session"
+
+COPILOT_LINE_KEEP = frozenset(
+    {"type", "id", "parentId", "timestamp", "agentId", "occurredAt"}
+)
+
+_COPILOT_TURN = {("turnId",), ("interactionId",), ("agentMode",), ("parentToolCallId",)}
+
+COPILOT_DATA_KEEP = {
+    "session.start": {
+        ("sessionId",),
+        ("producer",),
+        ("copilotVersion",),
+        ("startTime",),
+    },
+    "session.model_change": {("newModel",), ("cause",), ("source",)},
+    "session.auto_mode_resolved": {("chosenModel",)},
+    "user.message": {("messageId",), ("interactionId",), ("turnId",)},
+    "assistant.turn_start": _COPILOT_TURN,
+    "assistant.turn_end": _COPILOT_TURN,
+    "assistant.message": {
+        ("messageId",),
+        ("originatingMessageId",),
+        ("model",),
+        ("providerId",),
+        ("phase",),
+        ("turnId",),
+        ("interactionId",),
+        ("toolRequests", "toolCallId"),
+        ("toolRequests", "name"),
+        ("toolRequests", "type"),
+    },
+    "tool.execution_start": {
+        ("toolCallId",),
+        ("toolName",),
+        ("turnId",),
+        ("model",),
+    },
+    "tool.execution_complete": {
+        ("toolCallId",),
+        ("turnId",),
+        ("model",),
+        ("interactionId",),
+    },
+    "subagent.started": {
+        ("toolCallId",),
+        ("agentName",),
+        ("agentType",),
+        ("model",),
+        ("executionMode",),
+        ("interactionId",),
+    },
+    "subagent.configured": {("model",)},
+    "subagent.completed": {
+        ("toolCallId",),
+        ("agentName",),
+        ("model",),
+        ("firstDispatchedModel",),
+        ("interactionId",),
+    },
+    "session.usage_record": {
+        ("model",),
+        ("usage", "model"),
+        ("usage", "provider", "id"),
+        ("usage", "provider", "kind"),
+        ("usage", "initiator"),
+        ("usage", "finishReason"),
+        ("usage", "aiCreditsStatus"),
+        ("usage", "copilotUsage", "tokenDetails", "tokenType"),
+        ("usage", "copilotUsage", "tokenDetails", "model"),
+    },
+    "session.shutdown": {("shutdownType",), ("currentModel",)},
+}
+
+
+class NotACopilotSession(Exception):
+    """Raised when the input does not look like a Copilot CLI events.jsonl."""
+
+
+def keep_paths(value, keep, path=()):
+    """Like `deep_redact`, except a string at an exact path in `keep` (a set
+    of key tuples; arrays are crossed without a path component) is kept
+    verbatim."""
+    if isinstance(value, dict):
+        return {k: keep_paths(v, keep, path + (k,)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [keep_paths(v, keep, path) for v in value]
+    if isinstance(value, str):
+        if path in keep:
+            return value
+        return f"<redacted {len(value)} chars>" if value else ""
+    return value
+
+
+def redact_copilot_line(line: dict) -> dict:
+    out = {}
+    for key, value in line.items():
+        if key == "data":
+            continue
+        out[key] = value if key in COPILOT_LINE_KEEP and isinstance(value, str) else deep_redact(value)
+    event_type = line.get("type")
+    data = line.get("data")
+    if isinstance(data, dict) and isinstance(event_type, str):
+        keep = COPILOT_DATA_KEEP.get(event_type, set())
+        redacted = keep_paths(data, keep)
+        if event_type == "session.start":
+            context = redacted.get("context")
+            if isinstance(context, dict) and isinstance(context.get("cwd"), str):
+                context["cwd"] = ANONYMOUS_COPILOT_CWD
+        out["data"] = redacted
+    elif "data" in line:
+        out["data"] = deep_redact(data)
+    return out
+
+
+def anonymise_copilot_lines(text: str) -> str:
+    out_lines = []
+    for line in split_jsonl(text):
+        if line.strip() == "":
+            out_lines.append(line)
+            continue
+        obj = json.loads(line)
+        if not isinstance(obj, dict):
+            raise NotACopilotSession("a line is not a JSON object")
+        out_lines.append(
+            json.dumps(redact_copilot_line(obj), sort_keys=True, ensure_ascii=False)
+        )
+    return "\n".join(out_lines) + "\n"
+
+
+def looks_like_copilot_session(text: str) -> bool:
+    """The first non-blank line must be a `session.start` event with a
+    `data` object (what the adapter requires, see `copilot/parse.rs`)."""
+    for line in split_jsonl(text):
+        if line.strip() == "":
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            return False
+        return (
+            isinstance(obj, dict)
+            and obj.get("type") == "session.start"
+            and isinstance(obj.get("data"), dict)
+        )
+    return False
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -916,7 +1079,14 @@ def main(argv: list[str]) -> int:
         print(f"error: {err}", file=sys.stderr)
         return 1
 
-    if looks_like_omp_session(text):
+    if looks_like_copilot_session(text):
+        try:
+            outputs = {"events.jsonl": anonymise_copilot_lines(text)}
+        except (NotACopilotSession, json.JSONDecodeError) as err:
+            print(f"error: {err}", file=sys.stderr)
+            return 1
+        out_dir = args.out / ANONYMOUS_COPILOT_DIR
+    elif looks_like_omp_session(text):
         try:
             outputs = build_omp_outputs(args.session)
         except (NotAnOmpSession, OSError) as err:
@@ -933,8 +1103,9 @@ def main(argv: list[str]) -> int:
     else:
         print(
             f"error: {args.session} looks like neither a Claude Code "
-            "session (no line with `type` + `sessionId`) nor an oh-my-pi "
-            'one (no `{"type":"session","version":<int>,...}` line)',
+            "session (no line with `type` + `sessionId`), nor an oh-my-pi "
+            'one (no `{"type":"session","version":<int>,...}` line), nor a '
+            "Copilot CLI one (first line not a `session.start`)",
             file=sys.stderr,
         )
         return 1

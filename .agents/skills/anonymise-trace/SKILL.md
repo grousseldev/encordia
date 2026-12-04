@@ -1,13 +1,13 @@
 ---
 name: anonymise-trace
-description: Turn a real Claude Code session under ~/.claude/projects/, a real oh-my-pi session under ~/.omp/agent/sessions/ or a real OpenCode session of opencode.db into an anonymized real fixture (fixtures/claude-code/projects/, fixtures/omp/sessions/ or fixtures/opencode/). Use when asked to add or refresh a real fixture.
+description: Turn a real Claude Code session under ~/.claude/projects/, a real oh-my-pi session under ~/.omp/agent/sessions/, a real OpenCode session of opencode.db or a real Copilot CLI session under ~/.copilot/session-state/ into an anonymized real fixture (fixtures/claude-code/projects/, fixtures/omp/sessions/, fixtures/opencode/ or fixtures/copilot/). Use when asked to add or refresh a real fixture.
 disable-model-invocation: true
 ---
 
 # anonymise-trace
 
 Produces a **real fixture** (see `CONTEXT.md`) from a session actually
-written by Claude Code, oh-my-pi or OpenCode, so encordia's tests run
+written by Claude Code, oh-my-pi, OpenCode or Copilot CLI, so encordia's tests run
 against the format each tool really writes, not just a hand-written
 approximation.
 
@@ -20,7 +20,7 @@ the script.
 
 ## Command
 
-The format (Claude Code, oh-my-pi or OpenCode) is auto-detected from the
+The format (Claude Code, oh-my-pi, OpenCode or Copilot CLI) is auto-detected from the
 input itself (a SQLite database is OpenCode's, a transcript is read for its
 own header); there is no mode flag.
 
@@ -53,6 +53,29 @@ skipped. Output goes to
 `fixtures/omp/sessions/-Users-demo-code-real-omp-session/`, same relative
 paths as the input — a fresh bucket, kept separate from the existing
 synthetic `-Users-demo-code-omp-app/` fixture.
+
+### Copilot CLI
+
+```bash
+python3 .agents/skills/anonymise-trace/anonymise.py <events.jsonl> --out fixtures/copilot
+```
+
+`<events.jsonl>` is the session file,
+`~/.copilot/session-state/<uuid>/events.jsonl` (the only file read, never
+`session-store.db`). It is a Copilot CLI session when its first line is a
+`session.start` event. Subagents live in the same file (their events carry
+a top-level `agentId`), so there is nothing else to pick up. Output goes to
+`fixtures/copilot/real-session/events.jsonl`.
+
+Kept verbatim: event `type`, `id`, `parentId`, `timestamp`, `agentId`, every
+number, boolean and `null`; per event type, the ids and names the adapter
+reads (turn and message ids, models, tool names and call ids, the
+`subagent.*` ids, agent names and types, the usage record's model,
+provider, initiator and token types). `session.start.context.cwd` becomes
+`/Users/demo/code/real-copilot-session`; the repository, branch and commit
+are redacted. Everything else (prompts, replies, reasoning, tool arguments
+and results, usage ids) is `"<redacted N chars>"`, and an unknown event type
+is redacted entirely.
 
 ### OpenCode
 
