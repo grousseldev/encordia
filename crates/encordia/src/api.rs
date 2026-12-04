@@ -928,7 +928,7 @@ enum TerminalState {
 struct TerminalRow {
     id: String,
     project_id: i64,
-    #[ts(type = "\"claude-code\" | \"omp\" | \"opencode\"")]
+    #[ts(type = "\"claude-code\" | \"omp\" | \"opencode\" | \"copilot\"")]
     source: String,
     cwd: String,
     started_at: DateTime<Utc>,

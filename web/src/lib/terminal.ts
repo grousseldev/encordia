@@ -16,6 +16,7 @@ export const TERMINAL_SOURCES: { value: TerminalSource; label: string }[] = [
   { value: 'claude-code', label: 'Claude Code' },
   { value: 'omp', label: 'oh-my-pi' },
   { value: 'opencode', label: 'OpenCode' },
+  { value: 'copilot', label: 'Copilot CLI' },
 ]
 
 /** The display name of every Source, under each name the API gives it (the
@@ -23,8 +24,6 @@ export const TERMINAL_SOURCES: { value: TerminalSource; label: string }[] = [
 const SOURCE_LABELS: Record<string, string> = {
   ...Object.fromEntries(TERMINAL_SOURCES.map((entry) => [entry.value, entry.label])),
   'oh-my-pi': 'oh-my-pi',
-  // Observed only: a Terminal cannot run it yet, so it is not in TERMINAL_SOURCES.
-  copilot: 'Copilot CLI',
 }
 
 /** A Source's display name, used wherever a Source is shown; a Source this

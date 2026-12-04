@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { sessionRow } from '../test-data'
 import {
+  isTerminalSource,
   modelSuggestions,
   parseControlMessage,
   reconnectDelay,
@@ -27,12 +28,23 @@ describe('sourceLabel', () => {
 })
 
 describe('TERMINAL_SOURCES', () => {
-  it('offers Claude Code, oh-my-pi, then OpenCode', () => {
+  it('offers Claude Code, oh-my-pi, OpenCode, then Copilot CLI', () => {
     expect(TERMINAL_SOURCES).toEqual([
       { value: 'claude-code', label: 'Claude Code' },
       { value: 'omp', label: 'oh-my-pi' },
       { value: 'opencode', label: 'OpenCode' },
+      { value: 'copilot', label: 'Copilot CLI' },
     ])
+  })
+})
+
+describe('isTerminalSource', () => {
+  it('accepts the four Sources a Terminal can run and nothing else', () => {
+    for (const source of ['claude-code', 'omp', 'opencode', 'copilot']) {
+      expect(isTerminalSource(source)).toBe(true)
+    }
+    expect(isTerminalSource('oh-my-pi')).toBe(false)
+    expect(isTerminalSource('hologram')).toBe(false)
   })
 })
 
@@ -163,6 +175,21 @@ describe('modelSuggestions', () => {
 
     expect(modelSuggestions(withProvider, 'claude-code')).toEqual(['claude-opus-5-5'])
     expect(modelSuggestions(withProvider, 'omp')).toEqual(['gpt-5'])
+  })
+
+  it('gives Copilot CLI its models without a provider prefix, auto left to the user', () => {
+    const copilot = [
+      sessionRow({ source: 'copilot', main_agent_model: 'gpt-5.2', main_agent_provider: 'openai' }),
+      sessionRow({
+        source: 'copilot',
+        main_agent_model: 'claude-sonnet-4.5',
+        main_agent_provider: 'anthropic',
+      }),
+      sessionRow({ source: 'copilot', main_agent_model: 'gpt-5.2', main_agent_provider: 'openai' }),
+      sessionRow({ source: 'copilot', main_agent_model: null, main_agent_provider: null }),
+    ]
+
+    expect(modelSuggestions(copilot, 'copilot')).toEqual(['gpt-5.2', 'claude-sonnet-4.5'])
   })
 })
 
