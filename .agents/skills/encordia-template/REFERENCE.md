@@ -40,7 +40,7 @@ NEVER:
 | `inputs` | list of inputs | no | `[]` | entries with `id` and `question` | Each `id` unique among the inputs and never `input`; each `question` a non-empty string. |
 | `steps` | list of steps | yes | none | at least one step | Order is the order shown, not an execution order. |
 | `id` | string | yes | none | `a-z`, `0-9`, `-` | Not starting with `-`, unique in the template. |
-| `source` | string | yes | none | `claude-code`, `omp`, `opencode` | Which agent program runs the step. |
+| `source` | string | yes | none | `claude-code`, `omp`, `opencode`, `copilot` | Which agent program runs the step. |
 | `model` | string | yes | none | free text | Not empty. Never checked against a list. `opencode`: `provider/model`, no `#`. |
 | `effort` | string | yes | none | `low`, `medium`, `high`, `xhigh`, `max` | Required even for `opencode`. |
 | `interactive` | boolean | yes | none | `true`, `false` | `true`: the user works with the agent in a Terminal. |
@@ -97,11 +97,13 @@ The step's name, used by `needs`, `for_each` and `deliverables_from`. It uses `a
 
 ### `source`
 
-`claude-code`, `omp` or `opencode`, written like the CLI's `--source`. The Source decides which program runs the step (`claude`, `omp` or `opencode`) and how `model`, `effort` and `permissions` are passed. A workflow can mix Sources.
+`claude-code`, `omp`, `opencode` or `copilot`, written like the CLI's `--source`. The Source decides which program runs the step (`claude`, `omp`, `opencode` or `copilot`) and how `model`, `effort` and `permissions` are passed. A workflow can mix Sources.
 
 ### `model`
 
 A non-empty string, passed to the Source as written. It is never checked: if the name is wrong, the step fails when it runs.
+
+With `source: copilot`, `model` is free text (`auto` lets Copilot CLI pick its own model).
 
 With `source: opencode`, `model` is `provider/model` (a non-empty provider, a `/`, a non-empty model that may hold more `/`) and holds no `#` anywhere. The variant comes from `effort`.
 
@@ -288,6 +290,16 @@ steps:                                       # required
       Review the merged changes against the agreed plan. Fix small problems in
       place; do not widen the scope.
     deliverable: A verdict, approve or changes needed, and why.   # optional, default none
+
+  - id: summary                              # required
+    source: copilot                          # required
+    model: auto                              # required
+    effort: low                              # required
+    interactive: false                       # required
+    needs: [review]                          # optional, default []
+    prompt: |                                # required
+      Summarise the review in three lines.
+    deliverable: The summary.                # optional, default none
 ```
 
 ## Real templates

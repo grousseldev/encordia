@@ -484,12 +484,25 @@ impl Setup {
         } else {
             (MISSING_PROGRAM.to_string(), MISSING_PROGRAM.to_string())
         };
+        // Copilot CLI is faked with OpenCode (no interactive fake yet).
+        let copilot_program = if opencode {
+            let root = home.join(".copilot").join("session-state");
+            write_fake(
+                &bin,
+                "copilot",
+                "fake-copilot.sh",
+                (root.as_path(), root.as_path(), pids.as_path()),
+            )
+        } else {
+            MISSING_PROGRAM.to_string()
+        };
         let worktrees = temp_root.join("worktrees");
         let workflow_worktrees = temp_root.join("workflow-worktrees");
         let config = WorkflowConfig {
             claude_program,
             omp_program,
             opencode_program,
+            copilot_program,
             index_delay: Duration::from_millis(500),
             kill_grace,
             git: Git::new(Some(git_bin.clone().into_os_string())),
@@ -22895,4 +22908,175 @@ async fn a_manual_check_of_a_manual_only_agent_starts_one_session_and_launches_p
     assert_eq!(firings.len(), 2, "{firings:?}");
     assert!(firings.iter().all(|firing| firing.manual), "{firings:?}");
     assert_eq!(setup.pwd_of_starts("claude").len(), 1);
+}
+
+// --- Copilot CLI steps (ticket #537): `copilot --prompt=<prompt> --session-id
+// <uuid> ...` on a session id encordia chooses, nothing on stdin.
+
+#[tokio::test]
+async fn an_autonomous_copilot_step_runs_to_done_on_the_session_encordia_chose_with_its_prompt_as_an_argument()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let id = setup
+        .run(&[
+            step_with("build", "copilot", "Build it.", "permissions: all"),
+            // The same prompt on a Source that takes it as an argument: what
+            // the prompt is, as encordia builds it.
+            step_with("twin", "omp", "Build it.", "permissions: all"),
+            step_with("review", "omp", "Review it.", "needs: [build]"),
+        ])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let build = row(&detail, "build");
+    assert_eq!(build["status"], "done");
+    assert_eq!(build["failure"], Value::Null);
+    assert_eq!(build["session"]["source"], "copilot");
+    let session = session_id(&detail, "build");
+    let text = deliverable(&detail, "build");
+    let repo = setup.repo.to_str().unwrap();
+    assert!(
+        text.starts_with(&format!(
+            "args: --session-id {session} --model m-build --reasoning-effort low --no-ask-user --no-color --output-format json --trust-folder --allow-all\ncwd:{repo}\n"
+        )),
+        "{text}"
+    );
+    assert_eq!(
+        echoed_prompt(&text),
+        echoed_prompt(&deliverable(&detail, "twin"))
+    );
+    assert!(
+        deliverable(&detail, "review").contains(&format!("### build\n\n{text}")),
+        "the Deliverable is handed on"
+    );
+    let (_, raw) = setup.get(&format!("/api/workflows/{id}")).await;
+    let stats = &row(&raw, "build")["stats"];
+    assert_eq!(stats["by_model"][0]["model"], "fake-model", "{stats:#}");
+    assert_eq!(setup.diff_of(id, "build").await["state"], "frozen");
+}
+
+#[tokio::test]
+async fn a_prompt_that_starts_with_a_dash_or_holds_quotes_reaches_copilot_as_written() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with(
+            "build",
+            "copilot",
+            "\"--model=x it's \\\"quoted\\\"\"",
+            "",
+        )])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let text = deliverable(&detail, "build");
+    assert!(
+        step_part(&text).starts_with("--model=x it's \"quoted\""),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_copilot_step_that_exits_non_zero_fails_with_its_last_json_error_line_else_with_its_exit_code()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with(
+                "with-message",
+                "copilot",
+                "FAKE_ERROR_LINE=boom FAKE_EXIT_LATE x",
+                "",
+            ),
+            step_with("without-message", "copilot", "FAKE_EXIT_LATE x", ""),
+            step_with("exit-zero", "copilot", "FAKE_ERROR_LINE=ignored x", ""),
+            step_with("after", "omp", "after", "needs: [with-message]"),
+        ])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    assert_eq!(
+        row(&detail, "with-message")["failure"],
+        "copilot: fake error: boom"
+    );
+    assert_eq!(row(&detail, "without-message")["failure"], "exit code 3");
+    assert_eq!(row(&detail, "exit-zero")["status"], "done");
+    assert_eq!(row(&detail, "after")["status"], "pending");
+}
+
+#[tokio::test]
+async fn retry_of_a_failed_copilot_step_runs_it_again_on_a_new_session_id() {
+    let setup = Setup::faked().await;
+    let (marker, release) = setup.fail_until("draft");
+    let id = setup
+        .run(&[step_with(
+            "draft",
+            "copilot",
+            &format!("{marker} FAKE_SLEEP Write."),
+            "permissions: edits",
+        )])
+        .await;
+    let failed = setup.finished(id).await;
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    let first = session_id(&failed, "draft");
+    std::fs::write(&release, "").unwrap();
+
+    let (status, body) = setup.retry(id, "draft").await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let second = session_id(&detail, "draft");
+    assert_ne!(second, first);
+    let text = deliverable(&detail, "draft");
+    assert!(
+        text.contains(&format!("--session-id {second}")) && text.contains("--allow-tool=write"),
+        "{text}"
+    );
+    assert!(!text.contains("--resume"), "{text}");
+    assert_eq!(
+        row(&detail, "draft")["earlier_sessions"][0]["session"],
+        json!({ "source": "copilot", "session_id": first })
+    );
+}
+
+#[tokio::test]
+async fn stop_kills_a_running_copilot_step() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("hang", "copilot", "do it FAKE_HANG", "")])
+        .await;
+    let pids = setup.hanging(1).await;
+
+    let (status, body) = setup.stop(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(pids.iter().all(|pid| !is_alive(*pid)), "{pids:?}");
+    let detail = setup.detail(id).await;
+    assert_eq!(detail["status"], "stopped");
+    assert_eq!(row(&detail, "hang")["status"], "stopped");
+}
+
+#[tokio::test]
+async fn a_copilot_step_on_a_serve_that_does_not_index_copilot_answers_422_naming_its_steps() {
+    let setup = Setup::indexing(&[Source::Omp, Source::ClaudeCode]).await;
+    setup.write_template(
+        "flow",
+        &template_of(&[
+            step("spec", ""),
+            step_with("build", "copilot", "Build.", "needs: [spec]"),
+        ]),
+    );
+
+    let (status, text) = setup.launch(json!({})).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+    assert!(text.contains("copilot (steps build)"), "{text}");
+    assert_eq!(setup.workflows().await, json!([]));
 }

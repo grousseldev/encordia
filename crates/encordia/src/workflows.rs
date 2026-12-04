@@ -161,6 +161,7 @@ pub struct WorkflowConfig {
     pub claude_program: String,
     pub omp_program: String,
     pub opencode_program: String,
+    pub copilot_program: String,
     pub index_delay: Duration,
     pub kill_grace: Duration,
     pub git: Git,
@@ -180,6 +181,7 @@ impl WorkflowConfig {
             claude_program: "claude".to_string(),
             omp_program: "omp".to_string(),
             opencode_program: "opencode".to_string(),
+            copilot_program: "copilot".to_string(),
             index_delay: INDEX_DELAY,
             kill_grace: KILL_GRACE,
             git: Git::new(std::env::var_os("PATH")),
@@ -199,6 +201,7 @@ impl WorkflowConfig {
             claude_program: "/nonexistent/claude".to_string(),
             omp_program: "/nonexistent/omp".to_string(),
             opencode_program: "/nonexistent/opencode".to_string(),
+            copilot_program: "/nonexistent/copilot".to_string(),
             index_delay: Duration::from_millis(200),
             kill_grace: Duration::from_millis(200),
             git: Git::new(None),
@@ -2501,6 +2504,7 @@ impl Manager {
             StepSource::ClaudeCode => &self.config.claude_program,
             StepSource::Omp => &self.config.omp_program,
             StepSource::OpenCode => &self.config.opencode_program,
+            StepSource::Copilot => &self.config.copilot_program,
         };
         let program = find_program(program_name, std::env::var_os("PATH"))
             .ok_or_else(|| format!("program {program_name} not found on PATH"))?;
@@ -2539,6 +2543,24 @@ impl Manager {
             ) => {
                 let args = args::omp_resume_args(session_id, step, comment);
                 (None, Launch::closed(program, args, cwd, Reading::Nothing))
+            }
+            // The prompt (or the gate's comment) is an argument: nothing on
+            // stdin (ADR 0057).
+            (StepSource::Copilot, run) => {
+                let (args, chosen) = match run {
+                    Run::New { prompt } => {
+                        let id = new_session_id().map_err(|err| format!("{err:#}"))?;
+                        (args::copilot_step_args(&id, step, prompt), Some(id))
+                    }
+                    Run::Resume {
+                        session_id,
+                        comment,
+                    } => (args::copilot_resume_args(session_id, step, comment), None),
+                };
+                (
+                    chosen,
+                    Launch::closed(program, args, cwd, Reading::CopilotErrorLines),
+                )
             }
             // The same command for a new session and a refused gate, which
             // continues the step's session: the text goes on stdin.
@@ -2666,6 +2688,11 @@ impl Manager {
                     }
                     // Only a failure reads the error line, so a clean exit
                     // never waits for a pipe that a child may still hold.
+                    (Reading::CopilotErrorLines, Some(exit)) => {
+                        let _ = settled_rx.recv_timeout(STDOUT_GRACE);
+                        let message = error_messages_rx.try_iter().last();
+                        failure = Some(copilot_failure(&exit, message.as_deref()));
+                    }
                     (Reading::ErrorLines, Some(exit)) => {
                         let _ = settled_rx.recv_timeout(STDOUT_GRACE);
                         let message = error_messages_rx.try_iter().last();
@@ -4774,6 +4801,8 @@ enum Reading {
     SessionLine,
     /// OpenCode's error lines give the failure reason (ADR 0026).
     ErrorLines,
+    /// Copilot CLI's JSON error lines give the failure reason (ADR 0057).
+    CopilotErrorLines,
 }
 
 /// Reads a process's output to its end and discards it, after having looked
@@ -4808,7 +4837,11 @@ fn drain_stdout(
             let _ = settled.send(());
         }
         Reading::ErrorLines => {
-            send_error_messages(&mut reader, error_messages);
+            send_error_messages(&mut reader, error_messages, args::opencode_error_message);
+            let _ = settled.send(());
+        }
+        Reading::CopilotErrorLines => {
+            send_error_messages(&mut reader, error_messages, args::copilot_error_message);
             let _ = settled.send(());
         }
     }
@@ -4818,7 +4851,11 @@ fn drain_stdout(
 /// Reads OpenCode's output line by line to its end and sends the message of
 /// each error line ([`args::opencode_error_message`]); a line longer than
 /// [`MAX_ERROR_LINE`] is skipped whole.
-fn send_error_messages(reader: &mut impl BufRead, messages: &Sender<String>) {
+fn send_error_messages(
+    reader: &mut impl BufRead,
+    messages: &Sender<String>,
+    error_message: fn(&[u8]) -> Option<String>,
+) {
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -4832,7 +4869,7 @@ fn send_error_messages(reader: &mut impl BufRead, messages: &Sender<String>) {
         };
         if !line.ends_with(b"\n") && read as u64 == MAX_ERROR_LINE {
             skip_rest_of_line(reader);
-        } else if let Some(message) = args::opencode_error_message(&line) {
+        } else if let Some(message) = error_message(&line) {
             let _ = messages.send(message);
         }
     }
@@ -4862,6 +4899,16 @@ pub(crate) fn skip_rest_of_line(reader: &mut impl BufRead) {
 fn opencode_failure(exit_reason: &str, error_message: Option<&str>) -> ProcessFailure {
     match error_message {
         Some(message) => ProcessFailure::OpenCode(one_line(&format!("opencode: {message}"))),
+        None => ProcessFailure::Exit(exit_reason.to_string()),
+    }
+}
+
+/// Why a Copilot CLI process that exited non-zero failed its step: the
+/// message of its last JSON error line, `copilot: <message>` on one line,
+/// else `exit_reason`, the reason from its exit status.
+fn copilot_failure(exit_reason: &str, error_message: Option<&str>) -> ProcessFailure {
+    match error_message {
+        Some(message) => ProcessFailure::OpenCode(one_line(&format!("copilot: {message}"))),
         None => ProcessFailure::Exit(exit_reason.to_string()),
     }
 }
@@ -4936,6 +4983,7 @@ pub(crate) fn source_of(source: StepSource) -> Source {
         StepSource::ClaudeCode => Source::ClaudeCode,
         StepSource::Omp => Source::Omp,
         StepSource::OpenCode => Source::OpenCode,
+        StepSource::Copilot => Source::Copilot,
     }
 }
 
@@ -4954,6 +5002,7 @@ pub fn unindexed_steps(steps: &[Step], indexed: &[Source]) -> Option<String> {
         StepSource::Omp,
         StepSource::ClaudeCode,
         StepSource::OpenCode,
+        StepSource::Copilot,
     ] {
         if indexed.contains(&source_of(source)) {
             continue;
@@ -5184,7 +5233,11 @@ mod tests {
         );
         let (messages, received) = mpsc::channel();
 
-        send_error_messages(&mut output.as_bytes(), &messages);
+        send_error_messages(
+            &mut output.as_bytes(),
+            &messages,
+            args::opencode_error_message,
+        );
         drop(messages);
 
         assert_eq!(

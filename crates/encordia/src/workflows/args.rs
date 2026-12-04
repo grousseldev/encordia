@@ -273,7 +273,6 @@ fn opencode_model(step: &Step) -> String {
 /// never read as a flag), the session id encordia chose, the step's model
 /// and effort, no question to the user, no colour, JSON output, the step's
 /// directory trusted, then the Permissions flags. Nothing goes on stdin.
-#[allow(dead_code)] // wired into the engine by #537
 pub fn copilot_step_args(session_id: &str, step: &Step, prompt: &str) -> Vec<String> {
     copilot_print_args(
         ["--session-id".to_string(), session_id.to_string()],
@@ -286,7 +285,6 @@ pub fn copilot_step_args(session_id: &str, step: &Step, prompt: &str) -> Vec<Str
 /// Copilot CLI's arguments for a refused gate: the same session resumed
 /// (`--resume=<id>`) with the comment as its prompt, the same model, effort
 /// and Permissions.
-#[allow(dead_code)] // wired into the engine by #537
 pub fn copilot_resume_args(session_id: &str, step: &Step, comment: &str) -> Vec<String> {
     copilot_print_args([format!("--resume={session_id}")], step, comment, true)
 }
@@ -327,7 +325,6 @@ pub fn copilot_interactive_resume_args(session_id: &str, step: &Step) -> Vec<Str
     args
 }
 
-#[allow(dead_code)] // wired into the engine by #537
 fn copilot_print_args(
     session: impl IntoIterator<Item = String>,
     step: &Step,
@@ -351,7 +348,6 @@ fn copilot_print_args(
     args
 }
 
-#[allow(dead_code)] // wired into the engine by #537
 fn copilot_model_effort(step: &Step, with_effort: bool) -> Vec<String> {
     let mut flags = vec!["--model".to_string(), step.model.clone()];
     if with_effort {
@@ -365,7 +361,6 @@ fn copilot_model_effort(step: &Step, with_effort: bool) -> Vec<String> {
 
 /// Copilot CLI's Permissions flags: none for `default`, `--allow-tool=write`
 /// for `edits`, `--allow-all` for `all`.
-#[allow(dead_code)] // wired into the engine by #537
 fn copilot_permission_flags(step: &Step) -> Vec<String> {
     match step.permissions {
         Permissions::Default => Vec::new(),
@@ -388,7 +383,6 @@ pub fn is_copilot_effort_unsupported(message: &str) -> bool {
 /// with `"type":"error"` and a text `message` (at the top or under `error`
 /// or `data`). Unknown, broken and blank lines are ignored; `None` when no
 /// line is an error.
-#[allow(dead_code)] // wired into the engine by #537
 pub fn copilot_error_message(stdout: &[u8]) -> Option<String> {
     stdout
         .split(|byte| *byte == b'\n')
@@ -396,7 +390,6 @@ pub fn copilot_error_message(stdout: &[u8]) -> Option<String> {
         .next_back()
 }
 
-#[allow(dead_code)] // wired into the engine by #537
 fn copilot_error_line(line: &[u8]) -> Option<String> {
     let value: serde_json::Value = serde_json::from_slice(line).ok()?;
     let kind = value.get("type")?.as_str()?;
