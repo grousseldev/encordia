@@ -484,17 +484,17 @@ impl Setup {
         } else {
             (MISSING_PROGRAM.to_string(), MISSING_PROGRAM.to_string())
         };
-        // Copilot CLI is faked with OpenCode (no interactive fake yet).
-        let copilot_program = if opencode {
+        // The Workflow engine runs the print-mode fake, a step Terminal the
+        // interactive one.
+        let (copilot_program, copilot_tui) = if opencode {
             let root = home.join(".copilot").join("session-state");
-            write_fake(
-                &bin,
-                "copilot",
-                "fake-copilot.sh",
-                (root.as_path(), root.as_path(), pids.as_path()),
+            let dirs = (root.as_path(), root.as_path(), pids.as_path());
+            (
+                write_fake(&bin, "copilot", "fake-copilot.sh", dirs),
+                write_fake(&bin, "copilot-tui", "fake-copilot-tui.sh", dirs),
             )
         } else {
-            MISSING_PROGRAM.to_string()
+            (MISSING_PROGRAM.to_string(), MISSING_PROGRAM.to_string())
         };
         let worktrees = temp_root.join("worktrees");
         let workflow_worktrees = temp_root.join("workflow-worktrees");
@@ -513,7 +513,7 @@ impl Setup {
             claude_program: claude_tui,
             omp_program: omp_tui,
             opencode_program: opencode_tui,
-            copilot_program: MISSING_PROGRAM.to_string(),
+            copilot_program: copilot_tui,
             claude_state_dir: claude_state,
             omp_state_dir: omp_state,
             poll_interval: Duration::from_millis(50),
@@ -23079,4 +23079,179 @@ async fn a_copilot_step_on_a_serve_that_does_not_index_copilot_answers_422_namin
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains("copilot (steps build)"), "{text}");
     assert_eq!(setup.workflows().await, json!([]));
+}
+
+// --- Interactive Copilot CLI steps, Takeover and Reopen terminal (milestone
+// 12c, ticket #540): the step Terminal runs `copilot -i` on the session
+// encordia chose and follows only that session.
+
+#[tokio::test]
+async fn an_interactive_copilot_step_gets_its_prompt_after_i_in_one_argument_and_its_status_follows_the_agent_turn()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("first", "omp", "Write the spec.", ""),
+            tui_step(
+                "talk",
+                "copilot",
+                "\"--model=x it's \\\"quoted\\\"\"",
+                "needs: [first]",
+            ),
+        ])
+        .await;
+
+    let detail = setup.waiting_with_terminal(id, "talk").await;
+
+    // Opened with its prompt, the step ran until its agent's Reply ended
+    // the Agent turn.
+    assert_eq!(setup.states(id, "talk"), &["running", "user"]);
+    assert_eq!(row(&detail, "talk")["session"]["source"], "copilot");
+    // The fake refuses any argument it does not know: the prompt came after
+    // `-i` and was recorded as written.
+    let session = session_id(&detail, "talk");
+    let replies = setup.replies("copilot", &session, 1).await;
+    assert!(
+        step_part(replies.last().unwrap()).starts_with("--model=x it's \"quoted\""),
+        "{replies:?}"
+    );
+
+    // The agent works, then replies: the status follows the Agent turn.
+    let terminal = terminal_id(&detail, "talk");
+    setup.type_line(&terminal, "work");
+    let detail = setup.in_terminal_as(id, "talk", "running").await;
+    assert_eq!(row(&detail, "talk")["status"], "running", "{detail:#}");
+    setup.type_line(&terminal, "reply done");
+    setup.in_terminal_as(id, "talk", "waiting").await;
+    assert_eq!(
+        setup.states(id, "talk"),
+        ["running", "user", "running", "user"]
+    );
+}
+
+#[tokio::test]
+async fn an_interactive_copilot_step_accepts_all_three_permissions_and_passes_their_flags() {
+    for (permissions, flag) in [
+        ("default", ""),
+        ("edits", " --allow-tool=write"),
+        ("all", " --allow-all"),
+    ] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[tui_step(
+                "talk",
+                "copilot",
+                "Talk it over.",
+                &format!("permissions: {permissions}"),
+            )])
+            .await;
+
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+
+        let session = session_id(&detail, "talk");
+        let replies = setup.replies("copilot", &session, 1).await;
+        let expected = format!(
+            "<deliverable>\nargs: --session-id {session} --model m-talk --reasoning-effort low{flag}\n"
+        );
+        assert!(
+            replies[0].starts_with(&expected),
+            "{permissions}: {replies:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn reopen_terminal_resumes_the_session_of_a_copilot_step_with_no_prompt() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step(
+            "talk",
+            "copilot",
+            "Talk it over.",
+            "permissions: edits",
+        )])
+        .await;
+    let first = setup.exit_source(id, "talk", "copilot").await;
+    let session = session_id(&setup.detail(id).await, "talk");
+
+    let (status, body) = setup.reopen(id, "talk").await;
+
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let reopened = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+    assert_ne!(reopened, first);
+    let detail = setup.running_in(id, "talk", &reopened).await;
+    assert_eq!(row(&detail, "talk")["waiting_for"], "user");
+    assert_eq!(session_id(&detail, "talk"), session);
+    // The exited Terminal the step left behind is closed.
+    let (status, _) = setup.get(&format!("/api/terminals/{first}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // The fake refuses a resume with a prompt or with print-mode flags.
+    setup.type_line(&reopened, "args");
+    let replies = setup.replies("copilot", &session, 2).await;
+    assert_eq!(
+        replies.last().unwrap(),
+        &format!(
+            "args: --resume={session} --model m-talk --reasoning-effort low --allow-tool=write"
+        )
+    );
+
+    // Reopen again while it runs: the same Terminal, nothing started.
+    let (status, body) = setup.reopen(id, "talk").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["terminal_id"], reopened.as_str());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(setup.terminal_count().await, 1);
+}
+
+#[tokio::test]
+async fn takeover_of_a_failed_autonomous_copilot_step_resumes_its_session_by_hand_and_step_done_ends_it()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with(
+                "draft",
+                "copilot",
+                "FAKE_EXIT_LATE Write.",
+                "permissions: all",
+            ),
+            step_with("last", "omp", "Finish.", "needs: [draft]"),
+        ])
+        .await;
+    let failed = setup.finished(id).await;
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    let draft = row(&failed, "draft");
+    assert_eq!(draft["failure"], "exit code 3");
+    assert_eq!(draft["can_take_over"], true);
+    let session = session_id(&failed, "draft");
+    setup.session_archived("copilot", &session).await;
+
+    let (status, body) = setup.takeover(id, "draft").await;
+
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let terminal = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+    let detail = setup.running_in(id, "draft", &terminal).await;
+    assert_eq!(detail["status"], "waiting", "{detail:#}");
+    let draft = row(&detail, "draft");
+    assert_eq!(draft["waiting_for"], "user");
+    assert!(draft["taken_over_at"].is_string());
+    assert_eq!(session_id(&detail, "draft"), session);
+    // The same session, with no prompt and no print-mode flag.
+    setup.type_line(&terminal, "args");
+    let replies = setup.replies("copilot", &session, 2).await;
+    assert_eq!(
+        replies.last().unwrap(),
+        &format!("args: --resume={session} --model m-draft --reasoning-effort low --allow-all")
+    );
+    let (status, _) = setup.takeover(id, "draft").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // The user finishes by hand: Step done ends the step and starts `last`.
+    setup.type_line(&terminal, "reply_marked the finished draft");
+    setup.session_file_holds("the finished draft").await;
+    let (status, body) = setup.done(id, "draft").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(row(&detail, "draft")["deliverable"], "the finished draft");
 }

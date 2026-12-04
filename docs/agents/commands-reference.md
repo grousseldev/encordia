@@ -920,6 +920,19 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (`opencode: <message>`), never a silent fallback. Interactive `mini`
   replaces an unknown variant by itself and writes no warning. A repeated
   step's warnings live on its items.
+  An interactive Copilot CLI step (milestone 12c, spec #535, ticket #540)
+  opens its step Terminal as `copilot -i <prompt> --session-id <uuid> --model
+  <model> --reasoning-effort <effort> [--allow-tool=write | --allow-all]` in the
+  unit's directory (`args::copilot_interactive_step_args`: the prompt is one
+  argument after `-i`), `<uuid>` created by Encordia
+  (`terminal::new_session_id`) and announced to the engine as the step's session
+  when the Terminal opens; the program is `TerminalConfig.copilot_program`
+  (default `copilot`). No state file: the Terminal's session never changes, and
+  the Step status follows the Agent turn of the Main agent read from the
+  session. Takeover and Reopen terminal run `copilot --resume=<id> --model ...
+  --reasoning-effort ...` (same Permissions flags) with no prompt
+  (`args::copilot_interactive_resume_args`). All three Permissions are accepted.
+  A Copilot CLI Terminal outside a Workflow step stays refused until 12b.
   An interactive OpenCode step (milestone 9c, ADR 0026, spec #270, ticket #277)
   opens its step Terminal as `opencode mini --standalone --session <id> --model
   <provider/model>#<effort> --prompt=<prompt>` in the unit's directory
