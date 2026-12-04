@@ -40,7 +40,10 @@ pub fn parse_lines(content: &[u8], file_label: &str) -> ParsedFile {
             continue;
         }
         match serde_json::from_str::<RawEvent>(text) {
-            Ok(event) => parsed.events.push(event),
+            Ok(event) => parsed.events.push(RawEvent {
+                line: line_no,
+                ..event
+            }),
             Err(err) => parsed
                 .issues
                 .push(issue(file_label, line_no, err.to_string())),
@@ -232,7 +235,7 @@ fn build_agent(
         if let Err(err) = read() {
             issues.push(issue(
                 file_label,
-                0,
+                event.line,
                 format!("{}: {err}", event.kind.name()),
             ));
         }
