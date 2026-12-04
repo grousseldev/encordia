@@ -76,12 +76,6 @@ impl Source {
             Source::Copilot => &CopilotAdapter,
         }
     }
-
-    /// Whether a Terminal can launch or resume this Source: not Copilot CLI
-    /// yet (milestone 12b).
-    fn runs_in_terminal(self) -> bool {
-        self != Source::Copilot
-    }
 }
 
 /// The [`Source`] named `name` ([`SourceAdapter::name`]), among every

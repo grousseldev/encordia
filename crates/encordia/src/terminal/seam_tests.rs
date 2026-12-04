@@ -80,6 +80,21 @@ impl Server {
         claude_program: &str,
         opencode_program: &str,
     ) -> Server {
+        Server::start_with_programs(omp_program, claude_program, opencode_program, "/bin/cat").await
+    }
+
+    /// As [`Server::start`], whose Terminals run `copilot_program` for
+    /// Copilot CLI.
+    async fn start_with_copilot(copilot_program: &str) -> Server {
+        Server::start_with_programs("/bin/cat", "/bin/cat", "/bin/cat", copilot_program).await
+    }
+
+    async fn start_with_programs(
+        omp_program: &str,
+        claude_program: &str,
+        opencode_program: &str,
+        copilot_program: &str,
+    ) -> Server {
         let temp = tempfile::TempDir::new().unwrap();
         let db_path = temp.path().join("archive.db");
         let repo = std::fs::canonicalize(temp.path()).unwrap().join("repo");
@@ -106,6 +121,7 @@ impl Server {
                 claude_program: claude_program.to_string(),
                 omp_program: omp_program.to_string(),
                 opencode_program: opencode_program.to_string(),
+                copilot_program: copilot_program.to_string(),
                 claude_state_dir: claude_state_dir.clone(),
                 omp_state_dir: omp_state_dir.clone(),
                 poll_interval: Duration::from_millis(50),
@@ -986,6 +1002,96 @@ async fn an_opencode_resume_runs_mini_on_the_sessions_id_in_its_directory_and_re
         .post(
             "/api/terminals",
             json!({ "resume": { "source": "opencode", "session_id": "ses_resumed" } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["terminal_id"], id.as_str());
+    let (_, all) = server.get("/api/terminals").await;
+    assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
+}
+
+#[tokio::test]
+async fn a_copilot_launch_passes_separate_arguments_and_records_its_session_at_open() {
+    let server = Server::start_with_copilot(&fixture_script("args-dir-and-cat.sh")).await;
+    let id = server
+        .launch(
+            "copilot",
+            json!({ "model": "gpt-5.1", "name": "fix the $(bug); rm -rf" }),
+        )
+        .await;
+    let mut ws = server.connect(&id).await;
+
+    let output = read_until(&mut ws, &format!("dir:{}", server.project_root)).await;
+
+    let conn = Connection::open(&server.db_path).unwrap();
+    let (session_id, model, name): (String, Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT session_id, requested_model, name FROM launched_sessions WHERE source = 'copilot'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(model.as_deref(), Some("gpt-5.1"));
+    assert_eq!(name.as_deref(), Some("fix the $(bug); rm -rf"));
+    assert_eq!(session_id.len(), 36, "{session_id}");
+    assert_eq!(&session_id[14..15], "4", "a UUID v4: {session_id}");
+    let expected = format!(
+        "arg:--session-id\r\narg:{session_id}\r\narg:--model\r\narg:gpt-5.1\r\narg:--name\r\narg:fix the $(bug); rm -rf\r\ndir:"
+    );
+    assert!(output.contains(&expected), "{output:?}");
+
+    // No state file: the Terminal keeps the session it was launched on.
+    let row = server.terminal_row(&id).await;
+    assert_eq!(row["current_session"], session_id);
+    assert_eq!(row["previous_sessions"], json!([]));
+    assert_eq!(row["source"], "copilot");
+}
+
+#[tokio::test]
+async fn a_copilot_resume_runs_on_the_sessions_id_in_its_directory_and_records_it() {
+    let server = Server::start_with_copilot(&fixture_script("args-dir-and-cat.sh")).await;
+    archive_session(&server, "copilot", "0b9c8a52-1111-4222-8333-444455556666");
+
+    let (status, body) = server
+        .post(
+            "/api/terminals",
+            json!({
+                "resume": { "source": "copilot", "session_id": "0b9c8a52-1111-4222-8333-444455556666" },
+                "model": "auto",
+                "name": "back again",
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["terminal_id"].as_str().unwrap().to_string();
+    let mut ws = server.connect(&id).await;
+    let output = read_until(&mut ws, &format!("dir:{}", server.project_root)).await;
+
+    // The exact id, never `--resume` or `--continue`; no `--name`.
+    let expected = "arg:--session-id\r\narg:0b9c8a52-1111-4222-8333-444455556666\r\narg:--model\r\narg:auto\r\ndir:";
+    assert!(output.contains(expected), "{output:?}");
+    let conn = Connection::open(&server.db_path).unwrap();
+    let row: (String, Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT session_id, requested_model, name FROM launched_sessions WHERE source = 'copilot'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (
+            "0b9c8a52-1111-4222-8333-444455556666".to_string(),
+            Some("auto".to_string()),
+            Some("back again".to_string())
+        )
+    );
+
+    // A second resume of the running session starts nothing.
+    let (status, again) = server
+        .post(
+            "/api/terminals",
+            json!({ "resume": { "source": "copilot", "session_id": "0b9c8a52-1111-4222-8333-444455556666" } }),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{again}");

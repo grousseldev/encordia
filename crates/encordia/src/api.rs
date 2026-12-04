@@ -2321,11 +2321,10 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
         Ok(validated) => validated,
         Err(response) => return *response,
     };
-    let Some(source) = crate::source_named(&body.source).filter(|source| source.runs_in_terminal())
-    else {
+    let Some(source) = crate::source_named(&body.source) else {
         return (
             StatusCode::BAD_REQUEST,
-            "source must be \"claude-code\", \"omp\" or \"opencode\"",
+            "source must be \"claude-code\", \"omp\", \"opencode\" or \"copilot\"",
         )
             .into_response();
     };
@@ -2544,13 +2543,6 @@ async fn resume_terminal(state: AppState, body: ResumeBody) -> Response {
     let Some(source) = crate::source_named(&source) else {
         return (StatusCode::NOT_FOUND, "unknown source").into_response();
     };
-    if !source.runs_in_terminal() {
-        return (
-            StatusCode::BAD_REQUEST,
-            "this source cannot be resumed in a Terminal",
-        )
-            .into_response();
-    }
     let adapter = source.adapter();
 
     let db_path = Arc::clone(&state.db_path);
@@ -11287,6 +11279,7 @@ mod tests {
                 claude_program: claude_program.to_string(),
                 omp_program: omp_program.to_string(),
                 opencode_program: omp_program.to_string(),
+                copilot_program: omp_program.to_string(),
                 ..terminal_config()
             },
         )
@@ -12689,18 +12682,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn launching_or_resuming_a_copilot_cli_session_answers_400() {
+    async fn launching_a_copilot_cli_session_answers_201_and_starts_a_terminal_on_a_uuid() {
         let setup = launch_setup().await;
 
         let (status, text) = setup
-            .launch(serde_json::json!({ "source": "copilot" }))
+            .launch(serde_json::json!({
+                "source": "copilot",
+                "model": "auto",
+                "name": "my session",
+            }))
             .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let (_, all) = request(&setup.router, "/api/terminals").await;
+        assert_eq!(all[0]["source"], "copilot");
+        assert_eq!(all[0]["current_session"].as_str().unwrap().len(), 36);
+    }
+
+    #[tokio::test]
+    async fn resuming_a_copilot_cli_session_answers_201_and_starts_a_terminal_on_its_id() {
+        let setup = resume_setup().await;
+        let conn = Connection::open(&setup.path).unwrap();
+        conn.execute(
+            "INSERT INTO sessions (source, session_id, cwd) VALUES ('copilot', 'copilot-sid', ?1)",
+            rusqlite::params![setup.repo.to_str().unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_projects (source, session_id, project_id, worktree)
+             VALUES ('copilot', 'copilot-sid', ?1, NULL)",
+            rusqlite::params![setup.project_id],
+        )
+        .unwrap();
+        drop(conn);
 
         let (status, text) = setup
-            .resume("copilot", "any-session", serde_json::json!({}))
+            .resume("copilot", "copilot-sid", serde_json::json!({}))
             .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let id = json_body(&text)["terminal_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (_, row) = request(&setup.router, &format!("/api/terminals/{id}")).await;
+        assert_eq!(row["source"], "copilot", "{row}");
+        assert_eq!(row["cwd"], setup.repo.to_str().unwrap());
+        assert_eq!(row["current_session"], "copilot-sid");
     }
 
     // --- OpenCode: launched and resumed from encordia (milestone 9b).
@@ -12848,7 +12876,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn launching_a_source_encordia_does_not_know_answers_400_naming_the_three_sources() {
+    async fn launching_a_source_encordia_does_not_know_answers_400_naming_the_four_sources() {
         let setup = launch_setup().await;
 
         let (status, text) = setup
@@ -12856,7 +12884,7 @@ mod tests {
             .await;
 
         assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
-        for name in ["claude-code", "omp", "opencode"] {
+        for name in ["claude-code", "omp", "opencode", "copilot"] {
             assert!(text.contains(name), "{name} missing from: {text}");
         }
         let (_, all) = request(&setup.router, "/api/terminals").await;

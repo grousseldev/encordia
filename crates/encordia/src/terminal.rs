@@ -187,6 +187,28 @@ pub fn opencode_resume_args(session_id: &str, model: Option<&str>) -> Vec<String
     opencode_launch_args(session_id, model)
 }
 
+/// Copilot CLI's arguments for a new session: the UUID v4 encordia chose
+/// (`--session-id`), then `--model` and `--name` when given. Each value is
+/// its own argument.
+pub fn copilot_launch_args(
+    session_id: &str,
+    model: Option<&str>,
+    name: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec!["--session-id".to_string(), session_id.to_string()];
+    push_model_and_name(&mut args, model, name);
+    args
+}
+
+/// Copilot CLI's arguments to resume a session: `--session-id` on its exact
+/// id (never `--resume`, which also takes a prefix or a name, nor
+/// `--continue`), then `--model` when given. Never `--name`.
+pub fn copilot_resume_args(session_id: &str, model: Option<&str>) -> Vec<String> {
+    let mut args = vec!["--session-id".to_string(), session_id.to_string()];
+    push_model_and_name(&mut args, model, None);
+    args
+}
+
 /// An OpenCode session id, in OpenCode's own format: `ses_`, 12 lowercase
 /// hex characters, then 14 base62 characters (30 in all). The hex part is
 /// the one's complement, kept to its low 48 bits, of `ms * 4096 + counter`
@@ -322,6 +344,7 @@ pub struct TerminalConfig {
     pub claude_program: String,
     pub omp_program: String,
     pub opencode_program: String,
+    pub copilot_program: String,
     /// Claude Code's `<pid>.json` state files.
     pub claude_state_dir: PathBuf,
     /// oh-my-pi's `<tty>` state files.
@@ -337,6 +360,7 @@ impl TerminalConfig {
             claude_program: "claude".to_string(),
             omp_program: "omp".to_string(),
             opencode_program: "opencode".to_string(),
+            copilot_program: "copilot".to_string(),
             claude_state_dir: home.join(".claude").join("sessions"),
             omp_state_dir: home.join(".omp").join("agent").join("terminal-sessions"),
             poll_interval: STATE_POLL_INTERVAL,
@@ -896,7 +920,7 @@ impl Terminal {
             // No file tells which session an OpenCode client is on (ADR
             // 0025): nothing to poll.
             Source::OpenCode => None,
-            // Never run in a Terminal yet (milestone 12b).
+            // Copilot CLI keeps no file for a process (ADR 0056).
             Source::Copilot => None,
         }
     }
@@ -1157,10 +1181,23 @@ impl Manager {
                 };
                 (args, Some(session_id), Owner::Launched(labels))
             }
-            (_, Source::Copilot) => {
+            (Some(_), Source::Copilot) => {
                 return Err(LaunchError::Failed(anyhow::anyhow!(
-                    "Copilot CLI cannot run in a Terminal yet"
+                    "Copilot CLI cannot run a Workflow step in a Terminal yet"
                 )));
+            }
+            (None, Source::Copilot) => {
+                let session_id = new_session_id()?;
+                let args = copilot_launch_args(
+                    &session_id,
+                    request.model.as_deref(),
+                    request.name.as_deref(),
+                );
+                let labels = Labels {
+                    model: request.model,
+                    name: request.name,
+                };
+                (args, Some(session_id), Owner::Launched(labels))
             }
         };
         self.spawn(NewTerminal {
@@ -1199,9 +1236,9 @@ impl Manager {
                 args::opencode_interactive_resume_args(&request.session_id, &resume.step),
                 Owner::Step(resume.link),
             ),
-            (_, Source::Copilot) => {
+            (Some(_), Source::Copilot) => {
                 return Err(LaunchError::Failed(anyhow::anyhow!(
-                    "Copilot CLI cannot run in a Terminal yet"
+                    "Copilot CLI cannot run a Workflow step in a Terminal yet"
                 )));
             }
             (None, source) => {
@@ -1215,7 +1252,9 @@ impl Manager {
                     Source::OpenCode => {
                         opencode_resume_args(&request.session_id, request.model.as_deref())
                     }
-                    Source::Copilot => unreachable!("a Copilot CLI resume is refused above"),
+                    Source::Copilot => {
+                        copilot_resume_args(&request.session_id, request.model.as_deref())
+                    }
                 };
                 let labels = Labels {
                     model: request.model,
@@ -1273,11 +1312,7 @@ impl Manager {
             Source::ClaudeCode => &self.config.claude_program,
             Source::Omp => &self.config.omp_program,
             Source::OpenCode => &self.config.opencode_program,
-            Source::Copilot => {
-                return Err(LaunchError::Failed(anyhow::anyhow!(
-                    "Copilot CLI cannot run in a Terminal yet"
-                )));
-            }
+            Source::Copilot => &self.config.copilot_program,
         };
         let program = find_program(program_name, std::env::var_os("PATH"))
             .ok_or_else(|| LaunchError::ProgramNotFound(program_name.clone()))?;
@@ -1824,6 +1859,38 @@ mod tests {
             !with_model
                 .iter()
                 .any(|arg| arg == "-c" || arg == "--continue")
+        );
+    }
+
+    #[test]
+    fn a_copilot_launch_is_the_session_id_then_model_then_name_each_its_own_argument() {
+        assert_eq!(
+            copilot_launch_args("0b9c8a52-1111-4222-8333-444455556666", None, None),
+            ["--session-id", "0b9c8a52-1111-4222-8333-444455556666"]
+        );
+        assert_eq!(
+            copilot_launch_args("abc", Some("gpt-5 mini"), Some("fix the bug")),
+            [
+                "--session-id",
+                "abc",
+                "--model",
+                "gpt-5 mini",
+                "--name",
+                "fix the bug"
+            ]
+        );
+        assert_eq!(
+            copilot_launch_args("abc", None, Some("only a name")),
+            ["--session-id", "abc", "--name", "only a name"]
+        );
+    }
+
+    #[test]
+    fn a_copilot_resume_is_the_exact_session_id_and_never_a_name_or_a_continue() {
+        assert_eq!(copilot_resume_args("abc", None), ["--session-id", "abc"]);
+        assert_eq!(
+            copilot_resume_args("abc", Some("auto")),
+            ["--session-id", "abc", "--model", "auto"]
         );
     }
 
