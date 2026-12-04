@@ -1054,7 +1054,7 @@ mod tests {
     }
 
     fn copilot_step(permissions: Permissions) -> Step {
-        let mut step = step(StepSource::OpenCode, Effort::High, permissions);
+        let mut step = step(StepSource::Copilot, Effort::High, permissions);
         step.model = "gpt 5 \"x\"".to_string();
         step
     }
@@ -1134,7 +1134,7 @@ mod tests {
     #[test]
     fn the_copilot_fallback_is_the_run_without_the_reasoning_effort() {
         for (effort, name) in EFFORTS {
-            let step = step(StepSource::OpenCode, effort, Permissions::All);
+            let step = step(StepSource::Copilot, effort, Permissions::All);
             let failed = copilot_step_args("id", &step, "p");
 
             let fallback = copilot_fallback_args("id", &step, "p");
