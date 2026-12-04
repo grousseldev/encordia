@@ -385,8 +385,8 @@ fn archive_lock_path(db_path: &Path) -> PathBuf {
 }
 
 /// `--source` resolved to the Sources to index and watch: all four,
-/// oh-my-pi, Claude Code, OpenCode then Copilot CLI, when omitted. Shared by `index`
-/// and `serve`.
+/// oh-my-pi, Claude Code, OpenCode then Copilot CLI, when omitted. Shared by
+/// `index` and `serve`.
 fn selected_sources(source: Option<Source>) -> Vec<Source> {
     match source {
         Some(source) => vec![source],
