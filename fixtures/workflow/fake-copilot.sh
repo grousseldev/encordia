@@ -11,6 +11,11 @@
 # the working directory and the prompt (see reply_text). A resume appends a
 # user message and a Reply to that file. Nothing is read on stdin.
 #
+# Resumed with the Conflict resolution's instruction (a first line `##
+# Conflict resolution`, ADR 0028), it reads FAKE_RESOLVE=<file>:<content>,
+# FAKE_RESOLVE_DIRTY, FAKE_RESOLVE_WAIT_UNTIL, FAKE_RESOLVE_HOLD_UNTIL and
+# FAKE_RESOLVE_EXIT from the item's own prompt (see common.sh).
+#
 # Markers in the first line of the prompt, or in the first line of the
 # prompt of its `## Item` section, pick another behaviour:
 #   FAKE_EXIT_3     exit with code 3 before printing anything
@@ -108,6 +113,7 @@ mkdir -p "$dir"
 
 if [ "$session_flag" = --resume ]; then
   [ -f "$file" ] || fail "no session to resume: $session_id"
+  resolve_if_asked "$file"
   {
     printf '{"type":"user.message","timestamp":"2026-09-20T10:10:00.000Z","data":{"content":"%s"}}\n' \
       "$(json_escape "$prompt")"
@@ -135,5 +141,6 @@ else
   mv "$dir/.events.tmp" "$file"
 fi
 
+resolution_exit "$file"
 fails_late && exit 3
 exit 0
