@@ -448,7 +448,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   an OpenCode session (`resume.source` `opencode`, ticket #266) runs
   `opencode mini --standalone --session <session id> [--model <provider/model>]`
   in the session's recorded directory (same rules as the other Sources: the
-  whitelist and missing directory `422`, the step session `409`, `200` with the
+  whitelist and missing directory `422`, a step's session `409`, `200` with the
   running Terminal's id when one already runs it, never `-c`, never a fork,
   never "the most recent session of the directory") and records it as a
   Launched session with the model as typed and the Session name; an unknown
@@ -458,7 +458,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `source: copilot`, 12c). A launch or resume with `source: "copilot"`
   (milestone 12b, ADR 0056, spec #531) works as for the other Sources (model
   and name validation `400`, the `cwd` whitelist, `422` for a missing `copilot`
-  program (`TerminalConfig.copilot_program`) or directory, the step session
+  program (`TerminalConfig.copilot_program`) or directory, a step's session
   `409`, `201` or `200` with the Terminal's id). A launch runs
   `copilot --session-id <uuid v4> [--model <M>] [--name <N>]` (`copilot_launch_args`,
   each flag and value its own argument), the UUID chosen by Encordia and
