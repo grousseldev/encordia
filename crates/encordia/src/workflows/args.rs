@@ -268,6 +268,153 @@ fn opencode_model(step: &Step) -> String {
     format!("{}#{}", step.model, step.effort.as_str())
 }
 
+/// Copilot CLI's arguments for a new autonomous step session: the prompt as
+/// `--prompt=<prompt>` (one argument, so a prompt that starts with `-` is
+/// never read as a flag), the session id encordia chose, the step's model
+/// and effort, no question to the user, no colour, JSON output, the step's
+/// directory trusted, then the Permissions flags. Nothing goes on stdin.
+#[allow(dead_code)] // wired into the engine by #537
+pub fn copilot_step_args(session_id: &str, step: &Step, prompt: &str) -> Vec<String> {
+    copilot_print_args(
+        ["--session-id".to_string(), session_id.to_string()],
+        step,
+        prompt,
+        true,
+    )
+}
+
+/// Copilot CLI's arguments for a refused gate: the same session resumed
+/// (`--resume=<id>`) with the comment as its prompt, the same model, effort
+/// and Permissions.
+#[allow(dead_code)] // wired into the engine by #537
+pub fn copilot_resume_args(session_id: &str, step: &Step, comment: &str) -> Vec<String> {
+    copilot_print_args([format!("--resume={session_id}")], step, comment, true)
+}
+
+/// [`copilot_step_args`] without `--reasoning-effort` and its value: the run
+/// that replaces one whose Effort Copilot CLI refused for the model.
+#[allow(dead_code)] // wired into the engine by #537
+pub fn copilot_fallback_args(session_id: &str, step: &Step, prompt: &str) -> Vec<String> {
+    copilot_print_args(
+        ["--session-id".to_string(), session_id.to_string()],
+        step,
+        prompt,
+        false,
+    )
+}
+
+/// Copilot CLI's arguments for a new interactive step Terminal: `-i
+/// <prompt>` (its interface with the prompt already sent), the session id
+/// encordia chose, the step's model and effort and its Permissions flags.
+#[allow(dead_code)] // wired into the engine by #537
+pub fn copilot_interactive_step_args(session_id: &str, step: &Step, prompt: &str) -> Vec<String> {
+    let mut args: Vec<String> = ["-i", prompt, "--session-id", session_id]
+        .map(String::from)
+        .to_vec();
+    args.extend(copilot_model_effort(step, true));
+    args.extend(copilot_permission_flags(step));
+    args
+}
+
+/// Copilot CLI's arguments to resume the session of an interactive step in a
+/// new Terminal (Takeover, Reopen terminal): `--resume=<id>` with the step's
+/// model, effort and Permissions, no prompt.
+#[allow(dead_code)] // wired into the engine by #537
+pub fn copilot_interactive_resume_args(session_id: &str, step: &Step) -> Vec<String> {
+    let mut args = vec![format!("--resume={session_id}")];
+    args.extend(copilot_model_effort(step, true));
+    args.extend(copilot_permission_flags(step));
+    args
+}
+
+#[allow(dead_code)] // wired into the engine by #537
+fn copilot_print_args(
+    session: impl IntoIterator<Item = String>,
+    step: &Step,
+    prompt: &str,
+    with_effort: bool,
+) -> Vec<String> {
+    let mut args = vec![format!("--prompt={prompt}")];
+    args.extend(session);
+    args.extend(copilot_model_effort(step, with_effort));
+    args.extend(
+        [
+            "--no-ask-user",
+            "--no-color",
+            "--output-format",
+            "json",
+            "--trust-folder",
+        ]
+        .map(String::from),
+    );
+    args.extend(copilot_permission_flags(step));
+    args
+}
+
+#[allow(dead_code)] // wired into the engine by #537
+fn copilot_model_effort(step: &Step, with_effort: bool) -> Vec<String> {
+    let mut flags = vec!["--model".to_string(), step.model.clone()];
+    if with_effort {
+        flags.extend([
+            "--reasoning-effort".to_string(),
+            step.effort.as_str().to_string(),
+        ]);
+    }
+    flags
+}
+
+/// Copilot CLI's Permissions flags: none for `default`, `--allow-tool=write`
+/// for `edits`, `--allow-all` for `all`.
+#[allow(dead_code)] // wired into the engine by #537
+fn copilot_permission_flags(step: &Step) -> Vec<String> {
+    match step.permissions {
+        Permissions::Default => Vec::new(),
+        Permissions::Edits => vec!["--allow-tool=write".to_string()],
+        Permissions::All => vec!["--allow-all".to_string()],
+    }
+}
+
+/// Whether a Copilot CLI error message says the run's Effort is not
+/// supported by its model: the only message the engine runs the step again
+/// for (ADR 0027), any other being a plain failure.
+#[allow(dead_code)] // wired into the engine by #537
+pub fn is_copilot_effort_unsupported(message: &str) -> bool {
+    let message = message.to_lowercase();
+    (message.contains("reasoning effort") || message.contains("reasoning_effort"))
+        && (message.contains("not support") || message.contains("unsupported"))
+}
+
+/// The message of the last Copilot CLI error line of `stdout`: a JSON line
+/// with `"type":"error"` and a text `message` (at the top or under `error`
+/// or `data`). Unknown, broken and blank lines are ignored; `None` when no
+/// line is an error.
+#[allow(dead_code)] // wired into the engine by #537
+pub fn copilot_error_message(stdout: &[u8]) -> Option<String> {
+    stdout
+        .split(|byte| *byte == b'\n')
+        .filter_map(copilot_error_line)
+        .next_back()
+}
+
+#[allow(dead_code)] // wired into the engine by #537
+fn copilot_error_line(line: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
+    let kind = value.get("type")?.as_str()?;
+    if kind != "error" && kind != "session.error" {
+        return None;
+    }
+    let message = [
+        value.get("message"),
+        value.get("error").and_then(|e| e.get("message")),
+        value.get("error"),
+        value.get("data").and_then(|d| d.get("message")),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|candidate| candidate.as_str().filter(|text| !text.trim().is_empty()))?;
+    Some(message.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use encordia_core::workflow::{Effort, Permissions, Step, StepSource};
@@ -898,5 +1045,169 @@ mod tests {
             variant_warning(&step),
             "effort \"xhigh\" is not a variant of some-model: ran with OpenCode's default"
         );
+    }
+
+    fn copilot_step(permissions: Permissions) -> Step {
+        let mut step = step(StepSource::OpenCode, Effort::High, permissions);
+        step.model = "gpt 5 \"x\"".to_string();
+        step
+    }
+
+    #[test]
+    fn a_copilot_step_runs_non_interactive_on_its_session_with_json_output_and_a_trusted_folder() {
+        let args = copilot_step_args("the-id", &copilot_step(Permissions::Default), "Do it.");
+
+        assert_eq!(
+            args,
+            [
+                "--prompt=Do it.",
+                "--session-id",
+                "the-id",
+                "--model",
+                "gpt 5 \"x\"",
+                "--reasoning-effort",
+                "high",
+                "--no-ask-user",
+                "--no-color",
+                "--output-format",
+                "json",
+                "--trust-folder",
+            ]
+        );
+    }
+
+    #[test]
+    fn copilot_permissions_map_to_no_flag_write_or_allow_all_in_every_mode() {
+        for (permissions, flags) in [
+            (Permissions::Default, vec![]),
+            (Permissions::Edits, vec!["--allow-tool=write"]),
+            (Permissions::All, vec!["--allow-all"]),
+        ] {
+            let step = copilot_step(permissions);
+            for args in [
+                copilot_step_args("id", &step, "p"),
+                copilot_resume_args("id", &step, "c"),
+                copilot_fallback_args("id", &step, "p"),
+                copilot_interactive_step_args("id", &step, "p"),
+                copilot_interactive_resume_args("id", &step),
+            ] {
+                assert!(args.ends_with(&flags.iter().map(|f| f.to_string()).collect::<Vec<_>>()));
+                let permission_args = args.iter().filter(|a| a.starts_with("--allow")).count();
+                assert_eq!(permission_args, flags.len(), "{args:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_copilot_prompt_starting_with_dashes_stays_one_prompt_argument() {
+        let step = copilot_step(Permissions::Default);
+
+        let args = copilot_step_args("id", &step, "--model=bogus\nsecond \"line\"");
+
+        assert_eq!(args[0], "--prompt=--model=bogus\nsecond \"line\"");
+        assert_eq!(args.iter().filter(|a| *a == "--model").count(), 1);
+        let args = copilot_interactive_step_args("id", &step, "--model=bogus");
+        assert_eq!(&args[..2], ["-i", "--model=bogus"]);
+    }
+
+    #[test]
+    fn a_refused_gate_resumes_the_session_with_the_comment_and_the_same_settings() {
+        let step = copilot_step(Permissions::Edits);
+
+        let args = copilot_resume_args("the-id", &step, "Fix it");
+
+        let mut expected = copilot_step_args("the-id", &step, "Fix it");
+        expected.splice(
+            0..3,
+            ["--prompt=Fix it".to_string(), "--resume=the-id".to_string()],
+        );
+        assert_eq!(args, expected);
+        assert!(!args.iter().any(|a| a == "--session-id"));
+    }
+
+    #[test]
+    fn the_copilot_fallback_is_the_run_without_the_reasoning_effort() {
+        for (effort, name) in EFFORTS {
+            let step = step(StepSource::OpenCode, effort, Permissions::All);
+            let failed = copilot_step_args("id", &step, "p");
+
+            let fallback = copilot_fallback_args("id", &step, "p");
+
+            let position = failed
+                .iter()
+                .position(|a| a == "--reasoning-effort")
+                .unwrap();
+            assert_eq!(failed[position + 1], name);
+            let mut without = failed.clone();
+            without.drain(position..position + 2);
+            assert_eq!(fallback, without);
+        }
+    }
+
+    #[test]
+    fn an_interactive_copilot_step_sends_its_prompt_and_a_resume_sends_none() {
+        let step = copilot_step(Permissions::Default);
+
+        assert_eq!(
+            copilot_interactive_step_args("id", &step, "Talk."),
+            [
+                "-i",
+                "Talk.",
+                "--session-id",
+                "id",
+                "--model",
+                "gpt 5 \"x\"",
+                "--reasoning-effort",
+                "high"
+            ]
+        );
+        assert_eq!(
+            copilot_interactive_resume_args("id", &step),
+            [
+                "--resume=id",
+                "--model",
+                "gpt 5 \"x\"",
+                "--reasoning-effort",
+                "high"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_last_copilot_error_line_gives_its_message() {
+        let stdout = b"{\"type\":\"assistant.message\",\"data\":{}}\n{\"type\":\"error\",\"message\":\"first\"}\nnot json\n{\"type\":\"error\",\"error\":{\"message\":\"Model does not support reasoning effort\"}}\n{\"type\":\"result\"}\n";
+
+        assert_eq!(
+            copilot_error_message(stdout).as_deref(),
+            Some("Model does not support reasoning effort")
+        );
+    }
+
+    #[test]
+    fn copilot_output_without_a_readable_error_line_gives_no_message() {
+        for stdout in [
+            "",
+            "not json\n{broken",
+            "{\"type\":\"result\",\"message\":\"x\"}\n",
+            "{\"type\":\"error\"}\n",
+            "{\"type\":\"error\",\"message\":\"  \"}\n",
+            "{\"type\":\"error\",\"message\":7}\n",
+            "[\"error\"]\n",
+        ] {
+            assert_eq!(copilot_error_message(stdout.as_bytes()), None, "{stdout:?}");
+        }
+    }
+
+    #[test]
+    fn only_an_unsupported_reasoning_effort_message_asks_for_the_copilot_fallback() {
+        assert!(is_copilot_effort_unsupported(
+            "Model gpt-4.1 does not support reasoning effort"
+        ));
+        assert!(is_copilot_effort_unsupported(
+            "Reasoning effort 'max' is not supported by model x"
+        ));
+        for message in ["", "Rate limit exceeded", "Model not found", "effort"] {
+            assert!(!is_copilot_effort_unsupported(message), "{message:?}");
+        }
     }
 }
