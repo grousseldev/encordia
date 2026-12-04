@@ -113,7 +113,7 @@ The git repository a session ran in, worktrees counted with their main repositor
 _Avoid_: repo, workspace, folder
 
 **Terminal**:
-The interactive terminal, shown in Encordia's interface, in which Encordia runs a Source's own interface for the user. One terminal can produce several sessions (the user may clear the conversation and start another). For OpenCode, only the session it was launched or resumed on is followed; a session begun there with `/new` or opened in another tab is not.
+The interactive terminal, shown in Encordia's interface, in which Encordia runs a Source's own interface for the user. One terminal can produce several sessions (the user may clear the conversation and start another). For OpenCode and Copilot CLI, only the session it was launched or resumed on is followed; a session begun there with `/new` (or `/fork`, `/resume` for Copilot CLI) or opened in another tab is not.
 _Avoid_: console, shell, PTY (that is the mechanism)
 
 **Directory command**:
@@ -121,7 +121,7 @@ The `cd` command to a directory, its path quoted for a POSIX shell when it needs
 _Avoid_: shortcut, link, open command, terminal command (a Terminal is Encordia's own)
 
 **Launched session**:
-A session that ran in one of Encordia's terminals outside a workflow: started there, resumed there, or begun there after the user cleared the conversation. As opposed to a session Encordia only found on disk, or a step's session (linked to its workflow instead, even when it runs in a terminal). A session begun with `/new` in an OpenCode terminal is not one.
+A session that ran in one of Encordia's terminals outside a workflow: started there, resumed there, or begun there after the user cleared the conversation. As opposed to a session Encordia only found on disk, or a step's session (linked to its workflow instead, even when it runs in a terminal). A session begun with `/new` in an OpenCode terminal, or with `/new`, `/fork` or `/resume` in a Copilot CLI terminal, is not one.
 _Avoid_: spawned session, managed session, resumed session (a resumed session run in a terminal is a launched session)
 
 **Session name**:

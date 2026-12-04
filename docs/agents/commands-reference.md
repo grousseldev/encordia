@@ -453,17 +453,32 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   never "the most recent session of the directory") and records it as a
   Launched session with the model as typed and the Session name; an unknown
   Source stays `404` for a resume and `400` for a
-  launch (its message names `claude-code`, `omp` and `opencode`; `find_source`
-  answers `400` for `copilot`, a Source without Terminal yet, and
-  `template check` refuses `source: copilot`, 12b and 12c). The web
+  launch (its message names `claude-code`, `omp`, `opencode` and `copilot`;
+  `find_source` knows the four Sources, and `template check` still refuses
+  `source: copilot`, 12c). A launch or resume with `source: "copilot"`
+  (milestone 12b, ADR 0056, spec #531) works as for the other Sources (model
+  and name validation `400`, the `cwd` whitelist, `422` for a missing `copilot`
+  program (`TerminalConfig.copilot_program`) or directory, the step session
+  `409`, `201` or `200` with the Terminal's id). A launch runs
+  `copilot --session-id <uuid v4> [--model <M>] [--name <N>]` (`copilot_launch_args`,
+  each flag and value its own argument), the UUID chosen by Encordia and
+  recorded as the Launched session at open with the model as typed and the
+  Session name; a resume runs `copilot --session-id <id> [--model <M>]`
+  (`copilot_resume_args`) in the session's recorded directory, never `--name`,
+  `--resume` nor `--continue`, and answers `200` `already_running` with the
+  running Terminal's id when one follows the session. Such a Terminal has no
+  state file (`~/.copilot/open-sessions-state.json` is never read): it follows
+  only that session, and a session begun there with `/new`, `/fork` or
+  `/resume` is an observed session, not a Launched one. The web
   follows (tickets #254 and #265): the ts-rs overrides of `TerminalRow.source`
   and `WorkflowSession.source` are `"claude-code" | "omp" | "opencode"`;
   `sourceLabel` (`web/src/lib/terminal.ts`) is the one display-name rule
   (`claude-code` "Claude Code", `omp` and `oh-my-pi` "oh-my-pi", `opencode`
   "OpenCode", `copilot` "Copilot CLI"), used by the session table (and so the project page), the
   session page and its detail panel and the Terminal views; the launch form
-  (`TERMINAL_SOURCES`) offers Claude Code, oh-my-pi and OpenCode, in that
-  order, `isTerminalSource` guarding against a Source name the web does not
+  (`TERMINAL_SOURCES`) offers Claude Code, oh-my-pi, OpenCode and Copilot CLI, in that
+  order (model suggestions for Copilot CLI are the distinct main agent models of
+  its sessions, with no provider prefix; `auto` is accepted), `isTerminalSource` guarding against a Source name the web does not
   know, and the session page offers Resume (or "Open terminal" while a Terminal
   runs it) for an OpenCode session as for the others. "New session" also
   offers a new Session worktree (ticket #304, `web/src/lib/sessionWorktree.ts`,

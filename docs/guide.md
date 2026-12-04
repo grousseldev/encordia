@@ -36,8 +36,8 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
   `~/.copilot/session-state/<uuid>/`; Encordia reads only that file, never
   `session-store.db`, and a missing directory is no session and no warning.
   A Copilot CLI session shows an Estimated cost only (a model LiteLLM does not
-  know shows `+?`), never premium requests or AIU as dollars, and cannot be
-  launched or resumed in a Terminal, nor used as a workflow step's Source yet
+  know shows `+?`), never premium requests or AIU as dollars, and can be
+  launched and resumed in a Terminal (see Serve below), but not used as a workflow step's Source yet
   (`template check` refuses `source: copilot`). OpenCode
   keeps its sessions in a SQLite database, `$XDG_DATA_HOME/opencode/opencode.db`
   (else `~/.local/share/opencode/opencode.db`, on macOS too): Encordia opens
@@ -85,7 +85,7 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
 - **Drive sessions**: launch a new session in the Source's own interface
   (OpenCode through its minimal one, `opencode mini`, a model as
   `provider/model`), in a terminal of the web UI (macOS and Linux), see Serve
-  below. Resuming is offered for Claude Code, oh-my-pi and OpenCode.
+  below. Resuming is offered for all four Sources.
 - **Workflow templates**: describe your team's agent workflow in a YAML file
   versioned in the repository, validate it with `encordia template check`
   and see it as a graph, see Templates below.
@@ -252,7 +252,7 @@ repositories working, switch over by hand:
    Timeline of Prompts, Replies, Tool calls and compaction summaries.
 
 4. **Start a session.** On a project's Overview tab, "New session" opens the
-   Source's own interface (Claude Code, oh-my-pi or OpenCode) in a terminal
+   Source's own interface (Claude Code, oh-my-pi, OpenCode or Copilot CLI) in a terminal
    in the browser, with the live agent graph and usage next to it. The same
    tab shows the Repository status of the project's directories and its
    templates. See "Launching and resuming sessions" in [Serve](#serve).
@@ -1836,7 +1836,7 @@ secrets an agent read, ran or received. `serve` binds `127.0.0.1` only
 and this content like the session files on disk (see Privacy below).
 
 **Launching and resuming sessions.** On a project page, "New session"
-opens a form: Source (Claude Code, oh-my-pi or OpenCode), model (free text, with
+opens a form: Source (Claude Code, oh-my-pi, OpenCode or Copilot CLI), model (free text, with
 suggestions from the models already seen in the Archive for that Source (OpenCode's as `provider/model`, the form `opencode mini` expects, hinted next to the field's label);
 empty means the Source's own default), working directory (the project root,
 one of the project's worktrees, or a new Session worktree, never a free
@@ -1927,6 +1927,21 @@ runs the same command on the session's own id (`--session <session id>`,
 never `-c`, which would take the directory's latest session without checking
 it is free), in the directory the session recorded, and `mini` shows its
 history again; the model can be changed, the Session name is Encordia's.
+
+Copilot CLI (ADR 0056) runs `copilot --session-id <id> [--model <model>]
+[--name <Session name>]`. Encordia chooses the session id (a UUID v4), so the
+session is a launched session from the moment the Terminal opens. The model
+suggestions are the models your Copilot CLI sessions already used, without a
+provider prefix, and the field accepts `auto`. The Session name is given to
+Copilot CLI with `--name`, so both show the same name. "Resume" on a Copilot
+CLI session runs `copilot --session-id <session id> [--model <model>]` in the
+directory the session recorded (never `--resume` or `--continue`, which could
+pick another session); if a Terminal already follows that session, Encordia
+opens it instead of starting another. The Terminal follows only the session it
+was launched or resumed on: a session you open there with `/new`, `/fork` or
+`/resume` is not followed and not marked as launched; it still appears in the
+list as any session found on disk. Encordia does not detect a session already
+open in a `copilot` you started yourself.
 
 **Control screen** (`/terminals/:terminalId`). The Terminal on the left (a
 real terminal emulator: colours, cursor, keyboard, paste, resized to its
