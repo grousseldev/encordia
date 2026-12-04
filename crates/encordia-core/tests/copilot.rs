@@ -29,6 +29,19 @@ fn loads_real_anonymized_session() {
         session.issues
     );
     assert_eq!(session.source, SourceKind::Copilot);
+    assert_eq!(session.agents.len(), 2);
+    let sub = &session.agents[1];
+    assert_eq!(
+        sub.parent_id.as_deref(),
+        Some(session.agents[0].id.as_str())
+    );
+    assert_eq!(
+        sub.spawned_by_tool_call.as_deref(),
+        Some("call_bbb02eea890745dead1c28807b46a7e8")
+    );
+    assert_eq!(sub.agent_type.as_deref(), Some("general-purpose"));
+    assert_eq!(sub.llm_calls, 1);
+    assert_eq!(sub.model.as_deref(), Some("mai-code-2-flash"));
     insta::assert_yaml_snapshot!(session);
 }
 

@@ -23,7 +23,7 @@ use crate::source::{
     discover_files, read_files,
 };
 
-use parse::{build_main_agent, parse_lines};
+use parse::{build_main_agent, build_subagent, parse_lines, subagent_starts};
 use raw::SessionStart;
 
 const EVENTS_FILE: &str = "events.jsonl";
@@ -98,13 +98,28 @@ impl SourceAdapter for CopilotAdapter {
         });
         let cwd = start.context.and_then(|context| context.cwd);
 
-        let agent = build_main_agent(&session_id, &parsed.events, label, &mut issues);
+        let mut agents = vec![build_main_agent(
+            &session_id,
+            &parsed.events,
+            label,
+            &mut issues,
+        )];
+        for (id, start) in subagent_starts(&parsed.events) {
+            agents.push(build_subagent(
+                &id,
+                &session_id,
+                &start,
+                &parsed.events,
+                label,
+                &mut issues,
+            ));
+        }
 
         Ok(Session {
             id: session_id,
             source: SourceKind::Copilot,
             cwd,
-            agents: vec![agent],
+            agents,
             issues,
         })
     }
