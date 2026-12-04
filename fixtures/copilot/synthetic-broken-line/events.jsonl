@@ -1,0 +1,4 @@
+{"type":"session.start","timestamp":"2026-12-05T09:00:00.000Z","data":{"sessionId":"synthetic-broken-line","context":{"cwd":"/Users/demo/code/synthetic-app"}}}
+{"type":"user.message","timestamp":"2026-12-05T09:00:01.000Z","data":{"content":"say hello"}}
+{"type":"assistant.message","timestamp":"2026-12-05T09:00:02.000Z","data":{"content":"hel
+{"type":"assistant.message","timestamp":"2026-12-05T09:00:03.000Z","data":{"content":"hello"}}

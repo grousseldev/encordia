@@ -68,3 +68,41 @@ fn a_missing_session_store_has_no_session_and_is_not_an_error() {
 
     assert!(sessions.is_empty());
 }
+
+fn load_synthetic(name: &str) -> encordia_core::model::Session {
+    let main = fixtures_root().join(name).join("events.jsonl");
+    CopilotAdapter
+        .read_session(&fixtures_root(), &main.to_string_lossy())
+        .unwrap()
+        .parse(&CopilotAdapter)
+        .unwrap()
+}
+
+#[test]
+fn an_unknown_event_type_is_ignored_without_a_parse_issue() {
+    let session = load_synthetic("synthetic-unknown-event");
+
+    assert!(session.issues.is_empty(), "{:?}", session.issues);
+    insta::assert_yaml_snapshot!(session);
+}
+
+#[test]
+fn a_broken_line_is_a_parse_issue_and_the_rest_of_the_session_is_read() {
+    let session = load_synthetic("synthetic-broken-line");
+
+    assert_eq!(session.issues.len(), 1, "{:?}", session.issues);
+    assert_eq!(session.issues[0].line, 3);
+    insta::assert_yaml_snapshot!(session);
+}
+
+#[test]
+fn a_model_unknown_to_litellm_is_kept_as_it_is() {
+    let session = load_synthetic("synthetic-unknown-model");
+
+    assert!(session.issues.is_empty(), "{:?}", session.issues);
+    assert_eq!(
+        session.agents[0].calls[0].model.as_deref(),
+        Some("no-such-model-9")
+    );
+    insta::assert_yaml_snapshot!(session);
+}
