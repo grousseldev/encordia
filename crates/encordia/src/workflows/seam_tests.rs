@@ -22959,6 +22959,71 @@ async fn an_autonomous_copilot_step_runs_to_done_on_the_session_encordia_chose_w
 }
 
 #[tokio::test]
+async fn a_refused_gate_on_a_copilot_step_resumes_its_session_with_the_comment_and_the_same_flags_then_asks_again()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let id = setup
+        .run(&[
+            step_with(
+                "draft",
+                "copilot",
+                "Write the draft.",
+                "gate: true\npermissions: edits",
+            ),
+            step_with("after", "omp", "Polish it.", "needs: [draft]"),
+        ])
+        .await;
+    let first = setup.waiting(id, "draft").await;
+    let old = deliverable(&first, "draft");
+    let session = row(&first, "draft")["session"].clone();
+    let session_id = session["session_id"].as_str().unwrap().to_string();
+    assert!(
+        old.starts_with(&format!(
+            "args: --session-id {session_id} --model m-draft --reasoning-effort low --no-ask-user --no-color --output-format json --trust-folder --allow-tool=write\n"
+        )),
+        "{old}"
+    );
+
+    // A comment that looks like a flag, with quotes, is only a comment.
+    let comment = "-make the \"title\" shorter and it's short";
+    let (status, body) = setup.refuse(id, "draft", comment).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let second = setup
+        .wait_for(id, "the reworked deliverable", |detail| {
+            let step = row(detail, "draft");
+            step["status"] == "waiting"
+                && step["deliverable"] != row(&first, "draft")["deliverable"]
+        })
+        .await;
+
+    assert_eq!(second["status"], "waiting", "{second:#}");
+    assert_eq!(row(&second, "after")["status"], "pending");
+    let step = row(&second, "draft");
+    assert_eq!(step["session"], session, "the same session is resumed");
+    assert_eq!(step["failure"], Value::Null);
+    assert_eq!(step["earlier_sessions"], json!([]));
+    let new = deliverable(&second, "draft");
+    assert_ne!(new, old);
+    assert!(
+        new.starts_with(&format!(
+            "args: --resume={session_id} --model m-draft --reasoning-effort low --no-ask-user --no-color --output-format json --trust-folder --allow-tool=write\n"
+        )),
+        "{new}"
+    );
+    assert!(new.contains(comment), "{new}");
+
+    let (status, body) = setup.approve(id, "draft").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let after = deliverable(&detail, "after");
+    assert!(after.contains(&format!("### draft\n\n{new}")), "{after}");
+    assert!(!after.contains(&old), "{after}");
+}
+
+#[tokio::test]
 async fn a_prompt_that_starts_with_a_dash_or_holds_quotes_reaches_copilot_as_written() {
     let setup = Setup::faked().await;
     let id = setup
