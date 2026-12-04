@@ -1886,3 +1886,77 @@ async fn resuming_an_opencode_step_terminal_continues_its_session_with_no_prompt
     assert_eq!(row["workflow"]["step_id"], "implement");
     assert!(server.launched_rows().is_empty());
 }
+
+/// Copilot CLI runs a step's Terminal since milestone 12c: `-i <prompt>` in
+/// one argument, the session id encordia chose, the step's model and effort
+/// and its Permissions flags, in the unit's directory. No state file: the
+/// Terminal's session never changes, and nothing is recorded as a Launched
+/// session.
+#[tokio::test]
+async fn a_new_copilot_step_terminal_sends_its_prompt_with_i_on_a_session_encordia_chose() {
+    let server = Server::start_with_copilot(&fixture_script("args-dir-and-cat.sh")).await;
+    let id = server
+        .launch_step(
+            Source::Copilot,
+            step(StepSource::Copilot, Permissions::Edits),
+            "--model=other $(rm -rf) 'quoted'",
+        )
+        .await;
+    let mut ws = server.connect(&id).await;
+
+    let output = read_until(&mut ws, &format!("dir:{}", server.project_root)).await;
+    let row = server.terminal_row(&id).await;
+    let session_id = row["current_session"]
+        .as_str()
+        .expect("the session id encordia chose is known from the start")
+        .to_string();
+
+    assert_eq!(session_id.len(), 36, "{session_id}");
+    let expected = format!(
+        "arg:-i\r\narg:--model=other $(rm -rf) 'quoted'\r\narg:--session-id\r\narg:{session_id}\r\narg:--model\r\narg:some-model\r\narg:--reasoning-effort\r\narg:low\r\narg:--allow-tool=write\r\ndir:"
+    );
+    assert!(output.contains(&expected), "{output:?}");
+    assert_eq!(row["source"], "copilot");
+    assert_eq!(row["previous_sessions"], json!([]));
+    assert_eq!(row["workflow"]["step_id"], "implement");
+    assert!(server.launched_rows().is_empty());
+    assert_eq!(
+        server.next_step_event(),
+        session_changed(&id, &session_id),
+        "the session the Terminal starts with"
+    );
+    server.expect_no_step_event();
+}
+
+/// A Takeover or a Reopen terminal resumes the step's own session: no
+/// prompt, the step's model, effort and Permissions, the Terminal's session
+/// the one asked for.
+#[tokio::test]
+async fn resuming_a_copilot_step_terminal_continues_its_session_with_no_prompt() {
+    let server = Server::start_with_copilot(&fixture_script("args-dir-and-cat.sh")).await;
+
+    let id = server
+        .resume_step(
+            Source::Copilot,
+            "0b6f1c3e-8a4d-4f7e-9c21-5d3a7e9b1f40",
+            step(StepSource::Copilot, Permissions::All),
+        )
+        .await;
+
+    let mut ws = server.connect(&id).await;
+    let output = read_until(&mut ws, &format!("dir:{}", server.project_root)).await;
+    assert_eq!(
+        output,
+        format!(
+            "arg:--resume=0b6f1c3e-8a4d-4f7e-9c21-5d3a7e9b1f40\r\narg:--model\r\narg:some-model\r\narg:--reasoning-effort\r\narg:low\r\narg:--allow-all\r\ndir:{}\r\n",
+            server.project_root
+        )
+    );
+    let row = server.terminal_row(&id).await;
+    assert_eq!(
+        row["current_session"],
+        "0b6f1c3e-8a4d-4f7e-9c21-5d3a7e9b1f40"
+    );
+    assert_eq!(row["workflow"]["step_id"], "implement");
+    assert!(server.launched_rows().is_empty());
+}

@@ -920,7 +920,8 @@ impl Terminal {
             // No file tells which session an OpenCode client is on (ADR
             // 0025): nothing to poll.
             Source::OpenCode => None,
-            // Copilot CLI keeps no file for a process (ADR 0056).
+            // No file tells which session a Copilot CLI client is on: the
+            // session of a step Terminal is the one encordia chose.
             Source::Copilot => None,
         }
     }
@@ -1181,10 +1182,14 @@ impl Manager {
                 };
                 (args, Some(session_id), Owner::Launched(labels))
             }
-            (Some(_), Source::Copilot) => {
-                return Err(LaunchError::Failed(anyhow::anyhow!(
-                    "Copilot CLI cannot run a Workflow step in a Terminal yet"
-                )));
+            (Some(launch), Source::Copilot) => {
+                // The session is encordia's from the Terminal's opening, as
+                // for Claude Code: no state file tells which one a client is
+                // on, so it never changes.
+                let session_id = new_session_id()?;
+                let args =
+                    args::copilot_interactive_step_args(&session_id, &launch.step, &launch.prompt);
+                (args, Some(session_id), Owner::Step(launch.link))
             }
             (None, Source::Copilot) => {
                 let session_id = new_session_id()?;
@@ -1236,11 +1241,10 @@ impl Manager {
                 args::opencode_interactive_resume_args(&request.session_id, &resume.step),
                 Owner::Step(resume.link),
             ),
-            (Some(_), Source::Copilot) => {
-                return Err(LaunchError::Failed(anyhow::anyhow!(
-                    "Copilot CLI cannot run a Workflow step in a Terminal yet"
-                )));
-            }
+            (Some(resume), Source::Copilot) => (
+                args::copilot_interactive_resume_args(&request.session_id, &resume.step),
+                Owner::Step(resume.link),
+            ),
             (None, source) => {
                 let args = match source {
                     Source::ClaudeCode => claude_resume_args(

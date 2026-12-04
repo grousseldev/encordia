@@ -304,7 +304,6 @@ pub fn copilot_fallback_args(session_id: &str, step: &Step, prompt: &str) -> Vec
 /// Copilot CLI's arguments for a new interactive step Terminal: `-i
 /// <prompt>` (its interface with the prompt already sent), the session id
 /// encordia chose, the step's model and effort and its Permissions flags.
-#[allow(dead_code)] // wired into the engine by #537
 pub fn copilot_interactive_step_args(session_id: &str, step: &Step, prompt: &str) -> Vec<String> {
     let mut args: Vec<String> = ["-i", prompt, "--session-id", session_id]
         .map(String::from)
@@ -317,7 +316,6 @@ pub fn copilot_interactive_step_args(session_id: &str, step: &Step, prompt: &str
 /// Copilot CLI's arguments to resume the session of an interactive step in a
 /// new Terminal (Takeover, Reopen terminal): `--resume=<id>` with the step's
 /// model, effort and Permissions, no prompt.
-#[allow(dead_code)] // wired into the engine by #537
 pub fn copilot_interactive_resume_args(session_id: &str, step: &Step) -> Vec<String> {
     let mut args = vec![format!("--resume={session_id}")];
     args.extend(copilot_model_effort(step, true));
