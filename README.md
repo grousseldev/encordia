@@ -25,7 +25,7 @@ YAML templates.
 - **Zero config, local only**: reads the session data your tools already write
   on disk. Nothing leaves your machine, except the public LiteLLM price table
   it downloads.
-- **Sources**: Claude Code, oh-my-pi and OpenCode.
+- **Sources**: Claude Code, oh-my-pi, OpenCode and Copilot CLI (observation only: `~/.copilot/session-state/`).
 - **Projects and sessions**: sessions grouped by git repository, each with its
   agent graph, timeline, context window gauge, cost per LLM call and active time.
 - **Archive**: a local SQLite copy of your history that survives the Sources'

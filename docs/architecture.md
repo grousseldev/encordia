@@ -44,7 +44,7 @@ flowchart TB
         DB[("Archive SQLite")]
     end
 
-    SRC[("Sessions des agents<br/>Claude Code, oh-my-pi, OpenCode")]
+    SRC[("Sessions des agents<br/>Claude Code, oh-my-pi, OpenCode, Copilot CLI")]
     CLI["CLI des agents"]
     GIT[("Dépôt git<br/>templates et triggers")]
 
@@ -91,7 +91,7 @@ flowchart LR
     end
 
     subgraph CORE["Crate encordia-core (bibliothèque, règles pures)"]
-        ADAPT["SourceAdapter :<br/>claude_code, omp, opencode"]
+        ADAPT["SourceAdapter :<br/>claude_code, omp, opencode, copilot"]
         MODEL["Modèle commun (model.rs)"]
         RULES["Règles pures : pricing, stats, execution,<br/>workflow, trigger, cron, firing, arming, diff,<br/>repository, subscription"]
     end
@@ -99,7 +99,7 @@ flowchart LR
     DB[("Archive SQLite<br/>mode WAL")]
 
     subgraph EXT["Hors d'Encordia"]
-        STORES[("Session stores<br/>fichiers Claude Code et oh-my-pi<br/>base opencode.db")]
+        STORES[("Session stores<br/>fichiers Claude Code, oh-my-pi et Copilot CLI<br/>base opencode.db")]
         CLIS["CLI des Sources<br/>claude, omp, opencode"]
         REPO[("Dépôt git du projet<br/>.encordia/workflows, .encordia/triggers,<br/>.agents/skills")]
         ANTH["api.anthropic.com<br/>/api/oauth/usage et /profile"]
@@ -218,7 +218,7 @@ flowchart LR
 | Exécution des workflows | aucune nouvelle dépendance : `std::process`, threads et channels, `libc` (signaux de groupe), `tokio::sync::broadcast` pour l'événement SSE | 6a |
 
 ### `SourceAdapter` indépendant du stockage (jalon 9a, ADR 0022)
-`SourceAdapter` cache la façon dont une Source garde ses sessions (le **Session store** : un dossier de fichiers pour Claude Code et oh-my-pi, une base de données pour OpenCode) ; l'Archive, le watcher et le CLI n'en savent rien. Quatre méthodes, plus `name` et `default_root` :
+`SourceAdapter` cache la façon dont une Source garde ses sessions (le **Session store** : un dossier de fichiers pour Claude Code, oh-my-pi et Copilot CLI, une base de données pour OpenCode) ; l'Archive, le watcher et le CLI n'en savent rien. Quatre méthodes, plus `name` et `default_root` :
 - `discover(root)` rend les **Session references** (le chemin du fichier principal, ou l'id que la Source donne à la session) avec l'**empreinte** (`Fingerprint { size, version }`, deux entiers) de chacun de leurs Session files, le plus économiquement possible et sans lire de contenu (Claude Code et oh-my-pi : la liste des fichiers de la session et leur `stat`, taille et date de modification en nanosecondes). Une session dont les empreintes ne peuvent pas être connues est rendue avec l'erreur : l'Archive l'ignore avec un avertissement, les autres continuent.
 - `read_session(root, reference)` rend les Session files avec leur contenu, le principal en tête, chacun avec son empreinte à cette lecture (un fichier est `stat` puis lu, donc un fichier qui grossit pendant la lecture garde l'ancienne version et sera relu), et les problèmes de lecture : un fichier autre que le principal qui ne se lit pas est laissé de côté et consigné en `ParseIssue` (le principal qui ne se lit pas est une erreur `Io`). `SessionRead::parse(adaptateur)` enchaîne `parse_session` et ces problèmes (c'est ce que font les tests).
 - `parse_session(files)` ne change pas : pure, sur des contenus en mémoire, sans entrée-sortie ; `rebuild_derived` s'en sert sur les lignes brutes de l'Archive.
@@ -234,6 +234,13 @@ L'Archive compare les empreintes que `discover` donne à `raw_files` (`size` et 
 - **API.** `adapter_named` (lectures de l'API et reconstruction de l'Archive ; la seule correspondance d'un nom de Source à son adaptateur) et `find_source` (Terminaux) connaissent les trois Sources : un lancement d'une Source inconnue répond `400` (le message nomme `claude-code`, `omp` et `opencode`), une reprise `404`. `POST /api/terminals` lance et reprend une session OpenCode (jalon 9b, ADR 0025, spec #263) avec les règles des autres Sources (modèle et nom validés `400`, liste autorisée de `cwd`, `422` pour un programme ou un répertoire absent).
 - **Web (ticket #254).** Aucune route ni aucun champ nouveau : les routes de lecture et de projet servent les sessions OpenCode, donc le nombre de sessions, le coût et l'onglet Stats d'un projet les comptent (hors Workflow, par modèle et par type de token ; un coût enregistré par OpenCode n'a pas de découpage, il est « Unsplit »). Les surcharges ts-rs de `TerminalRow.source` et `WorkflowSession.source` gagnent `"opencode"`. `sourceLabel` (`web/src/lib/terminal.ts`) est l'unique règle de nom d'affichage des trois Sources (Claude Code, oh-my-pi, OpenCode) : la liste des sessions, le panneau d'étape et les nœuds des graphes l'utilisent ; le formulaire de lancement (`TERMINAL_SOURCES`) offre Claude Code, oh-my-pi puis OpenCode (jalon 9b, `isTerminalSource` garde contre un nom de Source que le web ne connaît pas), et la page d'une session OpenCode offre « Resume » comme les autres (jalon 9b). Les fixtures OpenCode entrent dans `fixture_cases` des tests de l'API (détail et Timeline de chaque agent comparés à une lecture complète de l'adaptateur).
 - **Fixtures (ticket #257).** Aucune base binaire n'est versionnée : une fixture OpenCode est du texte SQL (`fixtures/opencode/`), chargé par les tests dans une base temporaire en WAL. `session-tree.sql` est synthétique ; `real-session.sql` est une session réelle anonymisée (une racine, un sous-agent, deux modèles, vrais tokens et coûts) par le skill `anonymise-trace`, qui ouvre `opencode.db` en lecture seule (`mode=ro`), lit l'arbre d'une session racine, garde une liste blanche de champs structurels (ids, `parent_id`, colonnes de fork, types, `seq`, dates, ids de modèle et de fournisseur, tokens, coûts, noms et statuts d'outils, `state.metadata.sessionID` et le type `state.input.agent` d'un appel `subagent`), remplace toute autre chaîne par son placeholder de longueur et réécrit `directory` en chemin de démonstration. Sa photo du modèle (`loads_the_real_fixture_database`) et son cas dans `fixture_cases` jouent le rôle, pour cette Source, de la photo YAML du modèle (`parse_session`) et du cas de `fixture_cases` que les autres Sources ont aussi ; le test de fuite parcourt tout `fixtures/`, `.sql` compris.
+
+### L'adaptateur Copilot CLI (jalon 12a, spec #522, ADR 0054 et 0055)
+`CopilotAdapter` (`encordia-core/src/copilot/`, `mod`, `raw`, `parse`, sur le modèle de `claude_code`) lit les sessions de Copilot CLI (`copilot`) ; aucune nouvelle crate.
+- **Où.** Le Session store est `<home>/.copilot/session-state/` (surveillé récursivement). Une session = un dossier `<uuid>/` dont le seul Session file est `events.jsonl` (la Session reference est son chemin ; `discover_files` / `read_files` sont réutilisés). Un dossier sans `events.jsonl` n'est pas une session, une racine absente ne donne ni session ni avertissement. `session-store.db` n'est jamais ouverte, et Copilot Chat de VS Code est exclu (ADR 0054).
+- **Lecture.** `parse_session` est pure et tolérante : un événement inconnu est ignoré, une ligne illisible devient une `ParseIssue`, un premier événement qui n'est pas `session.start` donne `NotASession` ; `session.start.data.context.cwd` donne le `cwd`, donc le Project. Timeline : `user.message` (Prompt), `assistant.message` (Reply, raisonnement des `reasoningBlocks`), `tool.execution_start` (Tool call), `tool.execution_complete` (Tool result). Chaque `session.usage_record` est un appel LLM, branches abandonnées par `/rewind` comprises. Les sous-agents sont reconstruits du même fichier et rattachés au Tool call qui les a lancés. L'Agent turn vient d'`assistant.turn_start` / `assistant.turn_end` (le dernier fait décide, inconnu = terminé).
+- **Coût.** Estimated cost seulement, par l'Historique des prix (`pricing`) ; jamais de Recorded cost : les requêtes premium (`cost`) et les AIU (`totalNanoAiu`) ne sont pas des dollars (ADR 0055). Un modèle inconnu de LiteLLM donne `+?`. `cache_lifetime(SourceKind::Copilot)` vaut 30 min (complète l'ADR 0053).
+- **Reste inchangé.** `SourceKind::Copilot` (`copilot`) ; aucune migration de l'Archive ; aucune route ; `find_source` répond `400` et `template check` refuse `source: copilot` (12b et 12c) ; le web ne change que `sourceLabel` (« Copilot CLI »).
 
 ### L'adaptateur OpenCode (jalon 9a, ADR 0023)
 `OpenCodeAdapter` (`encordia-core/src/opencode/`) lit la base SQLite d'OpenCode v2 ; `rusqlite` (déjà une dépendance du workspace, feature `bundled`) entre donc dans `encordia-core`, dont la règle d'entrée-sortie devient « rien d'autre que la lecture du Session store d'une Source ».
@@ -936,7 +943,7 @@ Déclencheurs (jalon 10, ADR 0042 à 0047 et 0049, spec #387, #407 et #449) : la
 ## Règles pour débuter en Rust
 - Structures qui possèdent leurs données (`String`, `Vec`), cloner sans complexe, pas de lifetimes dans les structs.
 - Threads + channels plutôt qu'état partagé (`Arc<Mutex<…>>` seulement si nécessaire).
-- Un seul trait, `SourceAdapter`, pour les sources (claude-code, omp ; OpenCode au jalon 9a). Pas de généricité avancée au début.
+- Un seul trait, `SourceAdapter`, pour les sources (claude-code, omp ; OpenCode au jalon 9a ; Copilot CLI au jalon 12a). Pas de généricité avancée au début.
 - `RUST_BACKTRACE=1`, `RUST_LOG=debug`, rust-analyzer + CodeLLDB dans l'éditeur.
 
 ## Jalons

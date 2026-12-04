@@ -7,9 +7,14 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
 - `cargo run -- prices update`: force a fresh download of the price table now,
   whatever the cached file's age (`serve` downloads and caches it automatically
   unless `--prices` is given).
-- `cargo run -- index [--source omp|claude-code|opencode] [--db <path>] [--watch]`: copy
-  sessions into the local SQLite Archive (all three sources by default; default archive path is the
-  system data dir). OpenCode
+- `cargo run -- index [--source omp|claude-code|opencode|copilot] [--db <path>] [--watch]`: copy
+  sessions into the local SQLite Archive (all four sources by default; default archive path is the
+  system data dir). Copilot CLI (milestone 12a, spec #522, ADRs 0054 and
+  0055) is read from `~/.copilot/session-state/<uuid>/events.jsonl` (the
+  only Session file, `session-store.db` is never opened; a directory without
+  `events.jsonl` is no session, a missing root is no session and no
+  warning): Estimated cost only, a 30 min Cache lifetime, Agent turn from
+  `assistant.turn_start` / `assistant.turn_end`. OpenCode
   (milestone 9a, ADRs 0022 to 0024) is read from its database,
   `$XDG_DATA_HOME/opencode/opencode.db` (else `~/.local/share/opencode`),
   opened read only and never written, with no `opencode` program needed: no
@@ -26,8 +31,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   directory, a path that does not exist at startup is named by the rescan
   only, and an unchanged store costs one fingerprint query and reads no
   session).
-- `cargo run -- serve [--port 4317] [--source omp|claude-code|opencode] [--db <path>] [--prices prices.json] [--max-parallel-items 3]`:
-  full index then watch (like `index --watch`, all three sources by default),
+- `cargo run -- serve [--port 4317] [--source omp|claude-code|opencode|copilot] [--db <path>] [--prices prices.json] [--max-parallel-items 3]`:
+  full index then watch (like `index --watch`, all four sources by default),
   while serving the Archive on `http://127.0.0.1:<port>` until Ctrl-C. One
   `serve` per Archive (issue #259): it takes a non-blocking exclusive lock on
   `<db>.lock` next to the Archive before opening it, and a second `serve` on
@@ -448,12 +453,14 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   never "the most recent session of the directory") and records it as a
   Launched session with the model as typed and the Session name; an unknown
   Source stays `404` for a resume and `400` for a
-  launch (its message names `claude-code`, `omp` and `opencode`). The web
+  launch (its message names `claude-code`, `omp` and `opencode`; `find_source`
+  answers `400` for `copilot`, a Source without Terminal yet, and
+  `template check` refuses `source: copilot`, 12b and 12c). The web
   follows (tickets #254 and #265): the ts-rs overrides of `TerminalRow.source`
   and `WorkflowSession.source` are `"claude-code" | "omp" | "opencode"`;
   `sourceLabel` (`web/src/lib/terminal.ts`) is the one display-name rule
   (`claude-code` "Claude Code", `omp` and `oh-my-pi` "oh-my-pi", `opencode`
-  "OpenCode"), used by the session table (and so the project page), the
+  "OpenCode", `copilot` "Copilot CLI"), used by the session table (and so the project page), the
   session page and its detail panel and the Terminal views; the launch form
   (`TERMINAL_SOURCES`) offers Claude Code, oh-my-pi and OpenCode, in that
   order, `isTerminalSource` guarding against a Source name the web does not

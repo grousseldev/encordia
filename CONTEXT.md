@@ -9,7 +9,7 @@ cost, and launches new sessions on a Source from the browser.
 ### Sources and cost
 
 **Source**:
-A coding agent whose sessions Encordia reads: Claude Code, oh-my-pi or OpenCode.
+A coding agent whose sessions Encordia reads: Claude Code, oh-my-pi, OpenCode or Copilot CLI.
 _Avoid_: provider (that is the model vendor), harness, tool
 
 **LLM call**:
@@ -79,7 +79,7 @@ A message an OpenCode fork copied from the session it was forked from, kept with
 _Avoid_: duplicate, inherited message
 
 **Session store**:
-Where a Source keeps its sessions: a directory of Session files (Claude Code, oh-my-pi) or a database (OpenCode).
+Where a Source keeps its sessions: a directory of Session files (Claude Code, oh-my-pi, Copilot CLI) or a database (OpenCode).
 _Avoid_: storage, backend, database (for the concept)
 
 **Session file**:
@@ -305,7 +305,7 @@ An LLM call that reads less than 60 % of the Context size of the same agent's pr
 _Avoid_: cache miss, cache break, cache invalidation
 
 **Cache lifetime**:
-How long a Source's prompt cache survives without being read: 5 min for OpenCode, 1 h for Claude Code and oh-my-pi.
+How long a Source's prompt cache survives without being read: 5 min for OpenCode, 30 min for Copilot CLI, 1 h for Claude Code and oh-my-pi.
 _Avoid_: TTL (only for the provider's mechanism), expiry
 
 **Rewrite cause**:

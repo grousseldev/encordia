@@ -117,4 +117,10 @@ Une nouvelle idée s'ajoute avec la skill `roadmap-idea`
    - [ ] 11c thème clair et sélecteur de Theme System · Light · Dark (ADR 0051)
    - [ ] Questions ouvertes (11) : lisibilité du logo en favicon 16 et 32 px (sinon un pictogramme simplifié)
 
-V2 : alertes et budgets (dont les dérives de coût d'un workflow), contexte et skills par étape (hors remplissage du contexte, jalon 6 bis), vue d'équipe, autres Sources (Copilot, Codex CLI, Cursor…).
+12. **Adaptateur Copilot CLI** : quatrième Source, Copilot CLI (`copilot`, fichiers `~/.copilot/session-state/<uuid>/events.jsonl`), sortie de « autres Sources » de la V2 (spec #522, ADR 0054 et 0055). Trois features successives, comme le jalon 9. Copilot Chat de VS Code et l'agent cloud sont hors périmètre.
+   - [ ] 12a observation (spec #522, ADR 0054, 0055) : `events.jsonl` seul (jamais `session-store.db`), appels LLM par `session.usage_record`, Estimated cost seulement (`+?` pour un modèle inconnu), sous-agents, Agent turn, Cache lifetime de 30 min ; `--source copilot`, libellé « Copilot CLI », fixtures réelle et synthétiques
+   - [ ] 12b lancement et reprise d'une session Copilot CLI dans un Terminal
+   - [ ] 12c Copilot CLI comme Source d'une étape de workflow
+   - [ ] Questions ouvertes (12) : requêtes premium et AIU liées à une Copilot Subscription (4c) ; `cacheExpiresAt` par appel ; modèles propres à Copilot absents de LiteLLM ; Copilot Chat de VS Code comme Source séparée ; Forked copy
+
+V2 : alertes et budgets (dont les dérives de coût d'un workflow), contexte et skills par étape (hors remplissage du contexte, jalon 6 bis), vue d'équipe, autres Sources (Codex CLI, Cursor…).
