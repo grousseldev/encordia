@@ -9,7 +9,10 @@ use super::raw::{
     AssistantMessage, RawEvent, RawUsage, SubagentStart, ToolComplete, ToolStart, UsageRecord,
     UserMessage,
 };
-use crate::model::{Agent, LlmCallUsage, ParseIssue, TimelineEntry, ToolCall, ToolResult, Usage};
+use crate::model::{
+    Agent, LlmCallUsage, ParseIssue, TimelineEntry, ToolCall, ToolResult, TurnFact, Usage,
+    agent_turn,
+};
 
 /// What reading a file's lines gave.
 #[derive(Debug, Default)]
@@ -131,6 +134,7 @@ fn build_agent(
         timeline: Vec::new(),
     };
     let mut calls: Vec<LlmCallUsage> = Vec::new();
+    let mut facts: Vec<TurnFact> = Vec::new();
     // tool call id → its index in `agent.tool_calls` and `agent.timeline`.
     let mut tool_index: HashMap<String, (usize, usize)> = HashMap::new();
 
@@ -214,6 +218,8 @@ fn build_agent(
                         calls.push(call_of(&raw, event.timestamp));
                     }
                 }
+                "assistant.turn_start" => facts.push(TurnFact::InProgress),
+                "assistant.turn_end" | "abort" | "session.error" => facts.push(TurnFact::Ended),
                 _ => {}
             }
             Ok(())
@@ -225,6 +231,7 @@ fn build_agent(
 
     agent.model = calls.iter().find_map(|call| call.model.clone());
     agent.set_calls(calls);
+    agent.turn = agent_turn(&facts);
     agent
 }
 
