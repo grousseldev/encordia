@@ -55,7 +55,7 @@ description, items format, `## Input`, previous Deliverables, worktree
 instruction, `## Item <id>`), which saves the tool calls that read each
 `SKILL.md` (no prompt cache gain on OpenCode or Claude Code, ADR 0052); the texts are read from the project's root each time a
 prompt is built, and an unreadable `SKILL.md` is refused with `422` at launch,
-Retry, Resume and Takeover and fails a unit that starts later. Copilot CLI is a fourth Source, observed only (milestone 12a, spec #522, ADRs 0054 and 0055): its `events.jsonl` files are read, with an Estimated cost only; A Copilot CLI session is launched and resumed in a Terminal (milestone 12b, ADR 0056, spec #531: `copilot --session-id <id>`, the id chosen by Encordia, no state file), so a Terminal runs all four Sources; workflow steps stay with the other three Sources (12c). OpenCode is a third Source (milestone 9a,
+Retry, Resume and Takeover and fails a unit that starts later. Copilot CLI is a fourth Source, observed only (milestone 12a, spec #522, ADRs 0054 and 0055): its `events.jsonl` files are read, with an Estimated cost only; a Copilot CLI session is launched and resumed in a Terminal (milestone 12b, ADR 0056, spec #531: `copilot --session-id <id>`, the id chosen by Encordia, no state file), so a Terminal runs all four Sources; workflow steps stay with the other three Sources (12c). OpenCode is a third Source (milestone 9a,
 ADRs 0022 to 0024, spec #248): its sessions are observed (indexed, watched,
 shown with their subagents, Timeline, costs and Stats like the others), and
 (milestone 9b, ADR 0025, spec #263) launched in a Terminal as
