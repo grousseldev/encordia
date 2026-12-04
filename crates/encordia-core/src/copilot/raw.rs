@@ -66,6 +66,9 @@ pub struct RawEvent {
     pub agent_id: Option<String>,
     #[serde(default)]
     pub data: Value,
+    /// 1-based line of the file this event was read from.
+    #[serde(skip)]
+    pub line: usize,
 }
 
 impl RawEvent {

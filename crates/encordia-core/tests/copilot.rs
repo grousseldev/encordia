@@ -143,3 +143,12 @@ fn the_agent_turn_follows_the_last_fact_of_the_session() {
     assert_eq!(main_agent_turn("synthetic-agent-turn-errored"), Some(Ended));
     assert_eq!(main_agent_turn("synthetic-agent-turn-unknown"), None);
 }
+
+#[test]
+fn a_known_event_whose_data_does_not_read_is_a_parse_issue_on_its_line() {
+    let session = load_synthetic("synthetic-unreadable-data");
+
+    assert_eq!(session.issues.len(), 1, "{:?}", session.issues);
+    assert_eq!(session.issues[0].line, 4);
+    assert_eq!(session.agents[0].llm_calls, 1);
+}
