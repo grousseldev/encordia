@@ -214,6 +214,27 @@ fn a_file_without_when_is_still_checked_as_a_template() {
 }
 
 #[test]
+fn a_step_whose_source_is_copilot_is_refused() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workflows = temp.path().join(".encordia/workflows");
+    fs::create_dir_all(&workflows).unwrap();
+    fs::write(
+        workflows.join("copilot.yaml"),
+        "version: 1\nsteps:\n  - id: a\n    source: copilot\n    model: m\n    effort: low\n    interactive: true\n    prompt: Do it.\n",
+    )
+    .unwrap();
+
+    let output = check(temp.path(), &["--project", "."]);
+
+    assert!(!output.status.success());
+    let out = stdout(&output);
+    assert!(
+        out.contains("unknown source \"copilot\", expected one of claude-code, omp, opencode"),
+        "{out}"
+    );
+}
+
+#[test]
 fn a_repository_with_triggers_and_no_template_checks_them_and_fails() {
     let temp = tempfile::TempDir::new().unwrap();
     let triggers = temp.path().join(".encordia/triggers");

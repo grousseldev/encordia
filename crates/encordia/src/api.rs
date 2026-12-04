@@ -2321,7 +2321,8 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
         Ok(validated) => validated,
         Err(response) => return *response,
     };
-    let Some(source) = crate::source_named(&body.source) else {
+    let Some(source) = crate::source_named(&body.source).filter(|source| source.runs_in_terminal())
+    else {
         return (
             StatusCode::BAD_REQUEST,
             "source must be \"claude-code\", \"omp\" or \"opencode\"",
@@ -2543,6 +2544,13 @@ async fn resume_terminal(state: AppState, body: ResumeBody) -> Response {
     let Some(source) = crate::source_named(&source) else {
         return (StatusCode::NOT_FOUND, "unknown source").into_response();
     };
+    if !source.runs_in_terminal() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "this source cannot be resumed in a Terminal",
+        )
+            .into_response();
+    }
     let adapter = source.adapter();
 
     let db_path = Arc::clone(&state.db_path);
@@ -3322,6 +3330,7 @@ fn unit_cost_audit(
 ) -> CostAudit {
     let lifetime = stats::cache_lifetime(match source {
         "opencode" => SourceKind::OpenCode,
+        "copilot" => SourceKind::Copilot,
         "claude-code" => SourceKind::ClaudeCode,
         _ => SourceKind::OhMyPi,
     });
@@ -6013,6 +6022,10 @@ mod tests {
             real_opencode_root.to_path_buf(),
             crate::opencode_store::REAL_FIXTURE_SESSION_ID.to_string(),
         ));
+        cases.push(file_case(
+            &encordia_core::copilot::CopilotAdapter,
+            fixture_root("copilot").join("real-session/events.jsonl"),
+        ));
         cases
     }
 
@@ -6048,6 +6061,12 @@ mod tests {
         )
         .unwrap();
         index_source(&mut conn, &OmpAdapter, &fixture_root("turns/omp/sessions")).unwrap();
+        index_source(
+            &mut conn,
+            &encordia_core::copilot::CopilotAdapter,
+            &fixture_root("copilot"),
+        )
+        .unwrap();
         index_source(
             &mut conn,
             &encordia_core::opencode::OpenCodeAdapter,
@@ -12647,6 +12666,21 @@ mod tests {
             StatusCode::CREATED,
             "the other Source's program is found"
         );
+    }
+
+    #[tokio::test]
+    async fn launching_or_resuming_a_copilot_cli_session_answers_400() {
+        let setup = launch_setup().await;
+
+        let (status, text) = setup
+            .launch(serde_json::json!({ "source": "copilot" }))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+
+        let (status, text) = setup
+            .resume("copilot", "any-session", serde_json::json!({}))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
     }
 
     // --- OpenCode: launched and resumed from encordia (milestone 9b).

@@ -226,7 +226,7 @@ pub fn channel_of(source: crate::Source) -> Option<(SourceKind, MeasurementChann
     match source {
         crate::Source::ClaudeCode => Some((SourceKind::ClaudeCode, MeasurementChannel::Cache)),
         crate::Source::OpenCode => Some((SourceKind::OpenCode, MeasurementChannel::Token)),
-        crate::Source::Omp => None,
+        crate::Source::Omp | crate::Source::Copilot => None,
     }
 }
 

@@ -41,6 +41,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use encordia_core::SourceAdapter;
 use encordia_core::claude_code::ClaudeCodeAdapter;
+use encordia_core::copilot::CopilotAdapter;
 use encordia_core::omp::OmpAdapter;
 use encordia_core::opencode::OpenCodeAdapter;
 use encordia_core::pricing::{PriceHistory, PriceTable};
@@ -59,6 +60,7 @@ enum Source {
     ClaudeCode,
     #[value(name = "opencode")]
     OpenCode,
+    Copilot,
 }
 
 impl Source {
@@ -71,7 +73,14 @@ impl Source {
             Source::Omp => &OmpAdapter,
             Source::ClaudeCode => &ClaudeCodeAdapter,
             Source::OpenCode => &OpenCodeAdapter,
+            Source::Copilot => &CopilotAdapter,
         }
+    }
+
+    /// Whether a Terminal can launch or resume this Source: not Copilot CLI
+    /// yet (milestone 12b).
+    fn runs_in_terminal(self) -> bool {
+        self != Source::Copilot
     }
 }
 
@@ -125,7 +134,7 @@ enum Command {
         #[arg(long, default_value_t = 4317)]
         port: u16,
         /// Restrict indexing and watching to one Source (default: all
-        /// three). The API always serves the whole Archive regardless.
+        /// four). The API always serves the whole Archive regardless.
         #[arg(long, value_enum)]
         source: Option<Source>,
         /// Archive file (default: `<data dir>/encordia/encordia.db`).
@@ -148,10 +157,10 @@ enum Command {
     },
     /// Copy every session found in a Source's Session store into the local
     /// Archive, so it survives the Source's own cleanup. `--source` omitted
-    /// means all three Sources (indexing is about the whole history),
-    /// oh-my-pi, Claude Code then OpenCode.
+    /// means all four Sources (indexing is about the whole history),
+    /// oh-my-pi, Claude Code, OpenCode then Copilot CLI.
     Index {
-        /// Restrict indexing to one Source (default: all three).
+        /// Restrict indexing to one Source (default: all four).
         #[arg(long, value_enum)]
         source: Option<Source>,
         /// Archive file (default: `<data dir>/encordia/encordia.db`).
@@ -375,13 +384,18 @@ fn archive_lock_path(db_path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// `--source` resolved to the Sources to index and watch: all three,
-/// oh-my-pi, Claude Code then OpenCode, when omitted. Shared by `index`
+/// `--source` resolved to the Sources to index and watch: all four,
+/// oh-my-pi, Claude Code, OpenCode then Copilot CLI, when omitted. Shared by `index`
 /// and `serve`.
 fn selected_sources(source: Option<Source>) -> Vec<Source> {
     match source {
         Some(source) => vec![source],
-        None => vec![Source::Omp, Source::ClaudeCode, Source::OpenCode],
+        None => vec![
+            Source::Omp,
+            Source::ClaudeCode,
+            Source::OpenCode,
+            Source::Copilot,
+        ],
     }
 }
 

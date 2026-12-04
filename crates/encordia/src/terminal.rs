@@ -896,6 +896,8 @@ impl Terminal {
             // No file tells which session an OpenCode client is on (ADR
             // 0025): nothing to poll.
             Source::OpenCode => None,
+            // Never run in a Terminal yet (milestone 12b).
+            Source::Copilot => None,
         }
     }
 
@@ -1155,6 +1157,11 @@ impl Manager {
                 };
                 (args, Some(session_id), Owner::Launched(labels))
             }
+            (_, Source::Copilot) => {
+                return Err(LaunchError::Failed(anyhow::anyhow!(
+                    "Copilot CLI cannot run in a Terminal yet"
+                )));
+            }
         };
         self.spawn(NewTerminal {
             project_id: request.project_id,
@@ -1192,6 +1199,11 @@ impl Manager {
                 args::opencode_interactive_resume_args(&request.session_id, &resume.step),
                 Owner::Step(resume.link),
             ),
+            (_, Source::Copilot) => {
+                return Err(LaunchError::Failed(anyhow::anyhow!(
+                    "Copilot CLI cannot run in a Terminal yet"
+                )));
+            }
             (None, source) => {
                 let args = match source {
                     Source::ClaudeCode => claude_resume_args(
@@ -1203,6 +1215,7 @@ impl Manager {
                     Source::OpenCode => {
                         opencode_resume_args(&request.session_id, request.model.as_deref())
                     }
+                    Source::Copilot => unreachable!("a Copilot CLI resume is refused above"),
                 };
                 let labels = Labels {
                     model: request.model,
@@ -1260,6 +1273,11 @@ impl Manager {
             Source::ClaudeCode => &self.config.claude_program,
             Source::Omp => &self.config.omp_program,
             Source::OpenCode => &self.config.opencode_program,
+            Source::Copilot => {
+                return Err(LaunchError::Failed(anyhow::anyhow!(
+                    "Copilot CLI cannot run in a Terminal yet"
+                )));
+            }
         };
         let program = find_program(program_name, std::env::var_os("PATH"))
             .ok_or_else(|| LaunchError::ProgramNotFound(program_name.clone()))?;

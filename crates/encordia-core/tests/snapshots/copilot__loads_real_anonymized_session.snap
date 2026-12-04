@@ -1,0 +1,105 @@
+---
+source: crates/encordia-core/tests/copilot.rs
+expression: session
+---
+id: 6736bb25-3009-4b72-a4c8-764baab0606a
+source: copilot
+cwd: /Users/demo/code/real-copilot-session
+agents:
+  - id: 6736bb25-3009-4b72-a4c8-764baab0606a
+    parent_id: ~
+    spawned_by_tool_call: ~
+    agent_type: ~
+    description: ~
+    model: gpt-6-luna
+    provider: ~
+    started_at: "2026-12-04T08:43:50.169Z"
+    ended_at: "2026-12-04T08:44:13.167Z"
+    llm_calls: 3
+    usage:
+      input: 9
+      output: 376
+      cache_read: 51611
+      cache_write: 9067
+    recorded_cost: ~
+    context:
+      tokens: 20553
+      model: gpt-6-luna
+      provider: ~
+    turn: ~
+    calls:
+      - started_at: "2026-12-04T08:44:06.214Z"
+        ended_at: "2026-12-04T08:44:08.262Z"
+        model: gpt-6-luna
+        provider: ~
+        usage:
+          input: 3
+          output: 175
+          cache_read: 11483
+          cache_write: 8438
+        recorded_cost: ~
+      - started_at: "2026-12-04T08:44:08.294Z"
+        ended_at: "2026-12-04T08:44:10.074Z"
+        model: gpt-6-luna
+        provider: ~
+        usage:
+          input: 3
+          output: 188
+          cache_read: 19921
+          cache_write: 286
+        recorded_cost: ~
+      - started_at: "2026-12-04T08:44:12.536Z"
+        ended_at: "2026-12-04T08:44:13.161Z"
+        model: gpt-6-luna
+        provider: ~
+        usage:
+          input: 3
+          output: 13
+          cache_read: 20207
+          cache_write: 343
+        recorded_cost: ~
+    tool_calls:
+      - id: call_bbb02eea890745dead1c28807b46a7e8
+        name: task
+        is_error: false
+        started_at: "2026-12-04T08:44:08.267Z"
+        ended_at: "2026-12-04T08:44:08.280Z"
+      - id: 324bc788-f8f1-4270-84ed-9cfdcfed1f63
+        name: read_agent
+        is_error: false
+        started_at: "2026-12-04T08:44:12.526Z"
+        ended_at: "2026-12-04T08:44:12.527Z"
+    timeline:
+      - kind: prompt
+        timestamp: "2026-12-04T08:44:05.662Z"
+        text: "<redacted 35 chars>"
+      - kind: tool_call
+        timestamp: "2026-12-04T08:44:08.267Z"
+        id: call_bbb02eea890745dead1c28807b46a7e8
+        name: task
+        arguments:
+          agent_type: "<redacted 15 chars>"
+          description: "<redacted 12 chars>"
+          mode: "<redacted 10 chars>"
+          name: "<redacted 7 chars>"
+          prompt: "<redacted 49 chars>"
+        result:
+          content: "<redacted 468 chars>"
+          is_error: false
+      - kind: reply
+        timestamp: "2026-12-04T08:44:10.079Z"
+        text: "<redacted 44 chars>"
+      - kind: tool_call
+        timestamp: "2026-12-04T08:44:12.526Z"
+        id: 324bc788-f8f1-4270-84ed-9cfdcfed1f63
+        name: read_agent
+        arguments:
+          agent_id: "<redacted 36 chars>"
+          since_turn: 0
+        result:
+          content: "<redacted 203 chars>"
+          is_error: false
+      - kind: reply
+        timestamp: "2026-12-04T08:44:13.164Z"
+        text: "<redacted 33 chars>"
+issues: []

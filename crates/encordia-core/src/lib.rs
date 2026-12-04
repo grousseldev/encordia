@@ -1,9 +1,10 @@
 //! Core of encordia: turns the session files written by AI coding agents
-//! (Claude Code, oh-my-pi, OpenCode) into one common data model.
+//! (Claude Code, oh-my-pi, OpenCode, Copilot CLI) into one common data model.
 //!
 //! - [`model`]: the normalized model (session → agents → tool calls).
 //! - [`source`]: the [`source::SourceAdapter`] trait every source implements.
 //! - [`claude_code`]: the Claude Code adapter.
+//! - [`copilot`]: the Copilot CLI adapter.
 //! - [`omp`]: the oh-my-pi adapter.
 //! - [`opencode`]: the OpenCode adapter (a database, read only).
 //! - [`pricing`]: API-equivalent cost from a price table.
@@ -22,6 +23,7 @@
 
 pub mod arming;
 pub mod claude_code;
+pub mod copilot;
 pub mod cron;
 pub mod diff;
 pub mod execution;

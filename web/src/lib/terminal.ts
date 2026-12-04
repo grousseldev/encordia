@@ -23,6 +23,8 @@ export const TERMINAL_SOURCES: { value: TerminalSource; label: string }[] = [
 const SOURCE_LABELS: Record<string, string> = {
   ...Object.fromEntries(TERMINAL_SOURCES.map((entry) => [entry.value, entry.label])),
   'oh-my-pi': 'oh-my-pi',
+  // Observed only: a Terminal cannot run it yet, so it is not in TERMINAL_SOURCES.
+  copilot: 'Copilot CLI',
 }
 
 /** A Source's display name, used wherever a Source is shown; a Source this
