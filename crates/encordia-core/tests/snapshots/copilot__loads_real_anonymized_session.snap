@@ -122,7 +122,7 @@ agents:
       tokens: 16536
       model: mai-code-2-flash
       provider: ~
-    turn: ~
+    turn: ended
     calls:
       - started_at: "2026-12-04T08:44:08.517Z"
         ended_at: "2026-12-04T08:44:12.503Z"
