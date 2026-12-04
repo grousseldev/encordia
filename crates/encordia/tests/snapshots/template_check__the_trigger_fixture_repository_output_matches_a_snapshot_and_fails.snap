@@ -27,7 +27,7 @@ trigger bad-agent-permissions:
 trigger bad-agent-skill:
   line 10: agent: skill "ghost" not found in .agents/skills/ or .claude/skills/
 trigger bad-agent-source:
-  line 6: agent: unknown source "gemini", expected one of claude-code, omp, opencode
+  line 6: agent: unknown source "gemini", expected one of claude-code, omp, opencode, copilot
 trigger bad-command-duration:
   line 5: command: every: 30s is under the minimum of 1m
   line 6: command: timeout: 11m is over the maximum of 10m

@@ -182,6 +182,11 @@ fn start_of(step: &Step, prompt: &str) -> Result<(Option<String>, Start, Option<
             let fallback = start(args::opencode_fallback_args(&id, step));
             Ok((Some(id), first, Some(fallback)))
         }
+        StepSource::Copilot => {
+            let id = new_session_id().map_err(|err| format!("{err:#}"))?;
+            let args = args::copilot_step_args(&id, step, prompt);
+            Ok((Some(id), Start { args, stdin: None }, None))
+        }
     }
 }
 
@@ -231,6 +236,9 @@ fn start_process(
         Some(message) if step.source == StepSource::OpenCode => {
             workflows::one_line(&format!("opencode: {message}"))
         }
+        Some(message) if step.source == StepSource::Copilot => {
+            workflows::one_line(&format!("copilot: {message}"))
+        }
         _ => reason,
     });
     Ok(Ended { seen, failure })
@@ -259,6 +267,11 @@ fn read_output(stdout: ChildStdout, source: StepSource) -> Receiver<Seen> {
                     StepSource::Omp if first => found.session_id = args::parse_session_line(&line),
                     StepSource::OpenCode => {
                         if let Some(message) = args::opencode_error_message(&line) {
+                            found.error = Some(message);
+                        }
+                    }
+                    StepSource::Copilot => {
+                        if let Some(message) = args::copilot_error_message(&line) {
                             found.error = Some(message);
                         }
                     }

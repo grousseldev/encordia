@@ -167,7 +167,7 @@ fn an_agent_trigger_is_checked_alone_and_what_a_step_would_refuse_is_reported_on
     let cases = [
         (
             "bad-agent-source",
-            "line 6: agent: unknown source \"gemini\", expected one of claude-code, omp, opencode",
+            "line 6: agent: unknown source \"gemini\", expected one of claude-code, omp, opencode, copilot",
         ),
         (
             "bad-agent-model",
@@ -214,24 +214,19 @@ fn a_file_without_when_is_still_checked_as_a_template() {
 }
 
 #[test]
-fn a_step_whose_source_is_copilot_is_refused() {
+fn a_step_whose_source_is_copilot_is_accepted() {
     let temp = tempfile::TempDir::new().unwrap();
     let workflows = temp.path().join(".encordia/workflows");
     fs::create_dir_all(&workflows).unwrap();
     fs::write(
         workflows.join("copilot.yaml"),
-        "version: 1\nsteps:\n  - id: a\n    source: copilot\n    model: m\n    effort: low\n    interactive: true\n    prompt: Do it.\n",
+        "version: 1\nsteps:\n  - id: a\n    source: copilot\n    model: auto\n    effort: low\n    interactive: true\n    prompt: Do it.\n    permissions: edits\n",
     )
     .unwrap();
 
     let output = check(temp.path(), &["--project", "."]);
 
-    assert!(!output.status.success());
-    let out = stdout(&output);
-    assert!(
-        out.contains("unknown source \"copilot\", expected one of claude-code, omp, opencode"),
-        "{out}"
-    );
+    assert!(output.status.success(), "{}", stdout(&output));
 }
 
 #[test]

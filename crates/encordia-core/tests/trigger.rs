@@ -1700,7 +1700,7 @@ inputs:
             (
                 "source: opencode",
                 "source: gemini",
-                "line 6: agent: unknown source \"gemini\", expected one of claude-code, omp, opencode",
+                "line 6: agent: unknown source \"gemini\", expected one of claude-code, omp, opencode, copilot",
             ),
             (
                 "model: anthropic/claude-haiku-5-5",

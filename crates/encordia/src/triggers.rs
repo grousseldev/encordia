@@ -1059,6 +1059,7 @@ impl Manager {
             StepSource::ClaudeCode => &config.claude_program,
             StepSource::Omp => &config.omp_program,
             StepSource::OpenCode => &config.opencode_program,
+            StepSource::Copilot => &config.copilot_program,
         };
         AgentSpec {
             trigger: trigger.clone(),

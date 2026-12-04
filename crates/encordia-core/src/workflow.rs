@@ -88,12 +88,14 @@ pub enum StepSource {
     Omp,
     #[serde(rename = "opencode")]
     OpenCode,
+    Copilot,
 }
 
-pub(crate) const SOURCES: [(&str, StepSource); 3] = [
+pub(crate) const SOURCES: [(&str, StepSource); 4] = [
     ("claude-code", StepSource::ClaudeCode),
     ("omp", StepSource::Omp),
     ("opencode", StepSource::OpenCode),
+    ("copilot", StepSource::Copilot),
 ];
 
 /// The effort levels both Sources accept.
@@ -1977,6 +1979,50 @@ steps:
                 assert_eq!(only_step_of(&text).permissions, Permissions::Edits);
             }
         }
+    }
+
+    /// A Copilot CLI step with every other key valid; `extra` adds lines
+    /// after its prompt (line 9 on).
+    fn copilot_step(model: &str, interactive: bool, extra: &str) -> String {
+        let extra: String = extra.lines().map(|line| format!("    {line}\n")).collect();
+        format!(
+            "  - id: x\n    source: copilot\n    model: {model}\n    effort: low\n    interactive: {interactive}\n    prompt: do\n{extra}"
+        )
+    }
+
+    #[test]
+    fn a_copilot_step_takes_any_non_empty_model_auto_included_and_the_three_permissions() {
+        for model in ["gpt-5", "auto", "provider/with/slashes#and-hash"] {
+            for interactive in [false, true] {
+                for (name, permissions) in [
+                    ("default", Permissions::Default),
+                    ("edits", Permissions::Edits),
+                    ("all", Permissions::All),
+                ] {
+                    let text = template_of(&[copilot_step(
+                        &format!("\"{model}\""),
+                        interactive,
+                        &format!("permissions: {name}"),
+                    )]);
+
+                    let step = only_step_of(&text);
+
+                    assert_eq!(step.source, StepSource::Copilot);
+                    assert_eq!(step.model, model);
+                    assert_eq!(step.permissions, permissions);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_copilot_step_with_an_empty_model_is_an_error_on_the_model_line() {
+        let text = template_of(&[copilot_step("\"\"", false, "")]);
+
+        assert_eq!(
+            messages(&errors_of(&text)),
+            vec!["5: step \"x\": \"model\" must not be empty"]
+        );
     }
 
     #[test]
