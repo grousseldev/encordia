@@ -102,4 +102,44 @@ agents:
       - kind: reply
         timestamp: "2026-12-04T08:44:13.164Z"
         text: "<redacted 33 chars>"
+  - id: 07499297-db96-44d8-aa92-4df873efb1d4
+    parent_id: 6736bb25-3009-4b72-a4c8-764baab0606a
+    spawned_by_tool_call: call_bbb02eea890745dead1c28807b46a7e8
+    agent_type: general-purpose
+    description: "<redacted 12 chars>"
+    model: mai-code-2-flash
+    provider: ~
+    started_at: "2026-12-04T08:44:08.277Z"
+    ended_at: "2026-12-04T08:44:12.508Z"
+    llm_calls: 1
+    usage:
+      input: 16536
+      output: 6
+      cache_read: 0
+      cache_write: 0
+    recorded_cost: ~
+    context:
+      tokens: 16536
+      model: mai-code-2-flash
+      provider: ~
+    turn: ~
+    calls:
+      - started_at: "2026-12-04T08:44:08.517Z"
+        ended_at: "2026-12-04T08:44:12.503Z"
+        model: mai-code-2-flash
+        provider: ~
+        usage:
+          input: 16536
+          output: 6
+          cache_read: 0
+          cache_write: 0
+        recorded_cost: ~
+    tool_calls: []
+    timeline:
+      - kind: prompt
+        timestamp: "2026-12-04T08:44:08.509Z"
+        text: "<redacted 49 chars>"
+      - kind: reply
+        timestamp: "2026-12-04T08:44:12.506Z"
+        text: "<redacted 9 chars>"
 issues: []

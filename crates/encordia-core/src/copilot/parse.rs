@@ -6,7 +6,8 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 
 use super::raw::{
-    AssistantMessage, RawEvent, RawUsage, ToolComplete, ToolStart, UsageRecord, UserMessage,
+    AssistantMessage, RawEvent, RawUsage, SubagentStart, ToolComplete, ToolStart, UsageRecord,
+    UserMessage,
 };
 use crate::model::{Agent, LlmCallUsage, ParseIssue, TimelineEntry, ToolCall, ToolResult, Usage};
 
@@ -53,6 +54,21 @@ fn issue(file: &str, line: usize, message: String) -> ParseIssue {
     }
 }
 
+/// The subagents the file launched, in the order of their `subagent.started`.
+pub fn subagent_starts(events: &[RawEvent]) -> Vec<(String, SubagentStart)> {
+    let mut starts: Vec<(String, SubagentStart)> = Vec::new();
+    for event in events.iter().filter(|e| e.kind == "subagent.started") {
+        let Some(id) = event.agent_id.clone() else {
+            continue;
+        };
+        if starts.iter().any(|(seen, _)| *seen == id) {
+            continue;
+        }
+        starts.push((id, event.data().unwrap_or_default()));
+    }
+    starts
+}
+
 /// Builds the main agent from the events no subagent wrote. A type this
 /// build does not know is ignored; a known type whose `data` does not read
 /// is a `ParseIssue`.
@@ -62,9 +78,40 @@ pub fn build_main_agent(
     file_label: &str,
     issues: &mut Vec<ParseIssue>,
 ) -> Agent {
+    build_agent(id, None, None, events, file_label, issues)
+}
+
+/// Builds a subagent from the events that carry its `agentId`, attached to
+/// the `task` tool call that launched it.
+pub fn build_subagent(
+    id: &str,
+    parent_id: &str,
+    start: &SubagentStart,
+    events: &[RawEvent],
+    file_label: &str,
+    issues: &mut Vec<ParseIssue>,
+) -> Agent {
+    let mut agent = build_agent(id, Some(id), Some(parent_id), events, file_label, issues);
+    agent.spawned_by_tool_call = start.tool_call_id.clone();
+    agent.agent_type = start.agent_type.clone().or(start.agent_name.clone());
+    agent.description = start.agent_description.clone();
+    if agent.model.is_none() {
+        agent.model = start.model.clone();
+    }
+    agent
+}
+
+fn build_agent(
+    id: &str,
+    owner: Option<&str>,
+    parent_id: Option<&str>,
+    events: &[RawEvent],
+    file_label: &str,
+    issues: &mut Vec<ParseIssue>,
+) -> Agent {
     let mut agent = Agent {
         id: id.to_string(),
-        parent_id: None,
+        parent_id: parent_id.map(str::to_string),
         spawned_by_tool_call: None,
         agent_type: None,
         description: None,
@@ -87,7 +134,10 @@ pub fn build_main_agent(
     // tool call id → its index in `agent.tool_calls` and `agent.timeline`.
     let mut tool_index: HashMap<String, (usize, usize)> = HashMap::new();
 
-    for event in events.iter().filter(|event| event.agent_id.is_none()) {
+    for event in events
+        .iter()
+        .filter(|event| event.agent_id.as_deref() == owner)
+    {
         if let Some(at) = event.timestamp {
             agent.started_at = agent.started_at.or(Some(at));
             agent.ended_at = Some(at);

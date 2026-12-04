@@ -106,3 +106,16 @@ pub struct RawUsage {
     /// Milliseconds the call took.
     pub duration: Option<f64>,
 }
+
+#[derive(Debug, Default, Deserialize)]
+pub struct SubagentStart {
+    #[serde(rename = "toolCallId")]
+    pub tool_call_id: Option<String>,
+    #[serde(rename = "agentType")]
+    pub agent_type: Option<String>,
+    #[serde(rename = "agentName")]
+    pub agent_name: Option<String>,
+    #[serde(rename = "agentDescription")]
+    pub agent_description: Option<String>,
+    pub model: Option<String>,
+}
