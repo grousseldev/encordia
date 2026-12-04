@@ -14,14 +14,19 @@ fn fixtures_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/copilot")
 }
 
-#[test]
-fn loads_real_anonymized_session() {
-    let main = fixtures_root().join("real-session/events.jsonl");
-    let session = CopilotAdapter
+/// Reads and parses `fixtures/copilot/<fixture>/events.jsonl`.
+fn load(fixture: &str) -> encordia_core::model::Session {
+    let main = fixtures_root().join(fixture).join("events.jsonl");
+    CopilotAdapter
         .read_session(&fixtures_root(), &main.to_string_lossy())
         .unwrap()
         .parse(&CopilotAdapter)
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn loads_real_anonymized_session() {
+    let session = load("real-session");
 
     assert!(
         session.issues.is_empty(),
@@ -82,18 +87,9 @@ fn a_missing_session_store_has_no_session_and_is_not_an_error() {
     assert!(sessions.is_empty());
 }
 
-fn load_synthetic(name: &str) -> encordia_core::model::Session {
-    let main = fixtures_root().join(name).join("events.jsonl");
-    CopilotAdapter
-        .read_session(&fixtures_root(), &main.to_string_lossy())
-        .unwrap()
-        .parse(&CopilotAdapter)
-        .unwrap()
-}
-
 #[test]
 fn an_unknown_event_type_is_ignored_without_a_parse_issue() {
-    let session = load_synthetic("synthetic-unknown-event");
+    let session = load("synthetic-unknown-event");
 
     assert!(session.issues.is_empty(), "{:?}", session.issues);
     insta::assert_yaml_snapshot!(session);
@@ -101,7 +97,7 @@ fn an_unknown_event_type_is_ignored_without_a_parse_issue() {
 
 #[test]
 fn a_broken_line_is_a_parse_issue_and_the_rest_of_the_session_is_read() {
-    let session = load_synthetic("synthetic-broken-line");
+    let session = load("synthetic-broken-line");
 
     assert_eq!(session.issues.len(), 1, "{:?}", session.issues);
     assert_eq!(session.issues[0].line, 3);
@@ -110,7 +106,7 @@ fn a_broken_line_is_a_parse_issue_and_the_rest_of_the_session_is_read() {
 
 #[test]
 fn a_model_unknown_to_litellm_is_kept_as_it_is() {
-    let session = load_synthetic("synthetic-unknown-model");
+    let session = load("synthetic-unknown-model");
 
     assert!(session.issues.is_empty(), "{:?}", session.issues);
     assert_eq!(
@@ -121,13 +117,7 @@ fn a_model_unknown_to_litellm_is_kept_as_it_is() {
 }
 
 fn main_agent_turn(fixture: &str) -> Option<encordia_core::model::AgentTurn> {
-    let main = fixtures_root().join(fixture).join("events.jsonl");
-    let session = CopilotAdapter
-        .read_session(&fixtures_root(), &main.to_string_lossy())
-        .unwrap()
-        .parse(&CopilotAdapter)
-        .unwrap();
-    session.main_agent().unwrap().turn
+    load(fixture).main_agent().unwrap().turn
 }
 
 #[test]
@@ -146,7 +136,7 @@ fn the_agent_turn_follows_the_last_fact_of_the_session() {
 
 #[test]
 fn a_known_event_whose_data_does_not_read_is_a_parse_issue_on_its_line() {
-    let session = load_synthetic("synthetic-unreadable-data");
+    let session = load("synthetic-unreadable-data");
 
     assert_eq!(session.issues.len(), 1, "{:?}", session.issues);
     assert_eq!(session.issues[0].line, 4);
