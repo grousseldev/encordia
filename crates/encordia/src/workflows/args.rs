@@ -275,7 +275,7 @@ fn opencode_model(step: &Step) -> String {
 /// directory trusted, then the Permissions flags. Nothing goes on stdin.
 pub fn copilot_step_args(session_id: &str, step: &Step, prompt: &str) -> Vec<String> {
     copilot_print_args(
-        ["--session-id".to_string(), session_id.to_string()],
+        vec!["--session-id".to_string(), session_id.to_string()],
         step,
         prompt,
         true,
@@ -286,14 +286,14 @@ pub fn copilot_step_args(session_id: &str, step: &Step, prompt: &str) -> Vec<Str
 /// (`--resume=<id>`) with the comment as its prompt, the same model, effort
 /// and Permissions.
 pub fn copilot_resume_args(session_id: &str, step: &Step, comment: &str) -> Vec<String> {
-    copilot_print_args([format!("--resume={session_id}")], step, comment, true)
+    copilot_print_args(vec![format!("--resume={session_id}")], step, comment, true)
 }
 
 /// [`copilot_step_args`] without `--reasoning-effort` and its value: the run
 /// that replaces one whose Effort Copilot CLI refused for the model.
 pub fn copilot_fallback_args(session_id: &str, step: &Step, prompt: &str) -> Vec<String> {
     copilot_print_args(
-        ["--session-id".to_string(), session_id.to_string()],
+        vec!["--session-id".to_string(), session_id.to_string()],
         step,
         prompt,
         false,
@@ -326,7 +326,7 @@ pub fn copilot_interactive_resume_args(session_id: &str, step: &Step) -> Vec<Str
 /// [`copilot_resume_args`] without `--reasoning-effort` and its value: the
 /// run that replaces a refused gate's resume whose Effort Copilot CLI refused.
 pub fn copilot_resume_fallback_args(session_id: &str, step: &Step, comment: &str) -> Vec<String> {
-    copilot_print_args([format!("--resume={session_id}")], step, comment, false)
+    copilot_print_args(vec![format!("--resume={session_id}")], step, comment, false)
 }
 
 /// The Step warning of a unit that ran with the model's default reasoning
@@ -340,7 +340,7 @@ pub fn copilot_effort_warning(step: &Step) -> String {
 }
 
 fn copilot_print_args(
-    session: impl IntoIterator<Item = String>,
+    session: Vec<String>,
     step: &Step,
     prompt: &str,
     with_effort: bool,
