@@ -7,9 +7,10 @@
 #
 # It checks its arguments: -i <prompt> --session-id <uuid> --model <m>
 # --reasoning-effort <e> [--allow-tool=write | --allow-all] for a new
-# session, or --resume=<uuid> --model <m> --reasoning-effort <e>
-# [--allow-tool=write | --allow-all] with no prompt for a step's resume
-# (Takeover, Reopen terminal). Never `--prompt=`, `--no-ask-user`,
+# session, or --session-id <uuid> --model <m> --reasoning-effort <e>
+# [--allow-tool=write | --allow-all] with no -i prompt for a step's resume
+# (Takeover, Reopen terminal): the same flag on the exact id, never
+# `--resume` (ADR 0056). Never `--prompt=`, `--no-ask-user`,
 # `--trust-folder` nor `--output-format` (those are for the print mode). A
 # new session gets `<FAKE_ROOT>/<uuid>/events.jsonl`, whose last Reply echoes
 # the flags, the working directory and the prompt (see reply_text); a resume
@@ -49,15 +50,11 @@ case "$flags" in
     fail "unexpected arguments:$flags"
     ;;
 esac
+# A new session and a resume both take `--session-id <uuid>`: only the prompt
+# after -i tells them apart.
 case "$flags" in
   " --session-id "*" --model "*" --reasoning-effort "*)
-    [ "$has_prompt" = yes ] || fail "a new session needs its prompt after -i"
     session_id=$(flag_value --session-id)
-    ;;
-  " --resume="*" --model "*" --reasoning-effort "*)
-    [ "$has_prompt" = no ] || fail "a resume takes no prompt"
-    session_id=${flags# --resume=}
-    session_id=${session_id%% *}
     ;;
   *) fail "unexpected arguments:$flags" ;;
 esac

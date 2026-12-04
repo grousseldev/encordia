@@ -947,8 +947,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   when the Terminal opens; the program is `TerminalConfig.copilot_program`
   (default `copilot`). No state file: the Terminal's session never changes, and
   the Step status follows the Agent turn of the Main agent read from the
-  session. Takeover and Reopen terminal run `copilot --resume=<id> --model ...
-  --reasoning-effort ...` (same Permissions flags) with no prompt
+  session. Takeover and Reopen terminal run `copilot --session-id <id> --model ...
+  --reasoning-effort ...` (same Permissions flags, the exact id, never
+  `--resume`, as `terminal::copilot_resume_args`, ADR 0056) with no prompt
   (`args::copilot_interactive_resume_args`). All three Permissions are accepted.
   An interactive OpenCode step (milestone 9c, ADR 0026, spec #270, ticket #277)
   opens its step Terminal as `opencode mini --standalone --session <id> --model

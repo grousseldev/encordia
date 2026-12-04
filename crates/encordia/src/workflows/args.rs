@@ -313,10 +313,11 @@ pub fn copilot_interactive_step_args(session_id: &str, step: &Step, prompt: &str
 }
 
 /// Copilot CLI's arguments to resume the session of an interactive step in a
-/// new Terminal (Takeover, Reopen terminal): `--resume=<id>` with the step's
-/// model, effort and Permissions, no prompt.
+/// new Terminal (Takeover, Reopen terminal), as `terminal::copilot_resume_args`
+/// does (ADR 0056): `--session-id <id>` on the exact id, never `--resume`,
+/// then the step's model, effort and Permissions, no prompt.
 pub fn copilot_interactive_resume_args(session_id: &str, step: &Step) -> Vec<String> {
-    let mut args = vec![format!("--resume={session_id}")];
+    let mut args = vec!["--session-id".to_string(), session_id.to_string()];
     args.extend(copilot_model_effort(step, true));
     args.extend(copilot_permission_flags(step));
     args
@@ -1169,7 +1170,8 @@ mod tests {
         assert_eq!(
             copilot_interactive_resume_args("id", &step),
             [
-                "--resume=id",
+                "--session-id",
+                "id",
                 "--model",
                 "gpt 5 \"x\"",
                 "--reasoning-effort",
