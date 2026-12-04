@@ -4866,9 +4866,9 @@ fn drain_stdout(
     let _ = std::io::copy(&mut reader, &mut std::io::sink());
 }
 
-/// Reads OpenCode's output line by line to its end and sends the message of
-/// each error line ([`args::opencode_error_message`]); a line longer than
-/// [`MAX_ERROR_LINE`] is skipped whole.
+/// Reads a Source's output line by line to its end and sends the message of
+/// each error line, as `error_message` reads it from a line; a line longer
+/// than [`MAX_ERROR_LINE`] is skipped whole.
 fn send_error_messages(
     reader: &mut impl BufRead,
     messages: &Sender<String>,
