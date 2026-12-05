@@ -4,7 +4,8 @@ Milestone 12c makes Copilot CLI a Source a Workflow step can run on, after 12a (
 
 ## Decision
 
-- An autonomous step runs `copilot --prompt=<prompt> --session-id <uuid> --model <model> --reasoning-effort <effort> --no-ask-user --no-color --output-format json --trust-folder [permissions]` in the unit's directory, one argument per flag and per value, never through a shell, nothing on stdin (`args::copilot_step_args`).
+- An autonomous step runs `copilot --prompt=<prompt> --session-id <uuid> --model <model> --reasoning-effort <effort> --no-ask-user --no-color --output-format json [permissions]` in the unit's directory, one argument per flag and per value, never through a shell, nothing on stdin (`args::copilot_step_args`).
+- encordia never passes `--trust-folder`: the folder's configuration is not trusted for the step.
 - The session id is a UUID v4 chosen by encordia for every new session (first run, Retry, Resume of a killed step, each item). The step is linked to its session from that id before the process starts. A Conflict resolution keeps the item's session (ADR 0028).
 - Permissions: `default` passes no flag, `edits` passes `--allow-tool=write`, `all` passes `--allow-all`. The three are accepted for autonomous and interactive steps.
 - A refused gate resumes the same session: `copilot --resume=<id> --prompt=<comment>` with the same model, effort, non-interactive flags and Permissions (`args::copilot_resume_args`). [ADR 0056](0056-a-copilot-cli-terminal-runs-copilot-session-id-on-a-session-id-encordia-chooses-and-follows-only-that-session.md)'s "never `--resume`" does not apply here: `--resume` takes a prefix or a name, but the id passed is the exact UUID encordia chose, never a prefix or a name; the manual ticket #543 is to confirm it on a real Copilot CLI.
@@ -16,7 +17,7 @@ Milestone 12c makes Copilot CLI a Source a Workflow step can run on, after 12a (
 
 - Prompt on stdin or as an argument: an argument (chosen), as `--prompt=<text>`, never `-p <text>`, so a prompt or a comment that starts with `-` is never read as a flag.
 - Session id read afterwards or chosen by encordia: chosen by encordia, so that the step is linked to its own session before the process starts, even when several sessions run in one project.
-- No `--trust-folder` or `--trust-folder`: `--trust-folder` on an autonomous run, which has nobody to answer Copilot CLI's folder trust prompt.
+- `--trust-folder` or not: not passed. It would trust the folder's configuration on an autonomous run, which has nobody to answer Copilot CLI's folder trust prompt, but Copilot CLI 1.0.120 refuses it with `--session-id` and `--resume` (`error: the argument '--session-id <id>' cannot be used with '--trust-folder'`, exit 1), and an untrusted folder does not block a prompt-mode run (checked by hand).
 - `--allow-all-tools` alone or `--allow-all`: `--allow-all`, which also allows the paths and URLs a step that runs commands needs.
 - `edits` refused (as for OpenCode) or mapped: `--allow-tool=write`, the narrowest flag that lets a step write files.
 
@@ -24,7 +25,7 @@ Milestone 12c makes Copilot CLI a Source a Workflow step can run on, after 12a (
 
 - No piped stdin for Copilot CLI.
 - An autonomous `default` step can neither write a file nor run a shell command, and an autonomous `edits` step cannot run a shell command, since nobody can approve them.
-- The repository's own configuration (hooks, MCP servers) is trusted during an autonomous step.
+- The folder's own configuration (hooks, MCP servers) is not trusted during an autonomous step (Copilot CLI's own folder trust applies).
 - The failure reason and the effort fallback depend on Copilot CLI's JSON output and message, read tolerantly (an unknown or broken line is ignored): if they change, the step fails with the exit status.
 - `effort: max` is passed as is; if Copilot CLI refuses it, the fallback applies like for any other Effort.
 - The Step warning (ADR 0027) is reused as is.

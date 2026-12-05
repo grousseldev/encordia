@@ -22941,7 +22941,7 @@ async fn an_autonomous_copilot_step_runs_to_done_on_the_session_encordia_chose_w
     let repo = setup.repo.to_str().unwrap();
     assert!(
         text.starts_with(&format!(
-            "args: --session-id {session} --model m-build --reasoning-effort low --no-ask-user --no-color --output-format json --trust-folder --allow-all\ncwd:{repo}\n"
+            "args: --session-id {session} --model m-build --reasoning-effort low --no-ask-user --no-color --output-format json --allow-all\ncwd:{repo}\n"
         )),
         "{text}"
     );
@@ -22981,7 +22981,7 @@ async fn a_refused_gate_on_a_copilot_step_resumes_its_session_with_the_comment_a
     let session_id = session["session_id"].as_str().unwrap().to_string();
     assert!(
         old.starts_with(&format!(
-            "args: --session-id {session_id} --model m-draft --reasoning-effort low --no-ask-user --no-color --output-format json --trust-folder --allow-tool=write\n"
+            "args: --session-id {session_id} --model m-draft --reasoning-effort low --no-ask-user --no-color --output-format json --allow-tool=write\n"
         )),
         "{old}"
     );
@@ -23009,7 +23009,7 @@ async fn a_refused_gate_on_a_copilot_step_resumes_its_session_with_the_comment_a
     assert_ne!(new, old);
     assert!(
         new.starts_with(&format!(
-            "args: --resume={session_id} --model m-draft --reasoning-effort low --no-ask-user --no-color --output-format json --trust-folder --allow-tool=write\n"
+            "args: --resume={session_id} --model m-draft --reasoning-effort low --no-ask-user --no-color --output-format json --allow-tool=write\n"
         )),
         "{new}"
     );
@@ -23144,7 +23144,7 @@ async fn an_effort_copilot_refuses_runs_the_step_once_more_on_the_same_session_w
     let text = deliverable(&detail, "build");
     assert!(
         text.starts_with(&format!(
-            "args: --session-id {session} --model m-build --no-ask-user --no-color --output-format json --trust-folder --allow-all\n"
+            "args: --session-id {session} --model m-build --no-ask-user --no-color --output-format json --allow-all\n"
         )),
         "{text}"
     );

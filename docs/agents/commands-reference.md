@@ -921,7 +921,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   An autonomous Copilot CLI step (milestone 12c, spec #535, ADR 0057) runs
   `copilot --prompt=<prompt> --session-id <uuid> --model <model>
   --reasoning-effort <effort> --no-ask-user --no-color --output-format json
-  --trust-folder [permission flag]` in the unit's directory, nothing on stdin
+  [permission flag]` in the unit's directory, nothing on stdin
   (`args::copilot_step_args`), `<uuid>` created by Encordia for every new
   session (first run, Retry, Resume of a killed step, each item). `permissions`:
   `default` no flag, `edits` `--allow-tool=write`, `all` `--allow-all`. A
