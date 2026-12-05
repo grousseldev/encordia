@@ -238,7 +238,7 @@ Besides, each skill in `skills` gets one line naming its `SKILL.md` (see `skills
 
 ## Full example
 
-A fictional workflow. It uses every key, and the three Sources. Every key line says whether it is required, or optional and its default.
+A fictional workflow. It uses every key, and the four Sources. Every key line says whether it is required, or optional and its default.
 
 ```yaml
 version: 1                                   # required
