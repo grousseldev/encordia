@@ -3,4 +3,4 @@
 /**
  * The session a step ran.
  */
-export type WorkflowSession = { source: "claude-code" | "omp" | "opencode", session_id: string, };
+export type WorkflowSession = { source: "claude-code" | "omp" | "opencode" | "copilot", session_id: string, };
