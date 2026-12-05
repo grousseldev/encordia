@@ -385,33 +385,15 @@ pub fn is_copilot_effort_unsupported(message: &str) -> bool {
         && (message.contains("not support") || message.contains("unsupported"))
 }
 
-/// The message of the last Copilot CLI error line of `stdout`: a JSON line
-/// with `"type":"error"` and a text `message` (at the top or under `error`
-/// or `data`). Unknown, broken and blank lines are ignored; `None` when no
-/// line is an error.
-pub fn copilot_error_message(stdout: &[u8]) -> Option<String> {
-    stdout
-        .split(|byte| *byte == b'\n')
-        .filter_map(copilot_error_line)
-        .next_back()
-}
-
-fn copilot_error_line(line: &[u8]) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
-    let kind = value.get("type")?.as_str()?;
-    if kind != "error" && kind != "session.error" {
-        return None;
-    }
-    let message = [
-        value.get("message"),
-        value.get("error").and_then(|e| e.get("message")),
-        value.get("error"),
-        value.get("data").and_then(|d| d.get("message")),
-    ]
-    .into_iter()
-    .flatten()
-    .find_map(|candidate| candidate.as_str().filter(|text| !text.trim().is_empty()))?;
-    Some(message.to_string())
+/// The error message of one line of Copilot CLI's stderr: the line without
+/// its line break and without a leading `Error: `; `None` for a blank line.
+/// Copilot CLI writes its failure there as one line (`Error: <message>`),
+/// never as an event on stdout.
+pub fn copilot_stderr_message(line: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(line);
+    let text = text.trim();
+    let message = text.strip_prefix("Error:").map_or(text, str::trim_start);
+    (!message.is_empty()).then(|| message.to_string())
 }
 
 #[cfg(test)]
@@ -1187,27 +1169,29 @@ mod tests {
     }
 
     #[test]
-    fn the_last_copilot_error_line_gives_its_message() {
-        let stdout = b"{\"type\":\"assistant.message\",\"data\":{}}\n{\"type\":\"error\",\"message\":\"first\"}\nnot json\n{\"type\":\"error\",\"error\":{\"message\":\"Model does not support reasoning effort\"}}\n{\"type\":\"result\"}\n";
-
-        assert_eq!(
-            copilot_error_message(stdout).as_deref(),
-            Some("Model does not support reasoning effort")
-        );
+    fn a_copilot_stderr_line_gives_its_message_without_the_error_prefix() {
+        for (line, message) in [
+            (
+                "Error: Model \"auto\" is not available.\n",
+                "Model \"auto\" is not available.",
+            ),
+            ("Error:   spaced\r\n", "spaced"),
+            ("no prefix", "no prefix"),
+            ("  Error: indented  ", "indented"),
+            ("error: lower case stays", "error: lower case stays"),
+        ] {
+            assert_eq!(
+                copilot_stderr_message(line.as_bytes()).as_deref(),
+                Some(message),
+                "{line:?}"
+            );
+        }
     }
 
     #[test]
-    fn copilot_output_without_a_readable_error_line_gives_no_message() {
-        for stdout in [
-            "",
-            "not json\n{broken",
-            "{\"type\":\"result\",\"message\":\"x\"}\n",
-            "{\"type\":\"error\"}\n",
-            "{\"type\":\"error\",\"message\":\"  \"}\n",
-            "{\"type\":\"error\",\"message\":7}\n",
-            "[\"error\"]\n",
-        ] {
-            assert_eq!(copilot_error_message(stdout.as_bytes()), None, "{stdout:?}");
+    fn a_blank_copilot_stderr_line_gives_no_message() {
+        for line in ["", "\n", "  \r\n", "Error:", "Error: \n"] {
+            assert_eq!(copilot_stderr_message(line.as_bytes()), None, "{line:?}");
         }
     }
 
@@ -1218,6 +1202,9 @@ mod tests {
         ));
         assert!(is_copilot_effort_unsupported(
             "Reasoning effort 'max' is not supported by model x"
+        ));
+        assert!(is_copilot_effort_unsupported(
+            "Model \"auto\" does not support reasoning effort configuration (requested: \"low\")."
         ));
         for message in ["", "Rate limit exceeded", "Model not found", "effort"] {
             assert!(!is_copilot_effort_unsupported(message), "{message:?}");

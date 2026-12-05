@@ -2567,7 +2567,7 @@ impl Manager {
                 };
                 let launch = Launch {
                     fallback_args: Some(fallback_args),
-                    ..Launch::closed(program, args, cwd, Reading::CopilotErrorLines)
+                    ..Launch::closed(program, args, cwd, Reading::CopilotStderr)
                 };
                 (chosen, launch)
             }
@@ -2601,8 +2601,8 @@ impl Manager {
 
     /// Starts `launch`: its own process group, stdout drained (oh-my-pi's
     /// first line read for its session id in a new session, OpenCode's
-    /// error lines kept for its failure reason), stderr discarded, and the
-    /// text for its stdin, if any, written from a helper thread. `PWD` is
+    /// error lines kept for its failure reason), stderr discarded (Copilot
+    /// CLI's read for its failure reason), and the text for its stdin, if any, written from a helper thread. `PWD` is
     /// the directory the process runs in, as for a Terminal (ADR 0025): a
     /// Source that trusts the inherited `PWD` over its real directory
     /// (OpenCode) would otherwise work in `serve`'s. When the process exits
@@ -2644,7 +2644,11 @@ impl Manager {
                 Stdio::null()
             })
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(if reading == Reading::CopilotStderr {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .process_group(0)
             .spawn()
             .map_err(|err| format!("cannot start {}: {err}", program.display()))?;
@@ -2667,6 +2671,15 @@ impl Manager {
             .get(&workflow_id)
             .map_or(0, |active| active.epoch);
 
+        if let Some(stderr) = child.stderr.take() {
+            let settled = settled.clone();
+            let error_messages = error_messages.clone();
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stderr);
+                send_error_messages(&mut reader, &error_messages, args::copilot_stderr_message);
+                let _ = settled.send(());
+            });
+        }
         {
             let requests = self.requests.clone();
             let unit = unit.clone();
@@ -2697,7 +2710,7 @@ impl Manager {
                     }
                     // Only a failure reads the error line, so a clean exit
                     // never waits for a pipe that a child may still hold.
-                    (Reading::CopilotErrorLines, Some(exit)) => {
+                    (Reading::CopilotStderr, Some(exit)) => {
                         let _ = settled_rx.recv_timeout(STDOUT_GRACE);
                         let message = error_messages_rx.try_iter().last();
                         if message
@@ -4820,8 +4833,9 @@ enum Reading {
     SessionLine,
     /// OpenCode's error lines give the failure reason (ADR 0026).
     ErrorLines,
-    /// Copilot CLI's JSON error lines give the failure reason (ADR 0057).
-    CopilotErrorLines,
+    /// The output is discarded; Copilot CLI's last stderr line gives the
+    /// failure reason (ADR 0057).
+    CopilotStderr,
 }
 
 /// Reads a process's output to its end and discards it, after having looked
@@ -4859,10 +4873,7 @@ fn drain_stdout(
             send_error_messages(&mut reader, error_messages, args::opencode_error_message);
             let _ = settled.send(());
         }
-        Reading::CopilotErrorLines => {
-            send_error_messages(&mut reader, error_messages, args::copilot_error_message);
-            let _ = settled.send(());
-        }
+        Reading::CopilotStderr => {}
     }
     let _ = std::io::copy(&mut reader, &mut std::io::sink());
 }
@@ -4870,7 +4881,7 @@ fn drain_stdout(
 /// Reads a Source's output line by line to its end and sends the message of
 /// each error line, as `error_message` reads it from a line; a line longer
 /// than [`MAX_ERROR_LINE`] is skipped whole.
-fn send_error_messages(
+pub(crate) fn send_error_messages(
     reader: &mut impl BufRead,
     messages: &Sender<String>,
     error_message: fn(&[u8]) -> Option<String>,
@@ -4923,7 +4934,7 @@ fn opencode_failure(exit_reason: &str, error_message: Option<&str>) -> ProcessFa
 }
 
 /// Why a Copilot CLI process that exited non-zero failed its step: the
-/// message of its last JSON error line, `copilot: <message>` on one line,
+/// message of the last line of its stderr, `copilot: <message>` on one line,
 /// else `exit_reason`, the reason from its exit status.
 fn copilot_failure(exit_reason: &str, error_message: Option<&str>) -> ProcessFailure {
     match error_message {

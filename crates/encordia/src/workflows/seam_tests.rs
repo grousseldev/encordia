@@ -23047,7 +23047,7 @@ async fn a_prompt_that_starts_with_a_dash_or_holds_quotes_reaches_copilot_as_wri
 }
 
 #[tokio::test]
-async fn a_copilot_step_that_exits_non_zero_fails_with_its_last_json_error_line_else_with_its_exit_code()
+async fn a_copilot_step_that_exits_non_zero_fails_with_its_last_stderr_line_else_with_its_exit_code()
  {
     let setup = Setup::faked().await;
     let id = setup
