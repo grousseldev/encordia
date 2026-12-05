@@ -20,12 +20,13 @@
 # prompt of its `## Item` section, pick another behaviour:
 #   FAKE_EXIT_3     exit with code 3 before printing anything
 #   FAKE_ERROR_LINE=<text>
-#                   print Copilot CLI's JSON error line, message `fake
-#                   error: <text>` (the run does not exit by itself: with
+#                   write `Error: fake error: <text>` on stderr, as Copilot
+#                   CLI does (the run does not exit by itself: with
 #                   FAKE_EXIT_LATE it fails with it, alone it still succeeds)
 #   FAKE_NO_EFFORT  a run given --reasoning-effort is refused before any
-#                   session is written: exit 1 and the error line
-#                   `Reasoning effort "<e>" is not supported by model <m>`;
+#                   session is written: exit 1 and, on stderr, `Error: Model
+#                   "<m>" does not support reasoning effort configuration
+#                   (requested: "<e>").`, nothing on stdout;
 #                   a run without it is not (ADR 0027), and is the only one
 #                   allowed to omit it
 #   FAKE_SLEEP      sleep a second before writing the session
@@ -97,8 +98,8 @@ case "$flags" in
   *" --reasoning-effort "*)
     if has_marker FAKE_NO_EFFORT; then
       has_marker FAKE_SLEEP && sleep 1
-      printf '{"type":"error","message":"Reasoning effort \\"%s\\" is not supported by model %s"}\n' \
-        "$(flag_value --reasoning-effort)" "$(flag_value --model)"
+      printf 'Error: Model "%s" does not support reasoning effort configuration (requested: "%s").\n' \
+        "$(flag_value --model)" "$(flag_value --reasoning-effort)" >&2
       exit 1
     fi
     ;;
@@ -106,7 +107,7 @@ case "$flags" in
 esac
 marker_value FAKE_ERROR_LINE
 if [ -n "$marker_val" ]; then
-  printf '{"type":"error","message":"fake error: %s"}\n' "$marker_val"
+  printf 'Error: fake error: %s\n' "$marker_val" >&2
 fi
 has_marker FAKE_SLEEP && sleep 1
 hang_if_asked

@@ -18,7 +18,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{ChildStderr, ChildStdout, Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -67,12 +67,12 @@ struct Start {
     stdin: Option<String>,
 }
 
-/// What the Source's stdout told.
+/// What the Source's output told.
 #[derive(Default)]
 struct Seen {
     /// oh-my-pi's session id, on its first line.
     session_id: Option<String>,
-    /// OpenCode's last error message.
+    /// OpenCode's last error message, or Copilot CLI's last stderr line.
     error: Option<String>,
 }
 
@@ -209,7 +209,11 @@ fn start_process(
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(if step.source == StepSource::Copilot {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .process_group(0)
         .spawn()
         .map_err(|err| format!("cannot start {}: {err}", program.display()))?;
@@ -224,6 +228,7 @@ fn start_process(
         });
     }
     let seen = read_output(child.stdout.take().expect("stdout is piped"), step.source);
+    let stderr_error = child.stderr.take().map(read_stderr);
     let status = match wait_group(&mut child, cancelled, None, spec.kill_grace) {
         Ok(status) => Ok(status),
         Err(Interrupted::Wait(err)) => return Err(format!("cannot wait for the process: {err}")),
@@ -231,7 +236,10 @@ fn start_process(
             return Err("the check was cancelled".to_string());
         }
     };
-    let seen = collect(&seen, group);
+    let mut seen = collect(&seen, group);
+    if let Some(stderr_error) = stderr_error {
+        seen.error = collect(&stderr_error, group);
+    }
     let failure = workflows::exit_failure(status).map(|reason| match &seen.error {
         Some(message) if step.source == StepSource::OpenCode => {
             workflows::one_line(&format!("opencode: {message}"))
@@ -242,6 +250,22 @@ fn start_process(
         _ => reason,
     });
     Ok(Ended { seen, failure })
+}
+
+/// Reads Copilot CLI's stderr to its end on a thread of its own and sends
+/// its last non-blank line, `Error: ` stripped, which is its failure reason.
+fn read_stderr(stderr: ChildStderr) -> Receiver<Option<String>> {
+    let (done, error) = mpsc::channel();
+    thread::spawn(move || {
+        let (messages, received) = mpsc::channel();
+        workflows::send_error_messages(
+            &mut BufReader::new(stderr),
+            &messages,
+            args::copilot_stderr_message,
+        );
+        let _ = done.send(received.try_iter().last());
+    });
+    error
 }
 
 /// Reads the Source's output to its end on a thread of its own, looking at
@@ -267,11 +291,6 @@ fn read_output(stdout: ChildStdout, source: StepSource) -> Receiver<Seen> {
                     StepSource::Omp if first => found.session_id = args::parse_session_line(&line),
                     StepSource::OpenCode => {
                         if let Some(message) = args::opencode_error_message(&line) {
-                            found.error = Some(message);
-                        }
-                    }
-                    StepSource::Copilot => {
-                        if let Some(message) = args::copilot_error_message(&line) {
                             found.error = Some(message);
                         }
                     }

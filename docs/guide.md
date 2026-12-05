@@ -1252,8 +1252,8 @@ refuses the Effort for the model, Encordia runs the step again at once, once,
 on the same session without `--reasoning-effort`, and the step (or item)
 carries a **Step warning**, `effort "<effort>" is not supported by <model>: ran
 with the model's default reasoning level`. Any other failure shows the message
-of the last JSON error line of Copilot CLI's output as its reason, or the exit
-status when there is none. An interactive step opens `copilot -i <prompt>`
+of the last line of Copilot CLI's standard error (`Error: ` stripped) as its
+reason, or the exit status when there is none. An interactive step opens `copilot -i <prompt>`
 with the same session id, and a Takeover or a Reopen terminal runs
 `copilot --session-id <id>` (the exact id, never `--resume`) with the step's
 model, effort and Permissions flags and without a prompt.

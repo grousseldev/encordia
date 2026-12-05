@@ -927,14 +927,15 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `default` no flag, `edits` `--allow-tool=write`, `all` `--allow-all`. A
   refused gate runs `copilot --resume=<id> --prompt=<comment>` with the same
   flags (`args::copilot_resume_args`). A run that exits non-zero with a last
-  JSON error line saying the reasoning effort is not supported
+  stderr line saying the reasoning effort is not supported
   (`args::is_copilot_effort_unsupported`) is not a failure: it runs again once
   on the same session without `--reasoning-effort`
   (`args::copilot_fallback_args`) and records the Step warning `effort
   "<effort>" is not supported by <model>: ran with the model's default
-  reasoning level`; any other failure has the message of the last error line
-  (`args::copilot_error_message`, unknown and broken lines ignored) as its
-  reason, else the exit status. The program is `WorkflowConfig.copilot_program`
+  reasoning level`; any other failure has the last non-blank line of the
+  step's stderr (`args::copilot_stderr_message`: `Error: ` stripped, lines over
+  64 KiB skipped; stderr is piped for Copilot CLI only, stdout stays drained)
+  as its reason, `copilot: <message>`, else the exit status. The program is `WorkflowConfig.copilot_program`
   (default `copilot`). A Conflict resolution on a Copilot CLI item resumes the
   item's session, and an `agent` Trigger check runs on Copilot CLI with the
   autonomous arguments.
@@ -2052,7 +2053,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (`trigger::parse_occurrences(deliverable, declared)`, built on
   `workflow::fenced_block`, the reader of the items block) is read with the
   line rules of a structured command, an empty block meaning no Occurrence.
-  A non-zero exit (`exit code <n>`, or the last error line of OpenCode or Copilot CLI), no Marked
+  A non-zero exit (`exit code <n>`, or the last error line of OpenCode, or the last stderr line of Copilot CLI), no Marked
   reply, no block, several blocks, a Source this `serve` does not index and a
   bad line are Trigger check failures; the good lines still count. The manager
   (`Manager::check_tick`, `check_done`, `found_done`) runs command and agent
