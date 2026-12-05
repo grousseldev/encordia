@@ -920,8 +920,8 @@ impl Terminal {
             // No file tells which session an OpenCode client is on (ADR
             // 0025): nothing to poll.
             Source::OpenCode => None,
-            // No file tells which session a Copilot CLI client is on: the
-            // session of a step Terminal is the one encordia chose.
+            // Copilot CLI keeps no file for a process (ADR 0056): the session
+            // of a Terminal is the one encordia chose.
             Source::Copilot => None,
         }
     }

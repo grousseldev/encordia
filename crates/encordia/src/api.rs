@@ -2981,7 +2981,7 @@ struct WorkflowStepTerminal {
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct WorkflowSession {
-    #[ts(type = "\"claude-code\" | \"omp\" | \"opencode\"")]
+    #[ts(type = "\"claude-code\" | \"omp\" | \"opencode\" | \"copilot\"")]
     source: String,
     session_id: String,
 }
