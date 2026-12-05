@@ -2602,8 +2602,9 @@ impl Manager {
     /// Starts `launch`: its own process group, stdout drained (oh-my-pi's
     /// first line read for its session id in a new session, OpenCode's
     /// error lines kept for its failure reason), stderr discarded (Copilot
-    /// CLI's read for its failure reason), and the text for its stdin, if any, written from a helper thread. `PWD` is
-    /// the directory the process runs in, as for a Terminal (ADR 0025): a
+    /// CLI's is read for its failure reason), and the text for its stdin, if
+    /// any, written from a helper thread. `PWD` is the directory the process
+    /// runs in, as for a Terminal (ADR 0025): a
     /// Source that trusts the inherited `PWD` over its real directory
     /// (OpenCode) would otherwise work in `serve`'s. When the process exits
     /// with an OpenCode error that says its Model variant is unavailable,
