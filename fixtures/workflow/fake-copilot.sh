@@ -5,8 +5,8 @@
 #
 # It checks its arguments (--prompt=<prompt> --session-id <uuid> | --resume=
 # <uuid>, then --model <m> [--reasoning-effort <e>] --no-ask-user --no-color
-# --output-format json --trust-folder [--allow-tool=write | --allow-all]),
-# reads the prompt from the first argument, exactly as it was written, then
+# --output-format json [--allow-tool=write | --allow-all]; --trust-folder is
+# refused, as the real CLI does with a session), reads the prompt from the first argument, exactly as it was written, then
 # writes `<FAKE_ROOT>/<uuid>/events.jsonl`, whose last Reply echoes the flags,
 # the working directory and the prompt (see reply_text). A resume appends a
 # user message and a Reply to that file. Nothing is read on stdin.
@@ -60,11 +60,18 @@ for arg in "$@"; do
   flags="$flags $arg"
 done
 case "$flags" in
-  " --session-id "*" --model "*" --no-ask-user --no-color --output-format json --trust-folder"*)
+  *" --trust-folder"*)
+    # As the real CLI, which refuses it with --session-id and --resume.
+    echo "error: the argument '--session-id <id>' cannot be used with '--trust-folder'" >&2
+    exit 1
+    ;;
+esac
+case "$flags" in
+  " --session-id "*" --model "*" --no-ask-user --no-color --output-format json"*)
     session_flag=--session-id
     session_id=$(flag_value --session-id)
     ;;
-  " --resume="*" --model "*" --no-ask-user --no-color --output-format json --trust-folder"*)
+  " --resume="*" --model "*" --no-ask-user --no-color --output-format json"*)
     session_flag=--resume
     session_id=${flags# --resume=}
     session_id=${session_id%% *}
@@ -72,8 +79,8 @@ case "$flags" in
   *) fail "unexpected arguments:$flags" ;;
 esac
 case "$flags" in
-  *" --trust-folder "*)
-    perm=${flags#*" --trust-folder "}
+  *" --output-format json "*)
+    perm=${flags#*" --output-format json "}
     case "$perm" in
       "--allow-tool=write" | "--allow-all") ;;
       *) fail "unexpected permission flags: $perm" ;;

@@ -1215,7 +1215,7 @@ argument, after `--`, and every value is its own argument (no shell):
 | `claude-code` | `claude -p --output-format stream-json --verbose --session-id <uuid> --model <model> --effort <effort> [permission flag] -- <prompt>` | `claude -p --output-format stream-json --verbose --resume <id> --model … --effort … [permission flag] -- <comment>` |
 | `omp` | `omp -p --mode json --model <model> --thinking <effort> [permission flag] -- <prompt>` | `omp -p --mode json --resume=<id> --model … --thinking … [permission flag] -- <comment>` |
 | `opencode` | `opencode run --standalone --session <new id> --format json --model <provider/model>#<effort> [--auto]`, prompt on stdin | the same command on the step's current session id, comment on stdin |
-| `copilot` | `copilot --prompt=<prompt> --session-id <new id> --model <model> --reasoning-effort <effort> --no-ask-user --no-color --output-format json --trust-folder [permission flag]` | `copilot --resume=<id> --prompt=<comment>` with the same model, effort and flags |
+| `copilot` | `copilot --prompt=<prompt> --session-id <new id> --model <model> --reasoning-effort <effort> --no-ask-user --no-color --output-format json [permission flag]` | `copilot --resume=<id> --prompt=<comment>` with the same model, effort and flags |
 
 `<effort>` is the template's level as written (`low` to `max`). oh-my-pi
 has no flag to choose a session id: it prints `{"type":"session","id":…}`
@@ -1245,9 +1245,9 @@ starts with `-` is never read as a flag), nothing goes on the standard input.
 Encordia chooses the session id (a UUID) before the launch, so the step is
 linked to its session at once; a first run, a Retry, a Resume that runs a
 killed step again and each item get a new id, a refused gate continues the
-current one. `--trust-folder` trusts the step's directory, so Copilot CLI's own
-trust prompt never blocks an unattended step, which also means the
-repository's configuration (hooks, MCP servers) is trusted. When Copilot CLI
+current one. Encordia never passes `--trust-folder` (Copilot CLI refuses it with
+`--session-id` and `--resume`): an untrusted folder does not block a prompt-mode
+run, but its configuration (hooks, MCP servers) is not trusted for the step. When Copilot CLI
 refuses the Effort for the model, Encordia runs the step again at once, once,
 on the same session without `--reasoning-effort`, and the step (or item)
 carries a **Step warning**, `effort "<effort>" is not supported by <model>: ran

@@ -271,8 +271,10 @@ fn opencode_model(step: &Step) -> String {
 /// Copilot CLI's arguments for a new autonomous step session: the prompt as
 /// `--prompt=<prompt>` (one argument, so a prompt that starts with `-` is
 /// never read as a flag), the session id encordia chose, the step's model
-/// and effort, no question to the user, no colour, JSON output, the step's
-/// directory trusted, then the Permissions flags. Nothing goes on stdin.
+/// and effort, no question to the user, no colour, JSON output, then the
+/// Permissions flags. Never `--trust-folder`: Copilot CLI refuses it with
+/// `--session-id` and `--resume`, and an untrusted folder does not block a
+/// prompt-mode run. Nothing goes on stdin.
 pub fn copilot_step_args(session_id: &str, step: &Step, prompt: &str) -> Vec<String> {
     copilot_print_args(
         vec!["--session-id".to_string(), session_id.to_string()],
@@ -348,16 +350,7 @@ fn copilot_print_args(
     let mut args = vec![format!("--prompt={prompt}")];
     args.extend(session);
     args.extend(copilot_model_effort(step, with_effort));
-    args.extend(
-        [
-            "--no-ask-user",
-            "--no-color",
-            "--output-format",
-            "json",
-            "--trust-folder",
-        ]
-        .map(String::from),
-    );
+    args.extend(["--no-ask-user", "--no-color", "--output-format", "json"].map(String::from));
     args.extend(copilot_permission_flags(step));
     args
 }
@@ -1060,7 +1053,7 @@ mod tests {
     }
 
     #[test]
-    fn a_copilot_step_runs_non_interactive_on_its_session_with_json_output_and_a_trusted_folder() {
+    fn a_copilot_step_runs_non_interactive_on_its_session_with_json_output_and_no_trust_flag() {
         let args = copilot_step_args("the-id", &copilot_step(Permissions::Default), "Do it.");
 
         assert_eq!(
@@ -1077,9 +1070,22 @@ mod tests {
                 "--no-color",
                 "--output-format",
                 "json",
-                "--trust-folder",
             ]
         );
+    }
+
+    #[test]
+    fn no_copilot_run_passes_trust_folder_which_the_cli_refuses_with_a_session() {
+        let step = copilot_step(Permissions::All);
+
+        for args in [
+            copilot_step_args("id", &step, "p"),
+            copilot_resume_args("id", &step, "c"),
+            copilot_fallback_args("id", &step, "p"),
+            copilot_resume_fallback_args("id", &step, "c"),
+        ] {
+            assert!(!args.iter().any(|a| a == "--trust-folder"), "{args:?}");
+        }
     }
 
     #[test]
