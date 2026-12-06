@@ -16312,6 +16312,24 @@ async fn an_interactive_step_is_running_while_its_agent_works_and_waiting_once_i
 }
 
 impl Setup {
+    /// Appends `line` to the session file of oh-my-pi's session `session`,
+    /// as its Source would.
+    fn append_to_omp_session(&self, session: &str, line: &str) {
+        let dir = self
+            .db_path
+            .parent()
+            .unwrap()
+            .join("home/.omp/agent/sessions/-fake-project");
+        let suffix = format!("_{session}.jsonl");
+        let path = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.to_string_lossy().ends_with(&suffix))
+            .unwrap();
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes()).unwrap();
+    }
+
     /// Appends `line` to the session file of Claude Code's session
     /// `session`, as its Source would.
     fn append_to_claude_session(&self, session: &str, line: &str) {
@@ -16669,6 +16687,49 @@ async fn a_clear_after_a_reopen_without_a_prompt_on_a_session_stopped_mid_turn_f
         .await;
     setup.type_line(&terminal, "work");
 
+    setup.in_terminal_as(id, "talk", "running").await;
+    setup.type_line(&terminal, "reply the talk goes on");
+    setup.in_terminal_as(id, "talk", "waiting").await;
+}
+
+#[tokio::test]
+async fn an_oh_my_pi_unit_reopened_without_a_prompt_on_a_session_stopped_mid_turn_stays_waiting_when_its_state_file_names_the_session()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step("talk", "omp", "Talk it over.", "")])
+        .await;
+    let detail = setup.waiting_with_terminal(id, "talk").await;
+    let session = session_id(&detail, "talk");
+    let first = terminal_id(&detail, "talk");
+    setup.replies("omp", &session, 1).await;
+    // The agent works, then the Source stops in the middle of its Agent turn.
+    setup.type_line(&first, "work");
+    setup.in_terminal_as(id, "talk", "running").await;
+    setup.type_line(&first, "exit 0");
+    setup
+        .wait_for(id, "the Terminal to be exited", |detail| {
+            row(detail, "talk")["terminal"]["state"] == "exited"
+        })
+        .await;
+    setup.in_terminal_as(id, "talk", "waiting").await;
+
+    // The resumed Source writes its state file, which names the session the
+    // engine already holds with the Agent turn it stopped in.
+    let (status, body) = setup.reopen(id, "talk").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let terminal = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+    setup.running_in(id, "talk", &terminal).await;
+    let states = setup.states(id, "talk");
+
+    // Indexed again, with no new fact: nobody works.
+    setup.append_to_omp_session(&session, r#"{"type":"title","title":"x"}"#);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(row(&setup.detail(id).await, "talk")["status"], "waiting");
+    assert_eq!(setup.states(id, "talk"), states);
+
+    // A new Prompt is a new fact: the agent works, then hands back.
+    setup.type_line(&terminal, "work");
     setup.in_terminal_as(id, "talk", "running").await;
     setup.type_line(&terminal, "reply the talk goes on");
     setup.in_terminal_as(id, "talk", "waiting").await;
