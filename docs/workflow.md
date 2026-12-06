@@ -8,10 +8,10 @@ feature-spec  (idée → issue de spec)                 modèle / effort
   preflight   preflight.sh                            Haiku / low
   grill       grilling, interactif                    Opus / medium
   spec        to-spec → issue GitHub                  Opus / medium   ⏸ gate
-        └─ le trigger spec-to-impl lance feature-impl avec le numéro de la spec
+        └─ le trigger ready-for-agent lance feature-impl pour chaque issue étiquetée ready-for-agent
 feature-impl  (issue de spec → PR)
   preflight   preflight.sh --tests                    Haiku / low
-  tickets     to-tickets, interactif                  Sonnet / medium
+  tickets     to-tickets, choix recommandés           Sonnet / medium   ⏸ gate
   branch      start-branch                            Haiku / low
   implement   implement-ticket, un item par ticket,   Sonnet / medium
               en parallèle
@@ -199,13 +199,4 @@ Pour la refaire (changer de tracker par exemple), réinstaller temporairement `s
   deux sur OpenCode : `opencode` doit être dans le `PATH` de `serve`, et
   `serve` doit indexer OpenCode (c'est le cas par défaut ; avec
   `--source omp` ou `--source claude-code`, le lancement répond `422`).
-- Release : le template `release` (`.encordia/workflows/release.yaml`),
-  lancé depuis Encordia avec la version (semver, sans `v`). Preflight avec
-  les tests, puis `scripts/release.sh <version>` (validation) : arbre propre,
-  HEAD égal à `origin/main`, tag absent en local et sur `origin`, version
-  dans `Cargo.toml`, commit `chore(release): v<version>`, tag annoté, build
-  du front et du binaire, `dist/encordia-v<version>-<cible>.tar.gz` et son
-  `.sha256` (cible de la machine seulement). Le script ne pousse rien : l'étape
-  interactive `publish` pousse `main` et le tag puis crée la GitHub Release
-  avec l'archive, seulement après le feu vert explicite du mainteneur.
 - Petite correction évidente : pas besoin de workflow, une branche + PR suffit.

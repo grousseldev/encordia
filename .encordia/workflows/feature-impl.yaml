@@ -22,13 +22,18 @@ steps:
     model: anthropic/claude-sonnet-5-5
     effort: medium
     skills: [workflow-step, to-tickets]
-    interactive: true
+    interactive: false
+    permissions: all
+    gate: true
     prompt: |
       Split the spec issue {{spec-issue}} into tickets, following the
-      to-tickets skill: read the issue first, then run the skill's quiz with
-      the maintainer on the proposed breakdown. Each ticket must keep the
-      project-checks green on its own. Create the tickets as GitHub
-      sub-issues of the spec when possible.
+      to-tickets skill: read the issue first, then settle the breakdown
+      yourself, taking the recommended option at every decision instead of
+      asking (no quiz: the maintainer reviews the result at the gate). Each
+      ticket must keep the project-checks green on its own. Create the
+      tickets as GitHub sub-issues of the spec when possible. Do not label
+      them ready-for-agent: the ready-for-agent trigger would launch a
+      Workflow for each of them.
     deliverable: |
       Sections: Spec (its number and link), Tickets (one line per ticket in
       dependency order: number, title, the tickets blocking it). Then the

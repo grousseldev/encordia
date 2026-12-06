@@ -39,7 +39,7 @@ FROM d GROUP BY template, step ORDER BY template, step;"
 
 - `pct_status`: share of deliverables that start with the status line.
   Expected 100, except `feature-spec/spec`, whose deliverable is the single
-  line `#<n> <url>` read by the `spec-to-impl` trigger.
+  line `#<n> <url>` the issue to label `ready-for-agent`.
 - `pct_fr`: rough share written in French (common French words). Expected
   close to 100; short deliverables (a branch, an issue line) may read 0.
 - `min_len` to `max_len`: the spread of one step's deliverables. A ratio

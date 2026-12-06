@@ -143,13 +143,6 @@ cargo install --path crates/encordia --locked
 `cargo install` alone refuses the build until `web/dist` exists, so the front
 always comes first. Check it with `encordia --version`.
 
-**Releasing.** The `release` template (`.encordia/workflows/release.yaml`)
-runs `scripts/release.sh <version>`: it checks that the tree is clean and at
-`origin/main`, bumps the version, commits `chore(release): v<version>`, tags
-it, builds the front and the binary, and writes `dist/encordia-v<version>-<target>.tar.gz`
-and its `.sha256`. It pushes nothing; the `publish` step pushes the commit
-and the tag and creates the GitHub Release only after your explicit go.
-
 **Releasing from GitHub.** The `Release` workflow (`.github/workflows/release.yml`)
 is started by hand from the Actions tab, on `main`, with a `bump` (`patch`,
 `minor` or `major`) or an exact `version`. It computes the next version from

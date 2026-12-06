@@ -57,6 +57,8 @@ Ask the user:
 
 Iterate until the user approves the breakdown.
 
+**Autonomous run (no user to answer):** skip the quiz. Answer each question yourself with the option you recommend, then publish. Keep the answers in the deliverable so the reviewer can see and challenge them.
+
 ### 5. Publish the tickets to the configured tracker
 
 Publish the approved tickets. **How** depends on the tracker `/setup-matt-pocock-skills` configured; the tickets are the same either way, only the shape of the blocking edges changes:
