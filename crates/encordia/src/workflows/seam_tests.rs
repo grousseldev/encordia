@@ -16572,7 +16572,6 @@ async fn a_unit_reopened_without_a_prompt_on_a_session_stopped_mid_turn_stays_wa
         }
         // The session stops in the middle of a turn.
         setup.append_to_claude_session(&session, &claude_tool_call_line(&session));
-        tokio::time::sleep(Duration::from_millis(1500)).await;
         let terminal = if takeover {
             let (status, body) = setup.takeover(id, "talk").await;
             assert_eq!(status, StatusCode::CREATED, "{body}");

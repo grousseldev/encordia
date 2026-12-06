@@ -2521,10 +2521,17 @@ impl Manager {
         }
     }
 
-    /// How many turn facts the Main agent of session `session_id` holds, as
-    /// far as the Archive and the last Session change know.
+    /// How many turn facts the Main agent of session `session_id` holds. The
+    /// Source is indexed now (through the writer thread) so that what its
+    /// session file already holds is counted, not turned into a later
+    /// Session change; if that fails, the count is as far as the Archive and
+    /// the last Session change know.
     fn turn_fact_count(&self, source: StepSource, session_id: &str) -> usize {
         let name = source_name(source);
+        let _ = ask_writer(&self.writer, |reply| WriterRequest::IndexNow {
+            adapter: source_of(source).adapter(),
+            reply,
+        });
         let known = self
             .last_turns
             .get(&(name.to_string(), session_id.to_string()))
