@@ -2464,10 +2464,10 @@ impl Manager {
     }
 
     /// Switches the units in their Step terminal on session `session_id` of
-    /// `source` to what its Main agent's `turn` says ([`Manager::agent_turn_changed`]).
-    /// A unit reopened without a prompt ignores an `InProgress` turn until
-    /// the session holds more than `facts_recorded` turn facts
-    /// ([`ActiveWorkflow::stale_turns`]).
+    /// `source` to what its Main agent's Agent turn (`turn`) says ([`Manager::agent_turn_changed`]).
+    /// A unit reopened without a prompt ignores an `InProgress` Agent turn
+    /// until the session holds more turn facts than recorded in
+    /// [`ActiveWorkflow::stale_turns`].
     fn follow_turn(
         &mut self,
         source: &str,
