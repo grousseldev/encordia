@@ -1,0 +1,61 @@
+version: 1
+description: Triage one needs-triage GitHub issue (verdict, then comment and labels), launched by hand or by a trigger
+inputs:
+  - id: issue
+    question: The number of the GitHub issue to triage (it must carry needs-triage)
+steps:
+  - id: preflight
+    source: opencode
+    model: anthropic/claude-haiku-5-5
+    effort: low
+    skills: [workflow-step, preflight]
+    interactive: false
+    permissions: all
+    prompt: |
+      Run the preflight without the tests:
+      .agents/skills/preflight/preflight.sh
+    deliverable: The preflight report.
+
+  - id: triage
+    needs: [preflight]
+    source: opencode
+    model: anthropic/claude-sonnet-5-5
+    effort: high
+    skills: [workflow-step, triage-auto]
+    interactive: false
+    permissions: default
+    gate: true
+    prompt: |
+      Triage the GitHub issue #{{issue}} following the triage-auto skill. This
+      step is read-only: post nothing and change no label.
+    deliverable: |
+      The verdict (issue, category, state, labels to add and remove, close or
+      not), a short analysis and the comment to post, or the status SANS OBJET
+      when the issue is closed or no longer needs triage.
+
+  - id: update
+    needs: [triage]
+    source: opencode
+    model: anthropic/claude-haiku-5-5
+    effort: low
+    skills: [workflow-step, triage-apply]
+    interactive: false
+    permissions: all
+    prompt: |
+      Publish the triage deliverable's verdict on its issue, following the
+      triage-apply skill. The only writes are to that issue.
+    deliverable: The comment URL, the labels now on the issue and whether it is open.
+
+  - id: cleanup
+    needs: [update]
+    deliverables_from: []
+    source: opencode
+    model: anthropic/claude-haiku-5-5
+    effort: low
+    skills: [workflow-step, remove-workflow-worktree]
+    interactive: false
+    permissions: all
+    prompt: |
+      Remove this Workflow's worktree, following the remove-workflow-worktree
+      skill. Run nothing after the script.
+    deliverable: Whether the worktree was removed or kept, and why.

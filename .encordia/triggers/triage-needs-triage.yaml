@@ -1,0 +1,12 @@
+version: 1
+description: Triage each issue labelled needs-triage, and again when its reporter answers
+when:
+  command:
+    run: [./scripts/needs-triage.sh]
+    every: 10m
+    mode: structured
+    values: []
+template: triage-issue
+name: "triage #{{subject}}"
+inputs:
+  issue: "{{subject}}"
