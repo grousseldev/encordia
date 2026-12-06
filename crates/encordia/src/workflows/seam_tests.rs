@@ -22697,7 +22697,7 @@ async fn a_manual_check_while_the_baseline_check_is_pending_is_that_baseline_che
     setup.click("prs-behind").await;
     setup.runs(&files, 2).await;
     let arming = setup
-        .arming_when("prs-behind", "the baseline check to end", |arming| {
+        .arming_when("prs-behind", "the manual Baseline check to end", |arming| {
             !arming.baseline_pending
                 && arming
                     .last_check
