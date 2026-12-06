@@ -224,6 +224,15 @@ pub fn agent_turn(facts: &[TurnFact]) -> Option<AgentTurn> {
     })
 }
 
+impl Agent {
+    /// Sets [`Agent::turn`] and [`Agent::turn_fact_count`] from the agent's
+    /// facts in session order.
+    pub fn set_turn_facts(&mut self, facts: &[TurnFact]) {
+        self.turn = agent_turn(facts);
+        self.turn_fact_count = facts.len();
+    }
+}
+
 /// An agent or subagent: one node of the graph.
 #[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
 #[ts(export)]
@@ -257,6 +266,12 @@ pub struct Agent {
     /// last fact its Source wrote (ADR 0048). `None` when the Source wrote
     /// no fact encordia recognises: unknown, treated as ended.
     pub turn: Option<AgentTurn>,
+    /// How many turn facts the Source wrote for this agent: the input of
+    /// [`agent_turn`]. In memory only, for the Workflow engine: never
+    /// serialized, never archived.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub turn_fact_count: usize,
     /// Every LLM call of this agent, in session file order (ADR 0017).
     pub calls: Vec<LlmCallUsage>,
     pub tool_calls: Vec<ToolCall>,
@@ -411,10 +426,25 @@ mod tests {
             recorded_cost: None,
             context: None,
             turn: None,
+            turn_fact_count: 0,
             calls: Vec::new(),
             tool_calls: Vec::new(),
             timeline: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_agent_keeps_the_turn_and_the_number_of_its_facts() {
+        use TurnFact::{Ended, InProgress};
+        let mut agent = agent("a", None, None);
+
+        agent.set_turn_facts(&[InProgress, Ended, InProgress]);
+        assert_eq!(agent.turn, Some(AgentTurn::InProgress));
+        assert_eq!(agent.turn_fact_count, 3);
+
+        agent.set_turn_facts(&[]);
+        assert_eq!(agent.turn, None);
+        assert_eq!(agent.turn_fact_count, 0);
     }
 
     #[test]

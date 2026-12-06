@@ -1438,6 +1438,7 @@ mod tests {
             recorded_cost: None,
             context: None,
             turn: None,
+            turn_fact_count: 0,
             calls,
             tool_calls: tools,
             timeline: Vec::new(),

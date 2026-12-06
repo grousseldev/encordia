@@ -6999,6 +6999,7 @@ mod tests {
             session_id: session_id.to_string(),
             kind: archive::SessionChangeKind::New,
             main_agent_turn: Some(encordia_core::model::AgentTurn::Ended),
+            main_agent_turn_facts: 0,
         }
     }
 
