@@ -3284,6 +3284,7 @@ impl Manager {
         step: Step,
         session_id: String,
     ) -> std::result::Result<Resumed, LaunchError> {
+        let recorded = self.turn_fact_count(step.source, &session_id);
         let active = &self.active[&workflow_id];
         let request = ResumeRequest {
             project_id: active.project_id,
@@ -3302,8 +3303,6 @@ impl Manager {
                 step,
             }),
         };
-        let source = request.step.as_ref().map(|resume| resume.step.source);
-        let recorded = source.map(|source| self.turn_fact_count(source, &request.session_id));
         let resumed = self.terminals.resume_blocking(request)?;
         if !resumed.already_running
             && let Some(active) = self.active.get_mut(&workflow_id)
@@ -3312,9 +3311,7 @@ impl Manager {
                 .terminals
                 .insert(unit.clone(), resumed.terminal_id.clone());
             active.exited_terminals.remove(unit);
-            if let Some(recorded) = recorded {
-                active.stale_turns.insert(unit.clone(), recorded);
-            }
+            active.stale_turns.insert(unit.clone(), recorded);
         }
         Ok(resumed)
     }
