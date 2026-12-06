@@ -1049,6 +1049,28 @@ pub fn read_armed(conn: &Connection) -> Result<Vec<(i64, String)>> {
     Ok(armed)
 }
 
+/// The names of the project's triggers that have history: a Firing, a
+/// consumed key, a check failure, a missed Workflow end or a check session.
+/// Pending Occurrences are not history. In name order.
+pub fn read_names_with_history(conn: &Connection, project_id: i64) -> Result<Vec<String>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT name FROM trigger_firings WHERE project_id = ?1
+             UNION SELECT name FROM trigger_consumed_keys WHERE project_id = ?1
+             UNION SELECT name FROM trigger_check_failures WHERE project_id = ?1
+             UNION SELECT name FROM trigger_missed WHERE project_id = ?1
+             UNION SELECT name FROM trigger_check_sessions WHERE project_id = ?1
+             ORDER BY name",
+        )
+        .context("preparing the read of the triggers with history")?;
+    let names = stmt
+        .query_map(params![project_id], |row| row.get(0))
+        .context("reading the triggers with history")?
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .context("reading a trigger name with history")?;
+    Ok(names)
+}
+
 /// Links an agent check's session to its trigger, at `at`.
 pub fn record_check_session(
     conn: &Connection,

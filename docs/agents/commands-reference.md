@@ -2144,7 +2144,10 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (`{name, description, kind, template, state, errors, latest_failure}`: the
   `*.yaml` files of `.encordia/triggers/`, invalid ones with their errors,
   `kind` and `template` read from the file even then, plus every trigger that
-  has an Arming and no file, `removed`); `GET .../triggers/{name}` gives
+  has an Arming and no file, `removed`, and every one that has only history
+  (a Firing, consumed key, check failure, missed end or check session) and
+  neither file nor Arming, also `removed`: `trigger_store::read_names_with_history`);
+  `GET .../triggers/{name}` gives
   `TriggerDetail` (the row's fields flattened, `texts`, `fingerprint`,
   `armed_at`, `place`, `missed`, and, for its page (ticket #398), `firings`
   (`Firing {id, at, key, subject, values, outcome: launched | deferred |
@@ -2173,7 +2176,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   keys and Firings kept), unless the project's root cannot be read at all
   (then the listing shows them `removed` and writes nothing). A trigger
   disarmed while its file exists has no row left: if the file is deleted
-  later its history is not listed. `latest_failure` is the newest Trigger check
+  later it is listed and readable as `removed` from its history alone (no
+  write, no Last check, no next due time, not armable, no Manual check); one
+  written again under that name is `unarmed`, its history kept. `latest_failure` is the newest Trigger check
   failure (`{at, reason}`).
   `POST .../triggers/{name}/arm` `{fingerprint, cwd | new_worktree: {from},
   include_current?}` answers `200 TriggerDetail`, in this order: `404`
