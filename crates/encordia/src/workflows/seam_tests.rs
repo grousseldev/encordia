@@ -22702,7 +22702,7 @@ async fn a_manual_check_while_the_baseline_check_is_pending_is_that_baseline_che
                 && arming
                     .last_check
                     .as_ref()
-                    .is_some_and(|c| c.baseline && c.manual)
+                    .is_some_and(|check| check.baseline && check.manual)
         })
         .await;
 
