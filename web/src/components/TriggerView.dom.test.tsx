@@ -329,3 +329,25 @@ describe('the trigger page, Check now', () => {
     expect(screen.queryByRole('button', { name: /Check now/ })).toBeNull()
   })
 })
+
+describe('the trigger page, a trigger that only has history', () => {
+  it('shows it as removed with its history, and offers no way to check it', () => {
+    open({
+      state: 'removed',
+      description: null,
+      kind: null,
+      template: null,
+      texts: [],
+      manual_check: { available: false, reason: 'removed' },
+      firings: [firing({ key: 'k-1', workflow_id: 7 })],
+      failures: [{ at: '2026-01-01T10:00:00Z', reason: 'gh: not logged in' }],
+    })
+
+    expect(screen.getByText('removed')).toBeTruthy()
+    expect(within(section('Firings')).getByText('k-1')).toBeTruthy()
+    expect(within(section('Check failures')).getByText(/gh: not logged in/)).toBeTruthy()
+    const check = screen.getByRole('button', { name: /Check now/ }) as HTMLButtonElement
+    expect(check.disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: /Arm/ })).toBeNull()
+  })
+})
