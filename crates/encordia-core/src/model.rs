@@ -224,15 +224,6 @@ pub fn agent_turn(facts: &[TurnFact]) -> Option<AgentTurn> {
     })
 }
 
-impl Agent {
-    /// Sets [`Agent::turn`] and [`Agent::turn_fact_count`] from the agent's
-    /// facts in session order.
-    pub fn set_turn_facts(&mut self, facts: &[TurnFact]) {
-        self.turn = agent_turn(facts);
-        self.turn_fact_count = facts.len();
-    }
-}
-
 /// An agent or subagent: one node of the graph.
 #[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
 #[ts(export)]
@@ -284,6 +275,13 @@ pub struct Agent {
 impl Agent {
     pub fn duration(&self) -> Option<TimeDelta> {
         Some(self.ended_at? - self.started_at?)
+    }
+
+    /// Sets [`Agent::turn`] and [`Agent::turn_fact_count`] from the agent's
+    /// facts in session order.
+    pub fn set_turn_facts(&mut self, facts: &[TurnFact]) {
+        self.turn = agent_turn(facts);
+        self.turn_fact_count = facts.len();
     }
 
     /// Sets this agent's calls and derives from them `llm_calls`, `usage`,
