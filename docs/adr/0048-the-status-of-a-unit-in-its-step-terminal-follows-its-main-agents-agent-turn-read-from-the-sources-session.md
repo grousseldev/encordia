@@ -36,3 +36,5 @@ A unit in its Step terminal (an interactive step, an interactive item, a Takeove
 - A change of a Source's format brings back the 6b behaviour.
 - The rules "the unit is in its Step terminal", the priority of `resume_action` and the exclusion of such a unit from Conflict resolution follow from it.
 - A first step towards milestone 3's live status of agents, which this ADR does not decide: `Agent.turn` exists for every agent but only the Main agent's is used, and nothing displays it.
+
+Amended by the follow-up of #431: a Terminal opened without a prompt (a Takeover, "Reopen terminal", the `ReopenTerminal` action of Resume) records how many turn facts its session holds. The engine ignores an `in_progress` turn for that unit, in a Session change as in the replay of a turn seen before the session was linked to the unit, until a Session change reports more facts: a session that stopped in the middle of a turn (a Stop, a crash) no longer turns the unit `running` while nobody works. The count lives in memory with `main_agent_turn` on the Session change, never on SSE nor in the Archive. A Terminal opened with a prompt is unchanged.

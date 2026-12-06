@@ -4366,6 +4366,16 @@ impl Setup {
         .await
     }
 
+    /// [`Setup::waiting_with_terminal`], or the Workflow once the step
+    /// waits for its gate when `gate`.
+    async fn waiting_with_terminal_or_gate(&self, id: i64, step: &str, gate: bool) -> Value {
+        if gate {
+            self.waiting(id, step).await
+        } else {
+            self.waiting_with_terminal(id, step).await
+        }
+    }
+
     async fn terminal(&self, terminal_id: &str) -> Value {
         let (status, body) = self.get(&format!("/api/terminals/{terminal_id}")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -16533,6 +16543,64 @@ async fn reopen_terminal_starts_waiting_then_follows_the_agent_turn() {
         setup.states(id, "talk"),
         ["running", "user", "running", "user"]
     );
+}
+
+/// A line of Claude Code's session that is no turn fact: appending it makes
+/// the Source's file change, so it is indexed again, with no new fact.
+fn claude_no_fact_line(session: &str) -> String {
+    json!({ "type": "summary", "summary": "x", "leafUuid": "p1", "sessionId": session }).to_string()
+}
+
+#[tokio::test]
+async fn a_unit_reopened_without_a_prompt_on_a_session_stopped_mid_turn_stays_waiting_until_a_new_fact()
+ {
+    for takeover in [false, true] {
+        let setup = Setup::faked().await;
+        let step = if takeover {
+            step_with("talk", "claude-code", "Write.", "gate: true")
+        } else {
+            tui_step("talk", "claude-code", "Talk it over.", "permissions: edits")
+        };
+        let id = setup.run(&[step]).await;
+        let detail = setup
+            .waiting_with_terminal_or_gate(id, "talk", takeover)
+            .await;
+        let session = session_id(&detail, "talk");
+        setup.replies("claude-code", &session, 1).await;
+        if !takeover {
+            setup.exit_source(id, "talk", "claude-code").await;
+        }
+        // The session stops in the middle of a turn.
+        setup.append_to_claude_session(&session, &claude_tool_call_line(&session));
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let terminal = if takeover {
+            let (status, body) = setup.takeover(id, "talk").await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            json_of(&body)["terminal_id"].as_str().unwrap().to_string()
+        } else {
+            let (status, body) = setup.reopen(id, "talk").await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            json_of(&body)["terminal_id"].as_str().unwrap().to_string()
+        };
+        setup.running_in(id, "talk", &terminal).await;
+        let states = setup.states(id, "talk");
+
+        // Indexed again, with no new fact: nobody works.
+        setup.append_to_claude_session(&session, &claude_no_fact_line(&session));
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(
+            row(&setup.detail(id).await, "talk")["status"],
+            "waiting",
+            "{takeover}"
+        );
+        assert_eq!(setup.states(id, "talk"), states, "{takeover}");
+
+        // A new Prompt is a new fact: the agent works, then hands back.
+        setup.type_line(&terminal, "work");
+        setup.in_terminal_as(id, "talk", "running").await;
+        setup.type_line(&terminal, "reply the talk goes on");
+        setup.in_terminal_as(id, "talk", "waiting").await;
+    }
 }
 
 #[tokio::test]

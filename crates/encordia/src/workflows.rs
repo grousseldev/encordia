@@ -953,6 +953,12 @@ struct ActiveWorkflow {
     /// still theirs, to close or to reopen, but nothing runs in it, so its
     /// unit cannot be `running`.
     exited_terminals: HashSet<Unit>,
+    /// The units whose Terminal was opened without a prompt (Takeover,
+    /// Reopen terminal, the `ReopenTerminal` action of Resume), with how many
+    /// turn facts their session held then: until a Session change reports
+    /// more, the session's Agent turn is the one it stopped in, not an
+    /// agent at work (ADR 0048).
+    stale_turns: HashMap<Unit, usize>,
     /// The steps and items the user is ending, whose session is being read:
     /// a second "Step done" waits for the first.
     ending: HashSet<Unit>,
@@ -1206,7 +1212,8 @@ struct Manager {
     /// `serve` started, by (Source, session id): a Source names its session
     /// (oh-my-pi's state file) after the session was indexed, and that
     /// session's turn is then known already.
-    last_turns: HashMap<(String, String), Option<AgentTurn>>,
+    /// With how many turn facts it holds.
+    last_turns: HashMap<(String, String), (Option<AgentTurn>, usize)>,
 }
 
 impl Manager {
@@ -1603,6 +1610,7 @@ impl Manager {
                 processes: HashMap::new(),
                 terminals: HashMap::new(),
                 exited_terminals: HashSet::new(),
+                stale_turns: HashMap::new(),
                 ending: HashSet::new(),
                 taken_over: HashSet::new(),
                 retrying: HashSet::new(),
@@ -2352,6 +2360,7 @@ impl Manager {
         if let Some(active) = self.active.get_mut(&workflow_id) {
             active.terminals.insert(unit.clone(), terminal_id);
             active.exited_terminals.remove(unit);
+            active.stale_turns.remove(unit);
         }
         Ok(())
     }
@@ -2397,12 +2406,12 @@ impl Manager {
                     );
                     // The session may have been indexed before it was named.
                     if let Some(source) = source
-                        && let Some(turn) = self
+                        && let Some((turn, facts)) = self
                             .last_turns
                             .get(&(source.clone(), session_id.clone()))
                             .copied()
                     {
-                        self.follow_turn(&source, &session_id, turn);
+                        self.follow_turn(&source, &session_id, turn, facts);
                     }
                 }
             }
@@ -2444,15 +2453,30 @@ impl Manager {
     fn agent_turn_changed(&mut self, change: archive::SessionChange) {
         self.last_turns.insert(
             (change.source.clone(), change.session_id.clone()),
-            change.main_agent_turn,
+            (change.main_agent_turn, change.main_agent_turn_facts),
         );
-        self.follow_turn(&change.source, &change.session_id, change.main_agent_turn);
+        self.follow_turn(
+            &change.source,
+            &change.session_id,
+            change.main_agent_turn,
+            change.main_agent_turn_facts,
+        );
     }
 
     /// Switches the units in their Step terminal on session `session_id` of
     /// `source` to what its Main agent's `turn` says ([`Manager::agent_turn_changed`]).
-    fn follow_turn(&mut self, source: &str, session_id: &str, turn: Option<AgentTurn>) {
+    /// A unit reopened without a prompt ignores an `InProgress` turn until
+    /// the session holds more than `facts_recorded` turn facts
+    /// ([`ActiveWorkflow::stale_turns`]).
+    fn follow_turn(
+        &mut self,
+        source: &str,
+        session_id: &str,
+        turn: Option<AgentTurn>,
+        facts: usize,
+    ) {
         let mut switches: Vec<(i64, Unit, StepStatus)> = Vec::new();
+        let mut caught_up: Vec<(i64, Unit)> = Vec::new();
         for (workflow_id, active) in &self.active {
             for (unit, unit_session) in &active.sessions {
                 if unit_session != session_id {
@@ -2467,7 +2491,16 @@ impl Manager {
                 let Some(status) = active.step_terminal_status(unit) else {
                     continue;
                 };
-                let working = turn == Some(AgentTurn::InProgress) && active.has_live_terminal(unit);
+                let stale = match active.stale_turns.get(unit) {
+                    Some(recorded) if facts <= *recorded => true,
+                    Some(_) => {
+                        caught_up.push((*workflow_id, unit.clone()));
+                        false
+                    }
+                    None => false,
+                };
+                let working =
+                    turn == Some(AgentTurn::InProgress) && !stale && active.has_live_terminal(unit);
                 let wanted = if working {
                     StepStatus::Running
                 } else {
@@ -2478,8 +2511,32 @@ impl Manager {
                 }
             }
         }
+        for (workflow_id, unit) in caught_up {
+            if let Some(active) = self.active.get_mut(&workflow_id) {
+                active.stale_turns.remove(&unit);
+            }
+        }
         for (workflow_id, unit, status) in switches {
             self.set_status(workflow_id, &unit, status, Change::default());
+        }
+    }
+
+    /// How many turn facts the Main agent of session `session_id` holds, as
+    /// far as the Archive and the last Session change know.
+    fn turn_fact_count(&self, source: StepSource, session_id: &str) -> usize {
+        let name = source_name(source);
+        let known = self
+            .last_turns
+            .get(&(name.to_string(), session_id.to_string()))
+            .map_or(0, |(_, facts)| *facts);
+        let adapter = source_of(source).adapter();
+        let archived = archive::open_read_only(&self.db_path)
+            .and_then(|conn| archive::read_session(&conn, adapter, session_id));
+        match archived {
+            Ok(SessionReadOutcome::Found(session)) => session
+                .main_agent()
+                .map_or(known, |agent| agent.turn_fact_count.max(known)),
+            _ => known,
         }
     }
 
@@ -3245,6 +3302,8 @@ impl Manager {
                 step,
             }),
         };
+        let source = request.step.as_ref().map(|resume| resume.step.source);
+        let recorded = source.map(|source| self.turn_fact_count(source, &request.session_id));
         let resumed = self.terminals.resume_blocking(request)?;
         if !resumed.already_running
             && let Some(active) = self.active.get_mut(&workflow_id)
@@ -3253,6 +3312,9 @@ impl Manager {
                 .terminals
                 .insert(unit.clone(), resumed.terminal_id.clone());
             active.exited_terminals.remove(unit);
+            if let Some(recorded) = recorded {
+                active.stale_turns.insert(unit.clone(), recorded);
+            }
         }
         Ok(resumed)
     }
@@ -3854,6 +3916,7 @@ impl Manager {
             processes: HashMap::new(),
             terminals: HashMap::new(),
             exited_terminals: HashSet::new(),
+            stale_turns: HashMap::new(),
             taken_over: HashSet::new(),
             ending: HashSet::new(),
             retrying: HashSet::new(),
