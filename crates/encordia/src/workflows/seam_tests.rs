@@ -16638,6 +16638,43 @@ async fn a_unit_reopened_without_a_prompt_on_a_session_stopped_mid_turn_stays_wa
 }
 
 #[tokio::test]
+async fn a_clear_after_a_reopen_without_a_prompt_on_a_session_stopped_mid_turn_follows_the_new_session()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step(
+            "talk",
+            "claude-code",
+            "Talk it over.",
+            "permissions: edits",
+        )])
+        .await;
+    let detail = setup.waiting_with_terminal(id, "talk").await;
+    let first = session_id(&detail, "talk");
+    setup.replies("claude-code", &first, 1).await;
+    setup.exit_source(id, "talk", "claude-code").await;
+    setup.append_to_claude_session(&first, &claude_tool_call_line(&first));
+    let (status, body) = setup.reopen(id, "talk").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let terminal = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+    setup.running_in(id, "talk", &terminal).await;
+
+    // A /clear: the record of the first session says nothing of the new one,
+    // whose Agent turn holds fewer turn facts.
+    setup.type_line(&terminal, "session");
+    setup
+        .wait_for(id, "the step to follow the new session", |detail| {
+            session_id_of(detail, "talk").is_some_and(|session| session != first)
+        })
+        .await;
+    setup.type_line(&terminal, "work");
+
+    setup.in_terminal_as(id, "talk", "running").await;
+    setup.type_line(&terminal, "reply the talk goes on");
+    setup.in_terminal_as(id, "talk", "waiting").await;
+}
+
+#[tokio::test]
 async fn step_done_reopen_terminal_and_a_clear_work_while_the_agent_works() {
     let setup = Setup::faked().await;
     let id = setup
