@@ -580,11 +580,12 @@ fn publish(state: &AppState, project_id: i64, name: &str) {
     });
 }
 
-/// Reads the project's trigger files and Armings. A trigger whose file is
-/// gone is disarmed here (its Arming row stays, flagged `removed`, with its
-/// history), so the listing and the next check see it as removed. `Err` is
-/// the response to send: `404` for `none`, an unknown id or a project with no
-/// root.
+/// Reads the project's trigger files, Armings and history. A trigger whose
+/// file is gone is disarmed here (its Arming row stays, flagged `removed`,
+/// with its history), so the listing and the next check see it as removed. A
+/// name with history but no file and no Arming is listed as `removed` too.
+/// `Err` is the response to send: `404` for `none`, an unknown id or a
+/// project with no root.
 async fn read_view(state: &AppState, project_segment: &str) -> Result<View, Box<Response>> {
     let Some(archive::ProjectKey::Id(project_id)) = parse_project_key(project_segment) else {
         return Err(not_found("unknown project"));
@@ -687,8 +688,8 @@ async fn read_view(state: &AppState, project_segment: &str) -> Result<View, Box<
 
 /// `GET /api/projects/{project_id}/triggers`: the project's triggers in name
 /// order, `TriggerRow[]`: every `.encordia/triggers/*.yaml` (invalid ones
-/// with their errors) and every trigger that has an Arming but no file any
-/// more (state `removed`). Reads the files at each request. `404` for an
+/// with their errors) and every trigger that has an Arming or history but no
+/// file any more (state `removed`). Reads the files at each request. `404` for an
 /// unknown project and `none`. A trigger whose file vanished is disarmed (a
 /// write, see [`read_view`]).
 pub(super) async fn list_triggers(
@@ -702,8 +703,8 @@ pub(super) async fn list_triggers(
 }
 
 /// `GET /api/projects/{project_id}/triggers/{name}`: a [`TriggerDetail`],
-/// `404` for an unknown project or a name that is neither a file nor an
-/// Arming. The name is only compared to the listed names, never joined to a
+/// `404` for an unknown project or a name with no file, no Arming and no
+/// history (history alone gives a `removed` trigger). The name is only compared to the listed names, never joined to a
 /// path.
 pub(super) async fn trigger_detail(
     State(state): State<AppState>,
@@ -930,8 +931,9 @@ async fn check_start_point(
 /// `POST /api/projects/{project_id}/triggers/{name}/disarm`: drops the
 /// trigger's armed texts and pending Occurrences and keeps its consumed keys
 /// and Firings; `204`, also for a trigger that is not armed. `404` for an
-/// unknown project or a name that is neither a file nor an Arming. A trigger
-/// whose file is gone keeps its Arming row, flagged `removed`.
+/// unknown project or a name with no file, no Arming and no history (history
+/// alone is a `removed` trigger: `204`, nothing to drop). A trigger whose
+/// file is gone keeps its Arming row, flagged `removed`.
 pub(super) async fn disarm_trigger(
     State(state): State<AppState>,
     Path((project_segment, name)): Path<(String, String)>,
@@ -971,7 +973,8 @@ async fn disarm(
 
 /// `POST /api/projects/{project_id}/triggers/{name}/check`, no body: asks the
 /// trigger manager for a Manual check ("Check now"). In this order: `404` for
-/// an unknown project or a name that is neither a file nor an Arming; `422`
+/// an unknown project or a name with no file, no Arming and no history
+/// (history alone is a `removed` trigger: `409`); `422`
 /// for a `workflow_end` trigger and an invalid file; `409` for a trigger that
 /// is not armed, needs review or was removed, while the Trigger pause is on
 /// or while a check of it runs, and when the manager refuses; else `202` with
