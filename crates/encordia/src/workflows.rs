@@ -957,7 +957,8 @@ struct ActiveWorkflow {
     /// Reopen terminal, the `ReopenTerminal` action of Resume), with how many
     /// turn facts their session held then: until a Session change reports
     /// more, the session's Agent turn is the one it stopped in, not an
-    /// agent at work (ADR 0048).
+    /// agent at work (ADR 0048). A unit that moves to another session
+    /// (`/clear`) loses its record.
     stale_turns: HashMap<Unit, usize>,
     /// The steps and items the user is ending, whose session is being read:
     /// a second "Step done" waits for the first.
@@ -2395,6 +2396,8 @@ impl Manager {
                 let known = active.sessions.get(&unit) == Some(&session_id);
                 let status = active.step_terminal_status(&unit);
                 if let (false, Some(status)) = (known, status) {
+                    // The record belonged to the session the unit leaves.
+                    active.stale_turns.remove(&unit);
                     let source = active
                         .step(&unit)
                         .map(|step| source_name(step.source).to_string());
