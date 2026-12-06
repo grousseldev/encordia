@@ -775,7 +775,7 @@ work. Only the current armed version is kept, and re-arming keeps the
 consumed keys, the Firings and the pending Occurrences. A request to arm sends
 the fingerprint of the files it displayed, and the server answers `409`
 without arming anything when they changed in the meantime. A trigger whose file
-is deleted is disarmed (state `removed`, its history stays readable), a renamed
+is deleted is disarmed (state `removed`, its history stays readable, also when it was disarmed by hand before), a renamed
 file is a new, unarmed trigger, and an armed trigger whose file becomes
 invalid stops being checked until it is fixed and reviewed again. The other
 files of a skill directory are not covered.

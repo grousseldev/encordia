@@ -9974,6 +9974,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_trigger_disarmed_by_hand_then_deleted_stays_listed_and_readable_as_removed() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        arm_at_root(&router, id, "nightly", &repo).await;
+        seed_trigger_history(&path, id, "nightly");
+        let (disarm, _) = post_trigger(&router, id, "nightly", "disarm", Value::Null).await;
+        assert_eq!(disarm, StatusCode::NO_CONTENT);
+        std::fs::remove_file(repo.join(".encordia/triggers/nightly.yaml")).unwrap();
+        let armings_before = armings_count(&path);
+
+        let (status, listed) = request(&router, &format!("/api/projects/{id}/triggers")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+        assert_eq!(listed[0]["name"], "nightly");
+        assert_eq!(listed[0]["state"], "removed");
+        assert_eq!(armings_count(&path), armings_before);
+        let (detail_status, detail) =
+            request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+        assert_eq!(detail_status, StatusCode::OK);
+        assert_eq!(detail["state"], "removed");
+        assert_eq!(detail["firings"].as_array().unwrap().len(), 1, "{detail}");
+        assert_eq!(detail["texts"], serde_json::json!([]));
+        assert!(detail["last_check"].is_null());
+        assert!(detail["next_due"].is_null());
+        let (arm, _) = post_trigger(
+            &router,
+            id,
+            "nightly",
+            "arm",
+            serde_json::json!({ "fingerprint": detail["fingerprint"], "cwd": repo.to_str().unwrap() }),
+        )
+        .await;
+        let (check, _) = post_trigger(&router, id, "nightly", "check", Value::Null).await;
+        assert_eq!(arm, StatusCode::NOT_FOUND);
+        assert_eq!(check, StatusCode::CONFLICT);
+        assert_eq!(armings_count(&path), armings_before);
+        // The same file written again is unarmed, its history kept.
+        std::fs::write(repo.join(".encordia/triggers/nightly.yaml"), NIGHTLY).unwrap();
+        assert_eq!(state_of(&router, id, "nightly").await, "unarmed");
+        assert_eq!(trigger_history(&path, id, "nightly").1, 1);
+    }
+
+    #[tokio::test]
+    async fn any_kind_of_history_makes_a_trigger_without_file_or_arming_removed_and_none_is_404() {
+        let (temp, path) = temp_archive();
+        let (router, id, _) = triggers_project(&temp, &path, &[]).await;
+        let conn = Connection::open(&path).unwrap();
+        for sql in [
+            "INSERT INTO trigger_consumed_keys (project_id, name, key, consumed_at)
+             VALUES (?1, 'keyed', 'k', '2026-01-01T00:00:00Z')",
+            "INSERT INTO trigger_check_failures (project_id, name, failed_at, reason)
+             VALUES (?1, 'failed', '2026-01-01T00:00:00Z', 'boom')",
+            "INSERT INTO trigger_missed (project_id, name, workflow_id, cause, missed_at)
+             VALUES (?1, 'missed', 1, 'paused', '2026-01-01T00:00:00Z')",
+            "INSERT INTO trigger_check_sessions (source, session_id, project_id, name, checked_at)
+             VALUES ('omp', 's1', ?1, 'checked', '2026-01-01T00:00:00Z')",
+        ] {
+            conn.execute(sql, [id]).unwrap();
+        }
+
+        let (_, listed) = request(&router, &format!("/api/projects/{id}/triggers")).await;
+        let names: Vec<_> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["name"].as_str().unwrap(),
+                    row["state"].as_str().unwrap(),
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            names,
+            [
+                ("checked", "removed"),
+                ("failed", "removed"),
+                ("keyed", "removed"),
+                ("missed", "removed")
+            ]
+        );
+        for name in ["checked", "failed", "keyed", "missed"] {
+            assert_eq!(state_of(&router, id, name).await, "removed");
+        }
+        let (status, _) = request(&router, &format!("/api/projects/{id}/triggers/nope")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    fn armings_count(path: &Path) -> i64 {
+        Connection::open(path)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM trigger_armings", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[tokio::test]
     async fn the_trigger_pause_route_gives_and_takes_paused_with_since_and_refuses_a_malformed_body()
      {
         let (temp, path) = temp_archive();

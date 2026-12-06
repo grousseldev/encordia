@@ -342,10 +342,18 @@ impl Entry {
     }
 
     fn state(&self) -> TriggerState {
-        let armed = self.arming.as_ref().map(|arming| ArmedTexts {
-            removed: arming.removed,
-            texts: arming.texts.clone(),
-        });
+        let armed = match &self.arming {
+            Some(arming) => Some(ArmedTexts {
+                removed: arming.removed,
+                texts: arming.texts.clone(),
+            }),
+            // No file and no Arming: only its history is left.
+            None if self.file.is_none() => Some(ArmedTexts {
+                removed: true,
+                texts: Vec::new(),
+            }),
+            None => None,
+        };
         match &self.file {
             Some(file) => trigger_state(true, file.is_valid(), armed.as_ref(), &file.texts),
             None => trigger_state(false, false, armed.as_ref(), &[]),
@@ -621,6 +629,18 @@ async fn read_view(state: &AppState, project_segment: &str) -> Result<View, Box<
                     paused,
                 })
                 .arming = Some(arming);
+        }
+        for name in trigger_store::read_names_with_history(&conn, project_id)? {
+            entries.entry(name.clone()).or_insert_with(|| Entry {
+                name,
+                file: None,
+                arming: None,
+                failures: Vec::new(),
+                missed: Vec::new(),
+                firings: Vec::new(),
+                pending: Vec::new(),
+                paused,
+            });
         }
         for entry in entries.values_mut() {
             entry.failures = trigger_store::read_check_failures(&conn, project_id, &entry.name)?;
