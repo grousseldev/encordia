@@ -680,9 +680,9 @@ async fn read_view(state: &AppState, project_segment: &str) -> Result<View, Box<
 /// `GET /api/projects/{project_id}/triggers`: the project's triggers in name
 /// order, `TriggerRow[]`: every `.encordia/triggers/*.yaml` (invalid ones
 /// with their errors) and every trigger that has an Arming or history but no
-/// file any more (state `removed`). Reads the files at each request. `404` for an
-/// unknown project and `none`. A trigger whose file vanished is disarmed (a
-/// write, see [`read_view`]).
+/// file any more (state `removed`). Reads the files at each request. `404`
+/// for an unknown project and `none`. A trigger whose file vanished is
+/// disarmed (a write, see [`read_view`]).
 pub(super) async fn list_triggers(
     State(state): State<AppState>,
     Path(project_segment): Path<String>,
@@ -695,8 +695,8 @@ pub(super) async fn list_triggers(
 
 /// `GET /api/projects/{project_id}/triggers/{name}`: a [`TriggerDetail`],
 /// `404` for an unknown project or a name with no file, no Arming and no
-/// history (history alone gives a `removed` trigger). The name is only compared to the listed names, never joined to a
-/// path.
+/// history (history alone gives a `removed` trigger). The name is only
+/// compared to the listed names, never joined to a path.
 pub(super) async fn trigger_detail(
     State(state): State<AppState>,
     Path((project_segment, name)): Path<(String, String)>,
