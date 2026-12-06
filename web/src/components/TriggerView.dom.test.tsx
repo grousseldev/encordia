@@ -350,4 +350,26 @@ describe('the trigger page, a trigger that only has history', () => {
     expect(check.disabled).toBe(true)
     expect(screen.queryByRole('button', { name: /Arm/ })).toBeNull()
   })
+
+  it('shows the agent checks it still has', () => {
+    open({
+      state: 'removed',
+      kind: null,
+      texts: [],
+      manual_check: { available: false, reason: 'removed' },
+      check_cost: { kind: 'estimated', usd: 0.01, unknown_calls: 0 },
+      check_sessions: [
+        {
+          source: 'omp',
+          session_id: 's-1',
+          at: '2026-01-02T03:30:00Z',
+          cost: { kind: 'estimated', usd: 0.01, unknown_calls: 0 },
+        },
+      ],
+    })
+
+    const rows = within(section('Agent checks')).getAllByRole('row').slice(1)
+    expect(rows).toHaveLength(1)
+    expect(within(rows[0]).getByRole('link').getAttribute('href')).toBe('/sessions/omp/s-1')
+  })
 })

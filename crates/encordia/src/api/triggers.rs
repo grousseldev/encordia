@@ -517,8 +517,11 @@ impl Entry {
             firings: self.firings.iter().map(Firing::from).collect(),
             pending: self.pending.iter().map(PendingOccurrence::from).collect(),
             failures: self.failures.iter().map(failure_of).collect(),
-            check_cost: (self.row().kind == Some(TriggerKind::Agent))
-                .then(|| CostJson::from(checks.cost)),
+            // Only agent triggers have check sessions: a trigger with no
+            // file and no Arming has no kind but can still have some.
+            check_cost: (self.row().kind == Some(TriggerKind::Agent)
+                || !checks.sessions.is_empty())
+            .then(|| CostJson::from(checks.cost)),
             check_sessions: checks.sessions,
         }
     }

@@ -10065,6 +10065,28 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
+    #[tokio::test]
+    async fn a_trigger_with_only_check_sessions_shows_them_with_a_check_cost() {
+        let (temp, path) = temp_archive();
+        let (router, id, _) = triggers_project(&temp, &path, &[]).await;
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO trigger_check_sessions (source, session_id, project_id, name, checked_at)
+                 VALUES ('omp', 's1', ?1, 'checked', '2026-01-01T00:00:00Z')",
+                [id],
+            )
+            .unwrap();
+
+        let (status, detail) =
+            request(&router, &format!("/api/projects/{id}/triggers/checked")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(detail["state"], "removed");
+        assert_eq!(detail["check_sessions"].as_array().unwrap().len(), 1);
+        assert!(!detail["check_cost"].is_null(), "{detail}");
+    }
+
     fn armings_count(path: &Path) -> i64 {
         Connection::open(path)
             .unwrap()
