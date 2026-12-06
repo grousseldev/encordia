@@ -16551,35 +16551,70 @@ fn claude_no_fact_line(session: &str) -> String {
     json!({ "type": "summary", "summary": "x", "leafUuid": "p1", "sessionId": session }).to_string()
 }
 
+/// The ways to open a unit's Terminal without a prompt.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Reopening {
+    ReopenTerminal,
+    Takeover,
+    /// The `ReopenTerminal` action of Resume.
+    Resume,
+}
+
 #[tokio::test]
 async fn a_unit_reopened_without_a_prompt_on_a_session_stopped_mid_turn_stays_waiting_until_a_new_fact()
  {
-    for takeover in [false, true] {
+    for way in [
+        Reopening::ReopenTerminal,
+        Reopening::Takeover,
+        Reopening::Resume,
+    ] {
         let setup = Setup::faked().await;
-        let step = if takeover {
+        let step = if way == Reopening::Takeover {
             step_with("talk", "claude-code", "Write.", "gate: true")
         } else {
             tui_step("talk", "claude-code", "Talk it over.", "permissions: edits")
         };
         let id = setup.run(&[step]).await;
         let detail = setup
-            .waiting_with_terminal_or_gate(id, "talk", takeover)
+            .waiting_with_terminal_or_gate(id, "talk", way == Reopening::Takeover)
             .await;
         let session = session_id(&detail, "talk");
         setup.replies("claude-code", &session, 1).await;
-        if !takeover {
-            setup.exit_source(id, "talk", "claude-code").await;
+        let first_terminal = (way == Reopening::Resume).then(|| terminal_id(&detail, "talk"));
+        match way {
+            Reopening::ReopenTerminal => {
+                setup.exit_source(id, "talk", "claude-code").await;
+            }
+            Reopening::Takeover => {}
+            Reopening::Resume => {
+                let (status, body) = setup.stop(id).await;
+                assert_eq!(status, StatusCode::NO_CONTENT, "{way:?}: {body}");
+            }
         }
-        // The session stops in the middle of a turn.
+        // The session stops in the middle of an Agent turn.
         setup.append_to_claude_session(&session, &claude_tool_call_line(&session));
-        let terminal = if takeover {
-            let (status, body) = setup.takeover(id, "talk").await;
-            assert_eq!(status, StatusCode::CREATED, "{body}");
-            json_of(&body)["terminal_id"].as_str().unwrap().to_string()
-        } else {
-            let (status, body) = setup.reopen(id, "talk").await;
-            assert_eq!(status, StatusCode::CREATED, "{body}");
-            json_of(&body)["terminal_id"].as_str().unwrap().to_string()
+        let terminal = match way {
+            Reopening::ReopenTerminal | Reopening::Takeover => {
+                let (status, body) = if way == Reopening::Takeover {
+                    setup.takeover(id, "talk").await
+                } else {
+                    setup.reopen(id, "talk").await
+                };
+                assert_eq!(status, StatusCode::CREATED, "{way:?}: {body}");
+                json_of(&body)["terminal_id"].as_str().unwrap().to_string()
+            }
+            Reopening::Resume => {
+                let (status, body) = setup.resume(id).await;
+                assert_eq!(status, StatusCode::NO_CONTENT, "{way:?}: {body}");
+                let resumed = setup
+                    .wait_for(id, "a new Terminal to run", |detail| {
+                        let terminal = &row(detail, "talk")["terminal"];
+                        terminal["state"] == "running"
+                            && terminal["id"] != first_terminal.as_deref().unwrap()
+                    })
+                    .await;
+                terminal_id(&resumed, "talk")
+            }
         };
         setup.running_in(id, "talk", &terminal).await;
         let states = setup.states(id, "talk");
@@ -16590,9 +16625,9 @@ async fn a_unit_reopened_without_a_prompt_on_a_session_stopped_mid_turn_stays_wa
         assert_eq!(
             row(&setup.detail(id).await, "talk")["status"],
             "waiting",
-            "{takeover}"
+            "{way:?}"
         );
-        assert_eq!(setup.states(id, "talk"), states, "{takeover}");
+        assert_eq!(setup.states(id, "talk"), states, "{way:?}");
 
         // A new Prompt is a new fact: the agent works, then hands back.
         setup.type_line(&terminal, "work");
