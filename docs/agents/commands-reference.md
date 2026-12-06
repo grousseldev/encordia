@@ -46,9 +46,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `GET /api/events` SSE (`session-change`, `terminal-change`,
   `workflow-change`, `subscription-change`, `resync`; the payload of
   `session-change` is `{source, session_id, kind}` and stays so: the writer
-  thread also attaches the Agent turn of the session's Main agent to the
-  Session change it hands to the Workflow engine, in memory only, never
-  archived and never serialized, milestone 6o),
+  thread also attaches the Agent turn of the session's Main agent and its
+  number of turn facts to the Session change it hands to the Workflow
+  engine, in memory only, never archived and never serialized, milestone 6o),
   the Subscription routes (milestone 4c, ADRs 0036 to 0038, spec #353, same
   token, `Origin` and `Host` guard as every `/api` route, both in the guard
   tests' `API_ROUTES`): `GET /api/subscriptions[?refresh=1]`
@@ -642,7 +642,10 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   {terminal_id}`; the step is then `waiting_for: "user"` with
   `taken_over_at` set and its failure reason kept (no prompt is sent, so it
   follows the Agent turn from there: `gate` then `user` then `running`,
-  never `gate` then `running`, hence no gate refusal), and a failed Workflow
+  never `gate` then `running`, hence no gate refusal; a Terminal opened
+  without a prompt records the session's turn-fact count and ignores an
+  in-progress Agent turn until a Session change reports more facts, so a
+  session stopped mid Agent turn does not turn the unit `running`, #431), and a failed Workflow
   is `waiting` again with no end date, all in one write once the Terminal
   is open; approve and refuse then answer `409`, "Step done" approves it
   and accepts the last Marked reply, even one written before the Takeover; a Workflow the
@@ -842,7 +845,11 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   counts as ended, so a unit is never stuck in `running`), and the Source
   exiting or the Terminal closing leaves it `waiting`
   (`terminal.state: "exited"`; a turn its session still shows in progress
-  then does not make it `running` again). A switch is a `set_status` of the
+  then does not make it `running` again). A Terminal opened without a prompt
+  (Takeover, Reopen terminal, the `ReopenTerminal` action of Resume) records
+  the session's turn-fact count and ignores an in-progress Agent turn until
+  a Session change reports more facts: a session stopped mid Agent turn does
+  not turn the unit `running` (#431). A switch is a `set_status` of the
   engine, `workflow-change` is sent as usual, and the delay is that of
   Watching (about 2 s). A Terminal that cannot start (program, directory) fails the step
   with the reason, and `workflow-change` is also sent when the Terminal
