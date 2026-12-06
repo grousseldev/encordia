@@ -10,7 +10,7 @@ use super::raw::{
 };
 use crate::model::{
     Agent, LlmCallUsage, ParseIssue, RecordedCost, TimelineEntry, ToolCall, ToolResult, TurnFact,
-    Usage, agent_turn,
+    Usage,
 };
 
 /// Every record of a Session file with its line number (1-based). A line
@@ -100,6 +100,7 @@ pub fn build_agent(
         recorded_cost: None,
         context: None,
         turn: None,
+        turn_fact_count: 0,
         calls: Vec::new(),
         tool_calls: Vec::new(),
         timeline: Vec::new(),
@@ -161,7 +162,7 @@ pub fn build_agent(
     }
 
     agent.set_calls(calls);
-    agent.turn = agent_turn(&turn_facts);
+    agent.set_turn_facts(&turn_facts);
     BuiltAgent { agent, spawns }
 }
 

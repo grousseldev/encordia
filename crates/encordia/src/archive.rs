@@ -839,13 +839,15 @@ impl fmt::Display for SessionChangeKind {
 ///
 /// It also carries the [`AgentTurn`] of the session's Main agent as the
 /// Source just wrote it (ADR 0048), for the Workflow engine only: in memory,
-/// never archived and never part of the SSE payload.
+/// never archived and never part of the SSE payload. `main_agent_turn_facts`
+/// is how many turn facts the Main agent holds (0 when there is none).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionChange {
     pub source: String,
     pub session_id: String,
     pub kind: SessionChangeKind,
     pub main_agent_turn: Option<AgentTurn>,
+    pub main_agent_turn_facts: usize,
 }
 
 impl fmt::Display for SessionChange {
@@ -1043,6 +1045,9 @@ fn index_one_session(
     };
     let session_id = session.id.clone();
     let main_agent_turn = session.main_agent().and_then(|agent| agent.turn);
+    let main_agent_turn_facts = session
+        .main_agent()
+        .map_or(0, |agent| agent.turn_fact_count);
     // New under this reference, but maybe already archived under another
     // one (the session's folder moved): that counts as updated.
     let is_new = change == Change::New && !session_exists(conn, source, &session_id)?;
@@ -1084,6 +1089,7 @@ fn index_one_session(
         session_id,
         kind,
         main_agent_turn,
+        main_agent_turn_facts,
     });
     Ok(())
 }
@@ -5520,6 +5526,7 @@ mod tests {
                     recorded_cost: None,
                     context: None,
                     turn: None,
+                    turn_fact_count: 0,
                     calls: Vec::new(),
                     tool_calls: Vec::new(),
                     timeline: Vec::new(),
@@ -5728,6 +5735,7 @@ mod tests {
                     recorded_cost: None,
                     context: None,
                     turn: None,
+                    turn_fact_count: 0,
                     calls: Vec::new(),
                     tool_calls: Vec::new(),
                     timeline: Vec::new(),
@@ -6329,6 +6337,7 @@ mod tests {
                 session_id: "ses_root_unpriced".to_string(),
                 kind: SessionChangeKind::Updated,
                 main_agent_turn: Some(AgentTurn::Ended),
+                main_agent_turn_facts: 3,
             }]
         );
         let text = archived_text(&conn, "ses_root_unpriced", "ses_root_unpriced");
@@ -6434,6 +6443,33 @@ mod tests {
     }
 
     #[test]
+    fn a_session_change_carries_the_number_of_turn_facts_of_its_main_agent() {
+        let mut conn = in_memory_archive();
+
+        let (_, changes) = index_source(
+            &mut conn,
+            &ClaudeCodeAdapter,
+            &fixture_root("turns/claude-code/projects"),
+        )
+        .unwrap();
+
+        let mut counts: Vec<(String, usize)> = changes
+            .into_iter()
+            .map(|change| (change.session_id, change.main_agent_turn_facts))
+            .collect();
+        counts.sort();
+        // Counted by hand on the fixtures: Prompt + `end_turn` + `turn_duration`;
+        // Prompt + `tool_use` (a reply without `stop_reason` is no fact);
+        // Prompt + `tool_use`; Prompt + `tool_use` + interruption; Prompt +
+        // error reply; Prompt + `end_turn` + second Prompt.
+        let expected = [3, 2, 2, 3, 2, 3];
+        for (i, (id, count)) in counts.iter().enumerate() {
+            assert!(id.starts_with(&format!("7e000{}", i + 1)), "{id}");
+            assert_eq!(*count, expected[i], "{id}");
+        }
+    }
+
+    #[test]
     fn a_session_change_carries_the_agent_turn_its_main_agent_ended_or_is_in_progress() {
         let mut conn = in_memory_archive();
 
@@ -6511,6 +6547,7 @@ mod tests {
                 session_id: SESSION_ID.to_string(),
                 kind: SessionChangeKind::New,
                 main_agent_turn: Some(AgentTurn::InProgress),
+                main_agent_turn_facts: 3,
             }]
         );
 
@@ -6581,6 +6618,7 @@ mod tests {
                 session_id: SESSION_ID.to_string(),
                 kind: SessionChangeKind::Updated,
                 main_agent_turn: Some(AgentTurn::InProgress),
+                main_agent_turn_facts: 3,
             }]
         );
 

@@ -818,6 +818,7 @@ mod tests {
                 kind: SessionChangeKind::Updated,
                 // The fixture's last message is a tool call with no result.
                 main_agent_turn: Some(AgentTurn::InProgress),
+                main_agent_turn_facts: 8,
             })
         );
 

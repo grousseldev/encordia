@@ -142,3 +142,13 @@ fn a_known_event_whose_data_does_not_read_is_a_parse_issue_on_its_line() {
     assert_eq!(session.issues[0].line, 4);
     assert_eq!(session.agents[0].llm_calls, 1);
 }
+
+#[test]
+fn the_main_agent_counts_the_turn_facts_of_its_session() {
+    let count = |fixture: &str| load(fixture).main_agent().unwrap().turn_fact_count;
+
+    // `turn_start`, `turn_end`, `turn_start`.
+    assert_eq!(count("synthetic-agent-turn-in-progress"), 3);
+    // A Prompt alone is no fact for Copilot.
+    assert_eq!(count("synthetic-agent-turn-unknown"), 0);
+}

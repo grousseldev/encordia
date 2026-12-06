@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::raw::{RawBlock, RawContent, RawEntry, RawLine, RawMessage};
 use crate::model::{
     Agent, LlmCallUsage, ParseIssue, SYNTHETIC_MODEL, TimelineEntry, ToolCall, ToolResult,
-    TurnFact, Usage, agent_turn,
+    TurnFact, Usage,
 };
 use crate::tool_result::tool_result_text;
 
@@ -87,6 +87,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
         recorded_cost: None,
         context: None,
         turn: None,
+        turn_fact_count: 0,
         calls: Vec::new(),
         tool_calls: Vec::new(),
         timeline: Vec::new(),
@@ -266,7 +267,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
     }
 
     agent.set_calls(responses.into_iter().map(Response::into_call).collect());
-    agent.turn = agent_turn(&turn_facts);
+    agent.set_turn_facts(&turn_facts);
     (agent, spawns)
 }
 

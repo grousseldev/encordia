@@ -11,7 +11,6 @@ use super::raw::{
 };
 use crate::model::{
     Agent, LlmCallUsage, ParseIssue, TimelineEntry, ToolCall, ToolResult, TurnFact, Usage,
-    agent_turn,
 };
 
 /// What reading a file's lines gave.
@@ -135,6 +134,7 @@ fn build_agent(
         recorded_cost: None,
         context: None,
         turn: None,
+        turn_fact_count: 0,
         calls: Vec::new(),
         tool_calls: Vec::new(),
         timeline: Vec::new(),
@@ -243,7 +243,7 @@ fn build_agent(
 
     agent.model = calls.iter().find_map(|call| call.model.clone());
     agent.set_calls(calls);
-    agent.turn = agent_turn(&facts);
+    agent.set_turn_facts(&facts);
     agent
 }
 
