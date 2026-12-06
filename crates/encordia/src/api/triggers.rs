@@ -336,6 +336,20 @@ struct Entry {
 }
 
 impl Entry {
+    /// An entry with no file, no Arming and no history yet.
+    fn empty(name: String, paused: bool) -> Entry {
+        Entry {
+            name,
+            file: None,
+            arming: None,
+            failures: Vec::new(),
+            missed: Vec::new(),
+            firings: Vec::new(),
+            pending: Vec::new(),
+            paused,
+        }
+    }
+
     /// The Arming that counts: not the row kept for a removed trigger.
     fn live_arming(&self) -> Option<&StoredArming> {
         self.arming.as_ref().filter(|arming| !arming.removed)
@@ -601,47 +615,21 @@ async fn read_view(state: &AppState, project_segment: &str) -> Result<View, Box<
         let paused = trigger_store::read_pause(&conn)?.paused;
         let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
         for file in files {
-            entries.insert(
-                file.name.clone(),
-                Entry {
-                    name: file.name.clone(),
-                    file: Some(file),
-                    arming: None,
-                    failures: Vec::new(),
-                    missed: Vec::new(),
-                    firings: Vec::new(),
-                    pending: Vec::new(),
-                    paused,
-                },
-            );
+            let mut entry = Entry::empty(file.name.clone(), paused);
+            entry.file = Some(file);
+            entries.insert(entry.name.clone(), entry);
         }
         for arming in armings {
             let name = arming.name.clone();
             entries
                 .entry(name.clone())
-                .or_insert_with(|| Entry {
-                    name,
-                    file: None,
-                    arming: None,
-                    failures: Vec::new(),
-                    missed: Vec::new(),
-                    firings: Vec::new(),
-                    pending: Vec::new(),
-                    paused,
-                })
+                .or_insert_with(|| Entry::empty(name, paused))
                 .arming = Some(arming);
         }
         for name in trigger_store::read_names_with_history(&conn, project_id)? {
-            entries.entry(name.clone()).or_insert_with(|| Entry {
-                name,
-                file: None,
-                arming: None,
-                failures: Vec::new(),
-                missed: Vec::new(),
-                firings: Vec::new(),
-                pending: Vec::new(),
-                paused,
-            });
+            entries
+                .entry(name.clone())
+                .or_insert_with(|| Entry::empty(name, paused));
         }
         for entry in entries.values_mut() {
             entry.failures = trigger_store::read_check_failures(&conn, project_id, &entry.name)?;
