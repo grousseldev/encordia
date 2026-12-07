@@ -9,6 +9,7 @@ use super::raw::{
     AssistantMessage, EventKind, RawEvent, RawUsage, SubagentStart, ToolComplete, ToolStart,
     UsageRecord, UserMessage,
 };
+use crate::jsonl::{issue, read_jsonl_utf8_lines};
 use crate::model::{
     Agent, LlmCallUsage, ParseIssue, TimelineEntry, ToolCall, ToolResult, TurnFact, Usage,
 };
@@ -23,39 +24,14 @@ pub struct ParsedFile {
 /// Reads a JSONL file. A broken line never stops the reading: it is
 /// recorded in `issues` and we move on.
 pub fn parse_lines(content: &[u8], file_label: &str) -> ParsedFile {
-    let mut parsed = ParsedFile::default();
-    for (index, line) in content.split(|byte| *byte == b'\n').enumerate() {
-        let line_no = index + 1;
-        let text = match std::str::from_utf8(line) {
-            Ok(text) => text,
-            Err(err) => {
-                parsed
-                    .issues
-                    .push(issue(file_label, line_no, err.to_string()));
-                continue;
-            }
-        };
-        if text.trim().is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<RawEvent>(text) {
-            Ok(event) => parsed.events.push(RawEvent {
-                line: line_no,
-                ..event
-            }),
-            Err(err) => parsed
-                .issues
-                .push(issue(file_label, line_no, err.to_string())),
-        }
-    }
-    parsed
-}
-
-fn issue(file: &str, line: usize, message: String) -> ParseIssue {
-    ParseIssue {
-        file: file.to_string(),
-        line,
-        message,
+    let read = read_jsonl_utf8_lines::<RawEvent>(content, file_label);
+    ParsedFile {
+        events: read
+            .events
+            .into_iter()
+            .map(|(line, event)| RawEvent { line, ..event })
+            .collect(),
+        issues: read.issues,
     }
 }
 
