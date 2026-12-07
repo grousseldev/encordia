@@ -13,6 +13,14 @@
 # A passing run records the git tree of the working tree (uncommitted changes
 # included). A later run on the same tree, in any worktree, reuses that
 # result at once instead of running the checks again.
+#
+# Several check.sh can run at once (parallel Workflows, one worktree each):
+# - each run writes its logs in its own directory, `$TMPDIR/encordia-checks/run.*`
+#   (kept when a check fails, its path is in the FAIL line, removed when all pass);
+# - the runs take turns on one machine-wide lock: the tests have time budgets
+#   (git 5 s, commands, terminals) that a loaded machine breaks. A run that
+#   waited looks again for a result recorded meanwhile for its code.
+# CHECK_TEST_THREADS sets the test threads (default: half the cores, at least 2).
 
 set -u
 
@@ -33,13 +41,24 @@ done
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
 
-logs="${TMPDIR:-/tmp}/encordia-checks"
-passed_dir="$logs/passed"
+base="${TMPDIR:-/tmp}/encordia-checks"
+passed_dir="$base/passed"
+lock_dir="$base/lock"
 mkdir -p "$passed_dir"
-summary="$logs/summary.tmp"
-: >"$summary"
+logs=""
+have_lock=0
+all_pass=0
 failed=0
 failures=""
+
+# On any exit: release the lock this run holds, drop the logs of a passing run.
+cleanup() {
+  [ "$have_lock" = 1 ] && rm -rf "$lock_dir"
+  [ -n "$logs" ] && [ "$all_pass" = 1 ] && rm -rf "$logs"
+  return 0
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 # The git tree of the working tree as it is now, untracked files included
 # (ignored ones excluded), written with a temporary index.
@@ -86,21 +105,59 @@ where() {
   fi
 }
 
+# try_reuse: when this exact code already passed, prints that result and exits 0.
+try_reuse() {
+  [ "$force" = 0 ] || return 0
+  record="$passed_dir/$tree"
+  if [ -f "$record" ] && { [ "$web" = no ] || grep -q '^web=yes$' "$record"; }; then
+    grep -v '^web=' "$record"
+    echo "RESULT: all checks pass on $(where), reused: this exact code already passed (tree $(printf '%.7s' "$tree"); --force to run again)"
+    exit 0
+  fi
+}
+
+# acquire_lock: waits for its turn. A lock whose run is gone (killed) is taken over.
+acquire_lock() {
+  waited=0
+  while ! mkdir "$lock_dir" 2>/dev/null; do
+    holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+      rm -rf "$lock_dir"
+      continue
+    fi
+    if [ "$waited" = 0 ]; then
+      echo "- NOTE waiting for another check.sh (pid ${holder:-?}) to finish: the tests have time budgets a loaded machine breaks"
+    fi
+    sleep 2
+    waited=$((waited + 2))
+  done
+  echo $$ >"$lock_dir/pid"
+  have_lock=1
+  [ "$waited" -gt 0 ] && echo "- NOTE waited ${waited}s for another check.sh"
+  return 0
+}
+
 if [ "$web" = auto ]; then
-  base=$(git merge-base HEAD origin/main 2>/dev/null || git merge-base HEAD main 2>/dev/null || echo "")
+  mb=$(git merge-base HEAD origin/main 2>/dev/null || git merge-base HEAD main 2>/dev/null || echo "")
   changed=""
-  [ -n "$base" ] && changed=$(git diff --name-only "$base" -- web/)
+  [ -n "$mb" ] && changed=$(git diff --name-only "$mb" -- web/)
   changed="$changed$(git status --porcelain -- web/ | grep -v ' web/src/bindings/' || true)"
   [ -n "$changed" ] && web=yes || web=no
 fi
 
 tree=$(worktree_tree)
-record="$passed_dir/$tree"
-if [ "$force" = 0 ] && [ -f "$record" ] && { [ "$web" = no ] || grep -q '^web=yes$' "$record"; }; then
-  grep -v '^web=' "$record"
-  echo "RESULT: all checks pass on $(where), reused: this exact code already passed (tree $(printf '%.7s' "$tree"); --force to run again)"
-  exit 0
-fi
+try_reuse
+
+acquire_lock
+# Another run may have passed this very code while this one waited.
+tree=$(worktree_tree)
+try_reuse
+
+# Old logs of failed runs: one day is enough.
+find "$base" -maxdepth 1 -type d -name 'run.*' -mtime +1 -exec rm -rf {} + 2>/dev/null || true
+logs=$(mktemp -d "$base/run.XXXXXX")
+summary="$logs/summary.tmp"
+: >"$summary"
 
 if [ "$fix" = 1 ]; then
   run "cargo-fmt" cargo fmt
@@ -108,20 +165,27 @@ else
   run "cargo-fmt" cargo fmt --check
 fi
 run "cargo-clippy" cargo clippy --all-targets -- -D warnings
+
+cores=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
+threads="${CHECK_TEST_THREADS:-$((cores / 2))}"
+[ "$threads" -ge 2 ] 2>/dev/null || threads=2
+
 # LC_ALL=C: some tests compare git's messages, which are translated otherwise.
 # A test that fails in the full run and passes alone is flaky (timing under
-# load): each failing test, up to 5, is re-run alone once.
+# load): each failing test, up to 5, is re-run alone once. More failures than
+# that is not flakiness: the run is not retried and says so, with the load.
 test_log="$logs/cargo-test.log"
-if env LC_ALL=C cargo test --no-fail-fast >"$test_log" 2>&1; then
+rerun_log="$logs/cargo-test-rerun.log"
+if env LC_ALL=C cargo test --no-fail-fast -- --test-threads="$threads" >"$test_log" 2>&1; then
   say "- PASS cargo-test"
 else
   failing=$(grep -E '^test .* \.\.\. FAILED$' "$test_log" | sed -E 's/^test (.*) \.\.\. FAILED$/\1/' | sort -u)
   count=$(printf '%s' "$failing" | grep -c . || true)
   still=""
-  : >"$logs/cargo-test-rerun.log"
+  : >"$rerun_log"
   if [ "$count" -ge 1 ] && [ "$count" -le 5 ]; then
     for name in $failing; do
-      if ! env LC_ALL=C cargo test --quiet -- --exact "$name" >>"$logs/cargo-test-rerun.log" 2>&1; then
+      if ! env LC_ALL=C cargo test --quiet -- --exact "$name" >>"$rerun_log" 2>&1; then
         still="$still $name"
       fi
     done
@@ -129,7 +193,14 @@ else
   if [ "$count" -ge 1 ] && [ "$count" -le 5 ] && [ -z "$still" ]; then
     say "- PASS cargo-test (flaky, failed in the full run and passed alone: $(printf '%s' "$failing" | paste -sd ',' - | sed 's/,/, /g'))"
   else
-    [ -n "$still" ] && detail="failing alone too:$still" || detail="$count failing test(s) or a build error"
+    if [ "$count" -eq 0 ]; then
+      detail="no failing test listed: a build error or a crash (log: $test_log)"
+    elif [ "$count" -gt 5 ]; then
+      load=$(uptime | sed -E 's/.*load averages?: *//')
+      detail="$count failing tests, too many to re-run alone (load average $load: is the machine busy outside check.sh?)"
+    else
+      detail="failing alone too:$still"
+    fi
     say "- FAIL cargo-test: $detail (log: $test_log)"
     failed=$((failed + 1))
     failures="$failures cargo-test"
@@ -166,12 +237,15 @@ done
 if [ "$failed" = 0 ] && [ -z "$pending" ]; then
   # Recorded as the code is after the run: `cargo fmt` may have reformatted it
   # and `cargo test` regenerated the bindings, and clippy and the tests ran on that.
-  { echo "web=$web"; cat "$summary"; } >"$passed_dir/$(worktree_tree)"
+  # Written aside then moved, so a reader never sees a half-written record.
+  { echo "web=$web"; cat "$summary"; } >"$logs/record.tmp"
+  mv "$logs/record.tmp" "$passed_dir/$(worktree_tree)"
   # Keep the 200 most recent records.
   ls -t "$passed_dir" | tail -n +201 | while read -r old; do rm -f "$passed_dir/$old"; done
 fi
 
 if [ "$failed" = 0 ]; then
+  all_pass=1
   echo "RESULT: all checks pass on $(where)"
   exit 0
 fi

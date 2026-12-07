@@ -10,7 +10,7 @@ Run, from the repository root, the command the step's prompt gives:
 
 ```
 .agents/skills/preflight/preflight.sh            # without the tests
-.agents/skills/preflight/preflight.sh --tests    # with the project checks on the base (reused when this code already passed)
+.agents/skills/preflight/preflight.sh --tests    # with the project checks on the base, skipped when the CI workflow (ci.yml) succeeded on HEAD
 ```
 
 The script prints one line per check (`- PASS <check>: <detail>` or

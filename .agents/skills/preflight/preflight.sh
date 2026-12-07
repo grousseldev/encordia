@@ -78,16 +78,30 @@ fi
 # Checks on the base, so that later failures are ours. check.sh answers at
 # once when this exact code already passed (an earlier preflight, a review).
 if [ "$run_tests" = 1 ]; then
-  log="${TMPDIR:-/tmp}/encordia-preflight-tests.log"
-  check="$(dirname "$0")/../project-checks/check.sh"
-  if "$check" --no-web >"$log" 2>&1; then
-    pass "checks" "$(grep '^RESULT:' "$log" | sed 's/^RESULT: //')"
-  else
-    fail "checks" "$(grep -E '^- FAIL|^RESULT:' "$log" | paste -sd ';' -) (log: $log)"
+  # When the CI workflow already succeeded on this exact commit, assume the
+  # tests are green and skip them. No run, a failed or unfinished run, or a
+  # gh error: run them here.
+  ci_ok=0
+  head_sha=$(git rev-parse HEAD)
+  if command -v gh >/dev/null 2>&1; then
+    ci_success=$(gh run list --workflow ci.yml --commit "$head_sha" --json conclusion \
+      --jq '[.[] | select(.conclusion == "success")] | length' 2>/dev/null || echo 0)
+    [ "${ci_success:-0}" -gt 0 ] 2>/dev/null && ci_ok=1
   fi
-  # cargo test regenerates the ts-rs bindings: stale ones show up as changes.
-  if [ -n "$(git status --porcelain -- web/src/bindings)" ]; then
-    fail "bindings" "cargo test changed web/src/bindings: the bindings on main are stale"
+  if [ "$ci_ok" = 1 ]; then
+    pass "checks" "skipped: CI succeeded on $(git rev-parse --short HEAD), tests assumed green"
+  else
+    log="${TMPDIR:-/tmp}/encordia-preflight-tests.log"
+    check="$(dirname "$0")/../project-checks/check.sh"
+    if "$check" --no-web >"$log" 2>&1; then
+      pass "checks" "no successful CI run on $(git rev-parse --short HEAD), ran locally: $(grep '^RESULT:' "$log" | sed 's/^RESULT: //')"
+    else
+      fail "checks" "$(grep -E '^- FAIL|^RESULT:' "$log" | paste -sd ';' -) (log: $log)"
+    fi
+    # cargo test regenerates the ts-rs bindings: stale ones show up as changes.
+    if [ -n "$(git status --porcelain -- web/src/bindings)" ]; then
+      fail "bindings" "cargo test changed web/src/bindings: the bindings on main are stale"
+    fi
   fi
 fi
 

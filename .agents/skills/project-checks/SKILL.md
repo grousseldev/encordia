@@ -26,7 +26,21 @@ force that choice.
 It prints one line per check (`- PASS`, `- FAIL`, `- SKIP`), then notes, the
 last 40 lines of each failing log, and `RESULT: … on <sha> (clean)` (or
 `+ uncommitted changes`). It exits `0` only when every check passes. Full
-logs are in `$TMPDIR/encordia-checks/<check>.log`.
+logs are in `$TMPDIR/encordia-checks/run.*/<check>.log` (one directory per
+run, its path is in the `FAIL` line; kept when a check fails, removed when
+all pass).
+
+Several runs can start at once (parallel Workflows): they take turns on one
+machine-wide lock, since the tests have time budgets that a loaded machine
+breaks. A run that waits prints `- NOTE waiting for another check.sh`, then
+looks again for a result recorded for its code while it waited. Waiting is
+not a failure: the script has no wait limit and keeps its exit code for the
+checks. While `RESULT` is missing, keep reading the output (loop above),
+never kill the script, never run it a second time, never start the checks
+by hand. More than 5 failing tests
+are not re-run alone: the `FAIL` line says so with the load average, which
+points at a busy machine rather than at the code. `CHECK_TEST_THREADS` sets
+the test threads (default: half the cores).
 
 A passing run records the exact code it checked (the git tree of the working
 tree, uncommitted changes included). Run again on the same code, in any
