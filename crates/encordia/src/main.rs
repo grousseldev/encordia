@@ -50,7 +50,7 @@ use tokio::sync::{broadcast, oneshot, watch as watch_channel};
 use tracing_subscriber::EnvFilter;
 
 /// The application directory name, under `<data dir>` (Archive, token,
-/// worktrees) and `<cache dir>` (price cache).
+/// worktrees, workflow-worktrees) and `<cache dir>` (Price table).
 const APP_DIR_NAME: &str = "encordia";
 
 /// Which tool's sessions encordia knows: the `--source` of `index` and
