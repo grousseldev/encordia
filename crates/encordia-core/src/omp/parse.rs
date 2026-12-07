@@ -6,6 +6,7 @@ use std::io::BufRead;
 use chrono::{DateTime, TimeDelta, Utc};
 
 use super::raw::{RawAssistantMessage, RawBlock, RawContent, RawLine, RawMessage};
+use crate::jsonl::read_jsonl;
 use crate::model::{
     Agent, LlmCallUsage, ParseIssue, RecordedCost, TimelineEntry, ToolCall, ToolResult, TurnFact,
     Usage,
@@ -22,36 +23,10 @@ pub struct ParsedFile {
 /// Reads a JSONL transcript. A broken line never stops the reading: it is
 /// recorded in `issues` and we move on.
 pub fn parse_lines(reader: impl BufRead, file_label: &str) -> ParsedFile {
-    let mut parsed = ParsedFile::default();
-    for (index, line) in reader.lines().enumerate() {
-        let line_no = index + 1;
-        let text = match line {
-            Ok(text) => text,
-            Err(err) => {
-                parsed
-                    .issues
-                    .push(issue(file_label, line_no, err.to_string()));
-                continue;
-            }
-        };
-        if text.trim().is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<RawLine>(&text) {
-            Ok(raw) => parsed.lines.push(raw),
-            Err(err) => parsed
-                .issues
-                .push(issue(file_label, line_no, err.to_string())),
-        }
-    }
-    parsed
-}
-
-fn issue(file: &str, line: usize, message: String) -> ParseIssue {
-    ParseIssue {
-        file: file.to_string(),
-        line,
-        message,
+    let read = read_jsonl::<RawLine>(reader.lines(), file_label);
+    ParsedFile {
+        lines: read.events.into_iter().map(|(_, line)| line).collect(),
+        issues: read.issues,
     }
 }
 
@@ -327,6 +302,23 @@ fn push_prompts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_utf8_is_an_issue_and_crlf_lines_are_read() {
+        let mut input = b"{\"type\":\"unknown_future\"}\r\n".to_vec();
+        input.extend_from_slice(b"\xff\xfe\n");
+        input.extend_from_slice(b"{\"type\":\"unknown_future\"}\r\n");
+
+        let parsed = parse_lines(input.as_slice(), "test.jsonl");
+
+        assert_eq!(parsed.lines.len(), 2);
+        assert_eq!(parsed.issues.len(), 1);
+        assert_eq!(parsed.issues[0].line, 2);
+        assert_eq!(
+            parsed.issues[0].message,
+            "stream did not contain valid UTF-8"
+        );
+    }
     use crate::model::AgentTurn;
 
     #[test]

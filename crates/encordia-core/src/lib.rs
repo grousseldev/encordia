@@ -29,6 +29,7 @@ pub mod diff;
 pub mod execution;
 pub mod firing;
 mod fs_util;
+mod jsonl;
 pub mod model;
 pub mod omp;
 pub mod opencode;
