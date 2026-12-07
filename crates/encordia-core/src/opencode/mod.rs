@@ -145,7 +145,7 @@ impl SourceAdapter for OpenCodeAdapter {
         for file in &files[1..] {
             let records = parse::parse_records(&file.content, &file.relative_path, &mut issues);
             let Some((_, RawRecord::Session(row))) = records.first() else {
-                issues.push(parse::issue(
+                issues.push(crate::jsonl::issue(
                     &file.relative_path,
                     1,
                     "the file does not start with a session row: its session is left out"

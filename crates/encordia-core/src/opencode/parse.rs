@@ -8,6 +8,7 @@ use super::raw::{
     RawAssistant, RawBlock, RawCompaction, RawIdle, RawMessage, RawModel, RawPrompt, RawRecord,
     RawShell, RawTokens, RawToolState,
 };
+use crate::jsonl::{issue, read_jsonl_byte_lines};
 use crate::model::{
     Agent, LlmCallUsage, ParseIssue, RecordedCost, TimelineEntry, ToolCall, ToolResult, TurnFact,
     Usage,
@@ -20,17 +21,9 @@ pub fn parse_records(
     file: &str,
     issues: &mut Vec<ParseIssue>,
 ) -> Vec<(usize, RawRecord)> {
-    let mut records = Vec::new();
-    for (index, line) in content.split(|byte| *byte == b'\n').enumerate() {
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        match serde_json::from_slice::<RawRecord>(line) {
-            Ok(record) => records.push((index + 1, record)),
-            Err(err) => issues.push(issue(file, index + 1, err.to_string())),
-        }
-    }
-    records
+    let read = read_jsonl_byte_lines::<RawRecord>(content, file);
+    issues.extend(read.issues);
+    read.events
 }
 
 /// The message's `data` read as `T`, or `None` with a `ParseIssue` at its
@@ -54,14 +47,6 @@ fn decode<T: serde::de::DeserializeOwned>(
             ));
             None
         }
-    }
-}
-
-pub(super) fn issue(file: &str, line: usize, message: String) -> ParseIssue {
-    ParseIssue {
-        file: file.to_string(),
-        line,
-        message,
     }
 }
 
