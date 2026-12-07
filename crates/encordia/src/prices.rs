@@ -150,7 +150,11 @@ pub fn write_cache(path: &Path, body: &str) -> Result<PriceTable> {
 /// standard cache directory (`dirs::cache_dir()` returns `None`, e.g. on
 /// an unsupported platform, or `$HOME` unset on Linux).
 pub fn cache_path() -> Option<PathBuf> {
-    Some(dirs::cache_dir()?.join("encordia").join(CACHE_FILE_NAME))
+    Some(
+        dirs::cache_dir()?
+            .join(crate::APP_DIR_NAME)
+            .join(CACHE_FILE_NAME),
+    )
 }
 
 /// Downloads the LiteLLM price table body, verbatim, with one blocking
