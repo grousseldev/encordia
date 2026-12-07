@@ -49,6 +49,10 @@ use encordia_core::source::UserDirs;
 use tokio::sync::{broadcast, oneshot, watch as watch_channel};
 use tracing_subscriber::EnvFilter;
 
+/// The application directory name, under `<data dir>` (Archive, token,
+/// worktrees) and `<cache dir>` (price cache).
+const APP_DIR_NAME: &str = "encordia";
+
 /// Which tool's sessions encordia knows: the `--source` of `index` and
 /// `serve`, the Source of a Terminal and the one an adapter is looked up
 /// by (ADR 0024, milestone 9b). OpenCode is run in a Terminal (milestone
@@ -331,7 +335,7 @@ fn resolve_db_path(db: Option<PathBuf>) -> Result<PathBuf> {
         None => {
             let data_dir = dirs::data_dir()
                 .context("no standard data directory on this system; pass --db <path>")?;
-            (data_dir.join("encordia").join("encordia.db"), true)
+            (data_dir.join(APP_DIR_NAME).join("encordia.db"), true)
         }
     };
     if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -520,7 +524,7 @@ async fn run_serve(
     let _archive_lock = lock_archive(&db_path)?;
     let encordia_dir = dirs::data_dir()
         .context("no standard data directory on this system")?
-        .join("encordia");
+        .join(APP_DIR_NAME);
     private_fs::ensure_private_dir(&encordia_dir)
         .with_context(|| format!("securing {}", encordia_dir.display()))?;
     let worktree_root = encordia_dir.join("worktrees");

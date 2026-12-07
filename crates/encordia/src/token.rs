@@ -14,7 +14,7 @@ const TOKEN_LEN: usize = 64;
 /// independent of `--db`.
 pub fn default_path() -> Result<PathBuf> {
     let data_dir = dirs::data_dir().context("no standard data directory on this system")?;
-    Ok(data_dir.join("encordia").join("token"))
+    Ok(data_dir.join(crate::APP_DIR_NAME).join("token"))
 }
 
 /// The token stored in `path`, created first (32 random bytes as 64
