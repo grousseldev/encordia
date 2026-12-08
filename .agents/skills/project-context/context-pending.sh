@@ -7,6 +7,10 @@
 #
 # The context is <main working tree>/.encordia/context (PROJECT_CONTEXT_DIR overrides).
 #
+# The CLI comes from "- CLI: gh|glab|none" in <context>/tools.md. Only gh is
+# queried; with glab, none, an unknown CLI or a missing tools.md, the missing
+# PRs are reported unavailable and only the state.md staleness is checked.
+#
 # Missing PRs: PRs merged since --since (default: the date of the oldest
 # entry) that neither an entry nor skipped.md references, as PR#<n> or as
 # issue#<k> for an issue the PR closes, with no no-context label, not by a bot,
@@ -65,39 +69,46 @@ if [ -z "$since" ]; then
   exit 2
 fi
 
-# A backslash inside a jq string literal starts an escape: double it.
-skip_re=${CONTEXT_SKIP_TITLE//\\/\\\\}
-
-referenced=$(cat "$entries_dir"/*.md "$ctx/skipped.md" 2>/dev/null | grep -oE '(PR|issue)#[0-9]+' | sort -u || true)
-
-# One line per candidate PR: its number, then the issues it closes.
-candidates=$(gh pr list --state merged --search "merged:>=$since" --limit 500 \
-  --json number,title,author,labels,closingIssuesReferences \
-  --jq ".[]
-    | select(.author.is_bot | not)
-    | select([.labels[].name] | index(\"no-context\") | not)
-    | select(.title | test(\"$skip_re\") | not)
-    | ([.number] + [.closingIssuesReferences[].number] | map(tostring) | join(\" \"))")
+cli=$(sed -n 's/^[-*][[:space:]]*CLI:[[:space:]]*\([A-Za-z]*\).*/\1/p' "$ctx/tools.md" 2>/dev/null | head -1 | tr 'A-Z' 'a-z')
+available=false
+if [ "$cli" = gh ] && command -v gh >/dev/null 2>&1; then
+  available=true
+fi
 
 missing=""
-while read -r n issues; do
-  [ -n "$n" ] || continue
-  covered=false
-  if printf '%s\n' "$referenced" | grep -qx "PR#$n"; then
-    covered=true
-  fi
-  for k in $issues; do
-    if printf '%s\n' "$referenced" | grep -qx "issue#$k"; then
+if $available; then
+  # A backslash inside a jq string literal starts an escape: double it.
+  skip_re=${CONTEXT_SKIP_TITLE//\\/\\\\}
+
+  referenced=$(cat "$entries_dir"/*.md "$ctx/skipped.md" 2>/dev/null | grep -oE '(PR|issue)#[0-9]+' | sort -u || true)
+
+  # One line per candidate PR: its number, then the issues it closes.
+  candidates=$(gh pr list --state merged --search "merged:>=$since" --limit 500 \
+    --json number,title,author,labels,closingIssuesReferences \
+    --jq ".[]
+      | select(.author.is_bot | not)
+      | select([.labels[].name] | index(\"no-context\") | not)
+      | select(.title | test(\"$skip_re\") | not)
+      | ([.number] + [.closingIssuesReferences[].number] | map(tostring) | join(\" \"))")
+
+  missing=""
+  while read -r n issues; do
+    [ -n "$n" ] || continue
+    covered=false
+    if printf '%s\n' "$referenced" | grep -qx "PR#$n"; then
       covered=true
     fi
-  done
-  if ! $covered; then
-    missing="$missing $n"
-  fi
-done <<EOF
-$candidates
-EOF
-missing=$(printf '%s\n' $missing | sort -n | tr '\n' ' ' | sed 's/ *$//')
+    for k in $issues; do
+      if printf '%s\n' "$referenced" | grep -qx "issue#$k"; then
+        covered=true
+      fi
+    done
+    if ! $covered; then
+      missing="$missing $n"
+    fi
+  done <<<"$candidates"
+  missing=$(printf '%s\n' $missing | sort -n | tr '\n' ' ' | sed 's/ *$//')
+fi
 
 new_count=0
 oldest=""
@@ -121,7 +132,11 @@ fi
 if ! $occurrence; then
   echo "context: $ctx"
   echo "since: $since"
-  echo "missing PRs: ${missing:-none}"
+  if $available; then
+    echo "missing PRs: ${missing:-none}"
+  else
+    echo "missing PRs: unavailable (CLI: ${cli:-none}; needs gh installed and "- CLI: gh" in tools.md)"
+  fi
   echo "entries not in state.md yet: $new_count (stale: $stale)"
   exit 0
 fi

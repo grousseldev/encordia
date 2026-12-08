@@ -14,6 +14,7 @@ directory at the root of its main working tree, excluded from git
 ├── README.md       the entry format
 ├── state.md        the summary to read first, regenerated from the entries
 ├── skipped.md      merged PRs deliberately left without an entry, one line each
+├── tools.md        the host, base URL, form of each kind of ref and CLI (gh, glab or none)
 └── entries/        one file per event: <YYYY-MM-DD>-<slug>.md
 ```
 
@@ -30,14 +31,25 @@ in a linked worktree, never `git add` it.
 
 The context keeps what git and the issue tracker do not say quickly: **why**
 a change was made and **what to watch out for** next time. Volatile data
-(open PRs, open issues, CI status) is never written down: ask `gh`.
+(open PRs, open issues, CI status) is never written down: ask the CLI named
+in `tools.md`.
 
 Scripts, next to this file, run from anywhere in the repository:
 
 ```
 <this skill's dir>/context-check.sh     # format check, exit 1 on a problem
-<this skill's dir>/context-pending.sh   # merged PRs with no entry, stale state.md
+<this skill's dir>/context-pending.sh   # merged PRs with no entry (gh only), stale state.md
 ```
+
+## Refs as links
+
+`$ctx/tools.md` says where the repository is hosted: base URL, form of each
+kind of ref, and the CLI (`gh`, `glab` or none). Read it before writing.
+In the body of an entry and in `state.md`, write each ref found in the text
+as a Markdown link built from `tools.md` (`[PR#123](<base>/pull/123)`); when
+`tools.md` has no form for a kind of ref, leave it plain text. `refs:` in the
+front matter stays a plain text list (`PR#123`), the scripts read it. Link
+the refs you write; never rewrite existing entries only to add links.
 
 ## Read
 
@@ -94,7 +106,9 @@ Run when asked to refresh, catch up or backfill, or by the
 `project-context-refresh` Encordia workflow.
 
 1. Run `context-pending.sh` (`--since <date>` for a backfill). It lists the
-   merged PRs with no entry and says whether `state.md` is behind.
+   merged PRs with no entry (only with `gh`; with `glab` or no CLI it says
+   they are unavailable, and you read `git log` and the tracker by hand) and
+   says whether `state.md` is behind.
 2. For each missing PR: `gh pr view <n> --json title,body,mergedAt,closingIssuesReferences,files`
    and its linked issue when the body is thin. Write one entry (dated the
    merge day, `refs` with `PR#<n>` and its issues), or, when it is trivial,
