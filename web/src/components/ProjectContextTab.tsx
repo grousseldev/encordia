@@ -1,0 +1,191 @@
+// The project page's Project context tab (milestone 13): `state.md` as
+// Markdown, a freshness line, the entries (newest first) with a kind filter,
+// an areas filter (AND), a text search and each entry opened as Markdown, and
+// `tools.md` in a collapsed section. Read only: the refresh is a Workflow run
+// from the Overview tab. The read belongs to the page around it
+// (`ProjectPage`); `null` is a first read not answered yet. The filtering is
+// `lib/projectContext`'s.
+
+import { useState } from 'react'
+import { Link } from 'react-router'
+import type { ProjectContext } from '../bindings/ProjectContext'
+import { projectPath } from '../lib/format'
+import {
+  distinctValues,
+  filterEntries,
+  freshnessLine,
+  NO_FILTERS,
+  type ContextFilters,
+} from '../lib/projectContext'
+import { MarkdownText } from './MarkdownText'
+
+const GUIDE_URL = 'https://github.com/grousseldev/encordia/blob/main/docs/guide.md#project-context'
+
+export interface ProjectContextTabProps {
+  /** The project's id: where the refresh message leads (its Overview). */
+  projectId: number
+  /** The Project context; `null` until the first read. */
+  context: ProjectContext | null
+  /** A message when the read failed, else `null`. */
+  error: string | null
+}
+
+export function ProjectContextTab({ projectId, context, error }: ProjectContextTabProps) {
+  const [filters, setFilters] = useState<ContextFilters>(NO_FILTERS)
+  const [openFile, setOpenFile] = useState<string | null>(null)
+
+  if (error !== null) return <p className="mt-6 text-danger">{error}</p>
+  if (context === null) return <p className="mt-6 text-muted">Loading the Project context…</p>
+  if (!context.installed) {
+    return (
+      <section className="mt-6">
+        <p className="text-muted">
+          This project has no Project context yet (no <code>.encordia/context/</code> directory).{' '}
+          <a href={GUIDE_URL} target="_blank" rel="noreferrer" className="underline">
+            Read how to set one up in the guide
+          </a>
+          .
+        </p>
+      </section>
+    )
+  }
+
+  const kinds = distinctValues(context.entries, (entry) => entry.kind)
+  const areas = distinctValues(context.entries, (entry) => entry.areas)
+  const shown = filterEntries(context.entries, filters)
+  const freshness = freshnessLine(context.freshness, new Date())
+  const toggleArea = (area: string) =>
+    setFilters((current) => ({
+      ...current,
+      areas: current.areas.includes(area)
+        ? current.areas.filter((name) => name !== area)
+        : [...current.areas, area],
+    }))
+
+  return (
+    <section className="mt-6">
+      <p className="text-sm text-muted">
+        <span title={freshness.title ?? undefined}>{freshness.text}</span>
+      </p>
+      <p className="mt-1 text-sm text-muted">
+        Run the dedicated workflow to trigger the refresh of the context (from the{' '}
+        <Link to={projectPath(projectId)} className="underline">
+          Overview
+        </Link>{' '}
+        tab).
+      </p>
+
+      <h2 className="mt-6 font-display text-lg font-semibold">State</h2>
+      {context.state === null ? (
+        <p className="mt-2 text-muted">No readable state.md.</p>
+      ) : (
+        <MarkdownText text={context.state} className="mt-2" />
+      )}
+
+      {context.tools !== null && (
+        <details className="mt-6">
+          <summary className="cursor-pointer font-display text-lg font-semibold">Tools</summary>
+          <MarkdownText text={context.tools} className="mt-2" />
+        </details>
+      )}
+
+      <h2 className="mt-6 font-display text-lg font-semibold">Entries</h2>
+      {context.entries.length === 0 ? (
+        <p className="mt-2 text-muted">No entry yet.</p>
+      ) : (
+        <>
+          <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
+            <label className="flex items-center gap-2">
+              Kind
+              <select
+                value={filters.kind ?? ''}
+                onChange={(event) =>
+                  setFilters({ ...filters, kind: event.target.value === '' ? null : event.target.value })
+                }
+                className="rounded border border-border bg-surface px-2 py-1"
+              >
+                <option value="">All</option>
+                {kinds.map((kind) => (
+                  <option key={kind} value={kind}>
+                    {kind}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <input
+              type="search"
+              aria-label="Search entries"
+              placeholder="Search title and body"
+              value={filters.search}
+              onChange={(event) => setFilters({ ...filters, search: event.target.value })}
+              className="rounded border border-border bg-surface px-2 py-1"
+            />
+          </div>
+          {areas.length > 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-sm" role="group" aria-label="Areas">
+              <span>Areas</span>
+              {areas.map((area) => (
+                <button
+                  key={area}
+                  type="button"
+                  aria-pressed={filters.areas.includes(area)}
+                  onClick={() => toggleArea(area)}
+                  className={`rounded border px-2 py-0.5 ${
+                    filters.areas.includes(area)
+                      ? 'border-accent-from bg-surface-2 text-text'
+                      : 'border-border text-muted hover:text-text'
+                  }`}
+                >
+                  {area}
+                </button>
+              ))}
+            </div>
+          )}
+          {shown.length === 0 ? (
+            <p className="mt-4 text-muted">No entry matches these filters.</p>
+          ) : (
+            <ul className="mt-4 divide-y divide-border rounded border border-border">
+              {shown.map((entry) => (
+                <li key={entry.file_name} className="p-3">
+                  <button
+                    type="button"
+                    aria-expanded={openFile === entry.file_name}
+                    onClick={() => setOpenFile(openFile === entry.file_name ? null : entry.file_name)}
+                    className="flex w-full flex-wrap items-baseline gap-x-3 gap-y-1 text-left"
+                  >
+                    <span className="text-sm text-muted">{entry.date ?? '?'}</span>
+                    {entry.kind !== null && (
+                      <span className="rounded bg-surface-2 px-1.5 text-xs">{entry.kind}</span>
+                    )}
+                    <span className="font-medium">{entry.title}</span>
+                    {entry.areas.length > 0 && (
+                      <span className="text-xs text-muted">{entry.areas.join(', ')}</span>
+                    )}
+                    {!entry.front_matter && (
+                      <span className="rounded border border-border px-1.5 text-xs text-muted">
+                        no front matter
+                      </span>
+                    )}
+                    {entry.too_large && (
+                      <span className="rounded border border-border px-1.5 text-xs text-muted">
+                        too large
+                      </span>
+                    )}
+                  </button>
+                  {openFile === entry.file_name &&
+                    (entry.too_large ? (
+                      <p className="mt-2 text-sm text-muted">
+                        This file is too large: it was not read.
+                      </p>
+                    ) : (
+                      <MarkdownText text={entry.body} className="mt-3" />
+                    ))}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </section>
+  )
+}

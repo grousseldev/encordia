@@ -16,6 +16,7 @@ import type { WorkflowChange } from '../bindings/WorkflowChange'
 import {
   ACTIVITY_KEY_ROOT,
   HOME_KEY_ROOT,
+  PROJECT_CONTEXT_KEY_ROOT,
   PROJECT_STATS_KEY_ROOT,
   REPOSITORY_KEY_ROOT,
   START_POINTS_KEY_ROOT,
@@ -159,6 +160,16 @@ export function queryKeysForEvent(
         // cleaned, changes what they list. Read only while the box is open.
         keys.push(projectKeys.startPoints(repositoryId))
       }
+      // The Project context tab (milestone 13): a Workflow's work may have
+      // written entries and moves "Workflows done since"; a session or a
+      // Terminal change moves neither.
+      if (
+        event.type === 'resync' ||
+        event.type === 'reconnect' ||
+        (event.type === 'workflow-change' && event.change.project_id === repositoryId)
+      ) {
+        keys.push(projectKeys.context(repositoryId))
+      }
       // The Stats tab's cost over time (milestone 7c): a new LLM call is a
       // `session-change`, a Workflow's own work a `workflow-change` of the
       // project; a Terminal change moves no cost.
@@ -233,6 +244,7 @@ export function invalidateForEvent(
       queryKey[0] === REPOSITORY_KEY_ROOT ||
       queryKey[0] === START_POINTS_KEY_ROOT ||
       queryKey[0] === PROJECT_STATS_KEY_ROOT ||
+      queryKey[0] === PROJECT_CONTEXT_KEY_ROOT ||
       queryKey[0] === ACTIVITY_KEY_ROOT ||
       queryKey[0] === TEMPLATE_WORKFLOWS_KEY_ROOT ||
       queryKey[0] === HOME_KEY_ROOT ||

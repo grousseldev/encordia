@@ -23,6 +23,7 @@ import { CostText } from './CostText'
 import { NewSessionForm } from './NewSessionForm'
 import { ProjectTemplates } from './ProjectTemplates'
 import { ProjectRepository, type ProjectRepositoryState } from './ProjectRepository'
+import { ProjectContextTab, type ProjectContextTabProps } from './ProjectContextTab'
 import { ProjectStatsTab, type ProjectStatsTabProps } from './ProjectStatsTab'
 import { PROJECT_TABS, type ProjectTab } from '../lib/projectTab'
 import { RunWorkflowDialog } from './RunWorkflowDialog'
@@ -129,6 +130,7 @@ export interface ProjectViewProps {
   tab: ProjectTab
   onTab: (tab: ProjectTab) => void
   stats: Omit<ProjectStatsTabProps, 'projectId'>
+  context: Omit<ProjectContextTabProps, 'projectId'>
 }
 
 export function ProjectView({
@@ -149,6 +151,7 @@ export function ProjectView({
   tab,
   onTab,
   stats,
+  context,
 }: ProjectViewProps) {
   const { project, sessions } = detail
   const count = project.session_count
@@ -211,6 +214,8 @@ export function ProjectView({
         )
       ) : tab === 'stats' ? (
         <ProjectStatsTab {...stats} projectId={project.id} />
+      ) : tab === 'context' ? (
+        <ProjectContextTab {...context} projectId={project.id} />
       ) : tab === 'workflows' ? (
         project.root !== null && <ProjectWorkflows workflows={workflows} />
       ) : (

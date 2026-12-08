@@ -28,6 +28,7 @@ import {
   launchTerminal,
   launchWorkflow,
   projectKeys,
+  projectContextQuery,
   projectStatsQuery,
   sessionKeys,
   setProjectHidden,
@@ -173,6 +174,8 @@ export function ProjectPage() {
   // The project's cost over time, read only while its tab is on screen and
   // kept live by `live.ts` (a read in flight is neither cancelled nor doubled).
   const stats = useQuery(projectStatsQuery(id ?? 0, id !== null && tab === 'stats'))
+  // The Project context, read only while its tab is on screen.
+  const context = useQuery(projectContextQuery(id ?? 0, id !== null && tab === 'context'))
 
   useDocumentTitle([data?.found ? formatProject(data.detail.project.root) : null])
 
@@ -292,6 +295,10 @@ export function ProjectPage() {
       stats={{
         stats: stats.data ?? null,
         error: stats.error ? `Could not read the stats: ${stats.error.message}` : null,
+      }}
+      context={{
+        context: context.data ?? null,
+        error: context.error ? `Could not read the Project context: ${context.error.message}` : null,
       }}
     />
   )
