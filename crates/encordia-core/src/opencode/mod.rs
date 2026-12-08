@@ -26,6 +26,7 @@ mod store;
 
 use std::path::{Path, PathBuf};
 
+use crate::jsonl::issue;
 use crate::model::{Session, SourceKind};
 use crate::source::{
     DiscoveredSession, FileFingerprint, FileKind, SessionFile, SessionRead, SourceAdapter,
@@ -145,7 +146,7 @@ impl SourceAdapter for OpenCodeAdapter {
         for file in &files[1..] {
             let records = parse::parse_records(&file.content, &file.relative_path, &mut issues);
             let Some((_, RawRecord::Session(row))) = records.first() else {
-                issues.push(crate::jsonl::issue(
+                issues.push(issue(
                     &file.relative_path,
                     1,
                     "the file does not start with a session row: its session is left out"
