@@ -53,39 +53,17 @@ pub struct ContextFreshness {
 
 /// The entry of a file over the size limit: nothing of it is read.
 pub fn too_large_entry(file_name: &str) -> ContextEntry {
-    ContextEntry {
-        file_name: file_name.to_string(),
-        title: title_from_file_name(file_name),
-        date: date_from_file_name(file_name),
-        kind: None,
-        milestone: None,
-        refs: Vec::new(),
-        areas: Vec::new(),
-        body: String::new(),
-        front_matter: false,
-        too_large: true,
-    }
+    bare_entry(file_name, String::new(), true)
 }
 
 /// Parses one entry. Never fails: no or unreadable front matter gives an
 /// entry with `front_matter: false`, titled by its file name without its date
 /// prefix and extension.
 pub fn parse_entry(file_name: &str, text: &str) -> ContextEntry {
-    let file_date = date_from_file_name(file_name);
     let Some((front, body)) = split_front_matter(text) else {
-        return ContextEntry {
-            file_name: file_name.to_string(),
-            title: title_from_file_name(file_name),
-            date: file_date,
-            kind: None,
-            milestone: None,
-            refs: Vec::new(),
-            areas: Vec::new(),
-            body: text.to_string(),
-            front_matter: false,
-            too_large: false,
-        };
+        return bare_entry(file_name, text.to_string(), false);
     };
+    let file_date = date_from_file_name(file_name);
     let title = body
         .lines()
         .map(str::trim)
@@ -106,6 +84,21 @@ pub fn parse_entry(file_name: &str, text: &str) -> ContextEntry {
         body: body.to_string(),
         front_matter: true,
         too_large: false,
+    }
+}
+
+fn bare_entry(file_name: &str, body: String, too_large: bool) -> ContextEntry {
+    ContextEntry {
+        file_name: file_name.to_string(),
+        title: title_from_file_name(file_name),
+        date: date_from_file_name(file_name),
+        kind: None,
+        milestone: None,
+        refs: Vec::new(),
+        areas: Vec::new(),
+        body,
+        front_matter: false,
+        too_large,
     }
 }
 
