@@ -55,7 +55,7 @@ pub struct ContextFreshness {
 pub fn too_large_entry(file_name: &str) -> ContextEntry {
     ContextEntry {
         file_name: file_name.to_string(),
-        title: file_name.to_string(),
+        title: title_from_file_name(file_name),
         date: date_from_file_name(file_name),
         kind: None,
         milestone: None,
@@ -68,13 +68,14 @@ pub fn too_large_entry(file_name: &str) -> ContextEntry {
 }
 
 /// Parses one entry. Never fails: no or unreadable front matter gives an
-/// entry with `front_matter: false`, titled by its file name.
+/// entry with `front_matter: false`, titled by its file name without its date
+/// prefix and extension.
 pub fn parse_entry(file_name: &str, text: &str) -> ContextEntry {
     let file_date = date_from_file_name(file_name);
     let Some((front, body)) = split_front_matter(text) else {
         return ContextEntry {
             file_name: file_name.to_string(),
-            title: file_name.to_string(),
+            title: title_from_file_name(file_name),
             date: file_date,
             kind: None,
             milestone: None,

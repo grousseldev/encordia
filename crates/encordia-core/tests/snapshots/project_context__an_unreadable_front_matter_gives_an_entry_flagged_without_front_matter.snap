@@ -3,7 +3,7 @@ source: crates/encordia-core/tests/project_context.rs
 expression: "entries(\"unreadable\")"
 ---
 - file_name: 2026-03-03-broken.md
-  title: 2026-03-03-broken.md
+  title: broken
   date: 2026-03-03
   kind: ~
   milestone: ~

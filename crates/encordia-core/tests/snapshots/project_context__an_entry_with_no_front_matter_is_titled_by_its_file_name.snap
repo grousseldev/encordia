@@ -3,7 +3,7 @@ source: crates/encordia-core/tests/project_context.rs
 expression: "entries(\"no-front-matter\")"
 ---
 - file_name: 2026-03-02-loose-notes.md
-  title: 2026-03-02-loose-notes.md
+  title: loose-notes
   date: 2026-03-02
   kind: ~
   milestone: ~
