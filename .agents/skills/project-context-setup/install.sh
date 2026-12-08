@@ -15,8 +15,9 @@
 #       the local project-context-refresh template and trigger, excluded the
 #       same way, and reports the old journal-refresh files and exclude lines.
 #
-# tools.md (.encordia/context/tools.md) is written from the git remotes: base
-# URL, form of each kind of ref, CLI. An existing one is kept.
+# tools.md (.encordia/context/tools.md) is written from the git remotes and the
+# repository: base URL, form of each kind of ref, CLI, ADR directory, issue
+# tracker, docs. An existing one is kept.
 #
 # Prints one line per action: "created", "moved", "replaced", "kept (exists)",
 # "linked", "excluded", "ok" or "todo".
@@ -155,7 +156,8 @@ replace_exclude() {
 
 # write_tools: writes .encordia/context/tools.md from the origin remote (or the
 # first one), unless it exists. Free Markdown: the host, the base URL, the form
-# of each kind of ref and the CLI (gh, glab or none).
+# of each kind of ref, the CLI (gh, glab or none), the ADR directory, the issue
+# tracker and the docs found.
 write_tools() {
   local dest="$root/.encordia/context/tools.md" remote url host path base="" cli="none" kind="none"
   if [ -e "$dest" ]; then
@@ -183,6 +185,10 @@ write_tools() {
   local adr="" d
   for d in docs/adr doc/adr adr docs/decisions; do
     if [ -d "$root/$d" ]; then adr="$d"; break; fi
+  done
+  local docs=""
+  for d in docs doc CONTEXT.md README.md; do
+    if [ -e "$root/$d" ]; then docs="${docs:+$docs, }\`$d\`"; fi
   done
   mkdir -p "$(dirname "$dest")"
   {
@@ -221,6 +227,16 @@ write_tools() {
       echo "- ADR: files in \`$adr/\`, ADR-0007 stays plain text"
     else
       echo "- ADR: none found, ADR-0007 stays plain text"
+    fi
+    case "$kind" in
+      GitHub) echo "- Issue tracker: GitHub issues (assumed to be the host's tracker: edit this line if the project uses another one)" ;;
+      GitLab) echo "- Issue tracker: GitLab issues (assumed to be the host's tracker: edit this line if the project uses another one)" ;;
+      *) echo "- Issue tracker: none detected" ;;
+    esac
+    if [ -n "$docs" ]; then
+      echo "- Docs: $docs"
+    else
+      echo "- Docs: none detected"
     fi
   } >"$dest"
   echo "created .encordia/context/tools.md ($kind, CLI $cli)"
