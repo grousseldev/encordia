@@ -293,3 +293,27 @@ fn call_of(raw: &RawUsage, at: Option<DateTime<Utc>>) -> LlmCallUsage {
         recorded_cost: None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_utf8_is_an_issue_and_crlf_lines_keep_their_line_numbers() {
+        let mut input = b"{\"type\":\"user.message\",\"data\":{\"content\":\"hi\"}}\r\n".to_vec();
+        input.extend_from_slice(b"\xff\xfe\n");
+        input.extend_from_slice(b"{\"type\":\"user.message\",\"data\":{\"content\":\"hi\"}}\r\n");
+
+        let parsed = parse_lines(&input, "test.jsonl");
+
+        assert_eq!(parsed.events.len(), 2);
+        assert_eq!(parsed.events[0].line, 1);
+        assert_eq!(parsed.events[1].line, 3);
+        assert_eq!(parsed.issues.len(), 1);
+        assert_eq!(parsed.issues[0].line, 2);
+        assert_eq!(
+            parsed.issues[0].message,
+            "invalid utf-8 sequence of 1 bytes from index 0"
+        );
+    }
+}
