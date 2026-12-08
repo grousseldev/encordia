@@ -367,13 +367,24 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `200` otherwise, a hidden project included; `500` when the Archive cannot be
   read; only reads, with the same token, `Origin` and `Host` guard). The
   project page
-  has the tabs "Overview" (the default), "Workflows", "Stats" and "Sessions"
-  (`?tab=workflows|stats|sessions`, an unknown value is Overview; spec #236,
+  has the tabs "Overview" (the default), "Workflows", "Stats", "Sessions"
+  and "Project context" (`?tab=workflows|stats|sessions|context`, an unknown value is Overview; spec #236,
   web only; "No project" has no tabs and shows its sessions table directly,
   whatever `?tab=` says; the header strip of the session count, last activity
   and cost stays above the tabs). Overview shows Repository, Terminals (with
   "New session") and Templates (with the Run box), Workflows the project's
-  Workflows (`ProjectWorkflows`), Sessions its sessions table. Each template
+  Workflows (`ProjectWorkflows`), Sessions its sessions table, Project context
+  (milestone 13b, `ProjectContextTab`, read only: `projectKeys.context`, read
+  only while the tab is shown, refetched on window focus and invalidated by a
+  `workflow-change` of the project, `resync` and reconnection) a freshness
+  line (generated time relative, exact on hover, "N Workflows done since", or
+  unknown), a message pointing at the Overview tab to run the refresh Workflow
+  (no refresh button), `state.md` as Markdown, `tools.md` in a collapsed
+  "Tools" section and the entries newest first with a `kind` filter, an
+  `areas` filter (AND), a text search over title and body, a "no front
+  matter" / "too large" badge and each entry opened as Markdown; with
+  `installed: false`, an empty state linking to the guide's Project context
+  section. Each template
   row of Overview has an "In progress (N)" button before "Run": N counts the
   project's Workflows recorded under exactly that template name that are
   `running`, `waiting` or `stopped` (`inProgressWorkflows`; `failed`,

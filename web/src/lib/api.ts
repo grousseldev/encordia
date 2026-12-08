@@ -10,6 +10,7 @@ import type { Activity } from '../bindings/Activity'
 import type { DirectoryDiff } from '../bindings/DirectoryDiff'
 import type { DirectoryDiffBase } from '../bindings/DirectoryDiffBase'
 import type { InProgressWorkflowRow } from '../bindings/InProgressWorkflowRow'
+import type { ProjectContext } from '../bindings/ProjectContext'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { ProjectRow } from '../bindings/ProjectRow'
 import type { ProjectStats } from '../bindings/ProjectStats'
@@ -67,6 +68,11 @@ export const START_POINTS_KEY_ROOT = 'project-start-points'
  * recognises a project's Stats query by, to refresh it without cancelling
  * a read in flight, as the Repository status's. */
 export const PROJECT_STATS_KEY_ROOT = 'project-stats'
+
+/** The first element of every `projectKeys.context` key: what `live.ts`
+ * recognises a project's Project context query by, to refresh it without
+ * cancelling a read in flight, as the Stats'. */
+export const PROJECT_CONTEXT_KEY_ROOT = 'project-context'
 
 /** The first element of every `activityKeys.period` key: what `live.ts`
  * recognises the Home's Activity query by, to refresh it without cancelling
@@ -134,6 +140,9 @@ export const projectKeys = {
    * Repository status's. `projectId` is the numeric project id (`none` has
    * no Stats tab). */
   stats: (projectId: number) => [PROJECT_STATS_KEY_ROOT, projectId] as const,
+  /** A project's Project context tab (milestone 13), under its own root as
+   * the Stats'. `projectId` is the numeric project id. */
+  context: (projectId: number) => [PROJECT_CONTEXT_KEY_ROOT, projectId] as const,
 }
 
 /** Template queries (milestone 5, spec #87), under their own root so no
@@ -523,6 +532,30 @@ export function projectStatsQuery(projectId: number, enabled = true) {
     queryKey: projectKeys.stats(projectId),
     queryFn: () => fetchProjectStats(projectId),
     enabled,
+  }
+}
+
+/** `GET /api/projects/{project_id}/context`: the Project context read from
+ * the project's `.encordia/context/` now, never written. */
+export async function fetchProjectContext(projectId: number): Promise<ProjectContext> {
+  const url = `/api/projects/${projectId}/context`
+  const response = await apiFetch(url)
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as ProjectContext
+}
+
+/** The Project context query of a project page: read only while its tab is
+ * on screen (`enabled`), refetched when the window gets the focus back (a
+ * file edited in an IDE sends no event) and by `live.ts` on a
+ * `workflow-change` of the project, without cancelling a read in flight. */
+export function projectContextQuery(projectId: number, enabled = true) {
+  return {
+    queryKey: projectKeys.context(projectId),
+    queryFn: () => fetchProjectContext(projectId),
+    enabled,
+    refetchOnWindowFocus: true,
   }
 }
 

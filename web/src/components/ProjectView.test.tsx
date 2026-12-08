@@ -78,6 +78,7 @@ function render(
         tab={tab}
         onTab={() => {}}
         stats={{ stats: { cost_points: [], time_points: [], templates: [] }, error: null }}
+        context={{ context: null, error: null }}
       />
     </MemoryRouter>,
   )
@@ -88,21 +89,22 @@ describe('ProjectView tabs', () => {
   const workflows = [workflowRow({ id: 9, name: 'Release 1.2' })]
   const renderTab = (tab: ProjectTab) => render(project, [], [templateRow()], workflows, {}, tab)
 
-  it('offers Overview, Workflows, Stats and Sessions in that order, Overview on screen by default', () => {
+  it('offers Overview, Workflows, Stats, Sessions and Project context in that order, Overview on screen by default', () => {
     const markup = render(project)
 
     expect(markup).toMatch(/aria-selected="true"[^>]*>Overview</)
     expect(markup).toMatch(/aria-selected="false"[^>]*>Workflows</)
     expect(markup).toMatch(/aria-selected="false"[^>]*>Stats</)
     expect(markup).toMatch(/aria-selected="false"[^>]*>Sessions</)
-    const labels = ['>Overview<', '>Workflows<', '>Stats<', '>Sessions<'].map((label) =>
+    expect(markup).toMatch(/aria-selected="false"[^>]*>Project context</)
+    const labels = ['>Overview<', '>Workflows<', '>Stats<', '>Sessions<', '>Project context<'].map((label) =>
       markup.indexOf(label),
     )
     expect(labels).toEqual([...labels].sort((a, b) => a - b))
   })
 
   it('keeps the header strip above every tab', () => {
-    for (const tab of ['overview', 'workflows', 'sessions', 'stats'] as const) {
+    for (const tab of ['overview', 'workflows', 'sessions', 'stats', 'context'] as const) {
       expect(renderTab(tab)).toContain('Last activity')
     }
   })
@@ -147,7 +149,7 @@ describe('ProjectView tabs', () => {
   })
 
   it('gives "No project" no tabs at all, and its sessions table whatever the tab says', () => {
-    for (const tab of ['overview', 'workflows', 'sessions', 'stats'] as const) {
+    for (const tab of ['overview', 'workflows', 'sessions', 'stats', 'context'] as const) {
       const markup = render(
         {
           project: projectRow({ id: null, root: null }),

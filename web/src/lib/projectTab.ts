@@ -1,11 +1,12 @@
 // The tabs of a project page and the `?tab=` value that names one (milestone
 // 7c, spec #214; the four tabs, spec #236): "Overview" (Repository, Terminals,
 // Templates) is the default, "Workflows" lists the project's Workflows,
-// "Stats" shows its cost over time and "Sessions" its sessions table. The
+// "Stats" shows its cost over time, "Sessions" its sessions table and
+// "Project context" (milestone 13) its `.encordia/context/`. The
 // page reads the URL with `projectTab`, the view draws its tab bar from
 // `PROJECT_TABS`.
 
-export type ProjectTab = 'overview' | 'workflows' | 'sessions' | 'stats'
+export type ProjectTab = 'overview' | 'workflows' | 'sessions' | 'stats' | 'context'
 
 /** Each tab and its label, in tab bar order. */
 export const PROJECT_TABS: [ProjectTab, string][] = [
@@ -13,6 +14,7 @@ export const PROJECT_TABS: [ProjectTab, string][] = [
   ['workflows', 'Workflows'],
   ['stats', 'Stats'],
   ['sessions', 'Sessions'],
+  ['context', 'Project context'],
 ]
 
 /** The tab a `?tab=` value names. Any other value (none included) is

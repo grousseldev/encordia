@@ -1,0 +1,128 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { ContextEntry } from '../bindings/ContextEntry'
+import type { ProjectContext } from '../bindings/ProjectContext'
+import { ProjectContextTab } from './ProjectContextTab'
+
+const entry = (over: Partial<ContextEntry>): ContextEntry => ({
+  file_name: '2026-03-01-x.md',
+  title: 'X',
+  date: '2026-03-01',
+  kind: 'change',
+  milestone: null,
+  refs: [],
+  areas: [],
+  body: 'Body of X',
+  front_matter: true,
+  too_large: false,
+  ...over,
+})
+
+const CONTEXT: ProjectContext = {
+  installed: true,
+  state: '# Current state\n\nAll **good**.',
+  tools: 'Use `cargo test`.',
+  entries: [
+    entry({ file_name: 'a.md', title: 'Parser rewrite', kind: 'change', areas: ['core', 'web'], body: 'Rewrote the parser' }),
+    entry({ file_name: 'b.md', title: 'Read only API', kind: 'adr', areas: ['api'], body: 'Decided: no writes' }),
+    entry({ file_name: 'c.md', title: 'Loose notes', kind: null, front_matter: false, body: 'raw notes' }),
+  ],
+  freshness: { generated: new Date(Date.now() - 3 * 3600 * 1000).toISOString(), workflows_done_since: 2 },
+}
+
+function renderTab(context: ProjectContext | null) {
+  render(
+    <MemoryRouter>
+      <ProjectContextTab projectId={4} context={context} error={null} />
+    </MemoryRouter>,
+  )
+}
+
+const listed = () => screen.queryAllByRole('listitem').map((item) => item.textContent ?? '')
+
+afterEach(cleanup)
+
+describe('the Project context tab', () => {
+  it('renders state.md as Markdown and keeps Tools collapsed', () => {
+    renderTab(CONTEXT)
+
+    expect(screen.getByText('good').tagName).toBe('STRONG')
+    const tools = screen.getByText('Tools').closest('details')
+    expect(tools?.open).toBe(false)
+  })
+
+  it('lists the entries with their kind, areas and a badge when there is no front matter', () => {
+    renderTab(CONTEXT)
+
+    expect(listed()).toHaveLength(3)
+    expect(screen.getByText('core, web')).toBeTruthy()
+    expect(screen.getAllByText('no front matter')).toHaveLength(1)
+  })
+
+  it('filters by kind', () => {
+    renderTab(CONTEXT)
+
+    fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'adr' } })
+
+    expect(listed()).toHaveLength(1)
+    expect(listed()[0]).toContain('Read only API')
+  })
+
+  it('combines the areas filter with AND', () => {
+    renderTab(CONTEXT)
+
+    fireEvent.click(screen.getByRole('button', { name: 'core' }))
+    expect(listed()).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'api' }))
+    expect(screen.getByText('No entry matches these filters.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'core' }))
+    expect(listed()[0]).toContain('Read only API')
+  })
+
+  it('searches the title and the body', () => {
+    renderTab(CONTEXT)
+    const search = screen.getByLabelText('Search entries')
+
+    fireEvent.change(search, { target: { value: 'NO WRITES' } })
+    expect(listed()).toHaveLength(1)
+    expect(listed()[0]).toContain('Read only API')
+    fireEvent.change(search, { target: { value: 'parser' } })
+    expect(listed()[0]).toContain('Parser rewrite')
+  })
+
+  it('opens an entry with its body rendered as Markdown', () => {
+    renderTab(CONTEXT)
+    expect(screen.queryByText('Rewrote the parser')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Parser rewrite/ }))
+    expect(screen.getByText('Rewrote the parser')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Parser rewrite/ }))
+    expect(screen.queryByText('Rewrote the parser')).toBeNull()
+  })
+
+  it('shows the freshness line, and links the refresh message to the Overview tab', () => {
+    renderTab(CONTEXT)
+
+    const line = screen.getByText('Generated 3 hours ago · 2 Workflows done since')
+    expect(line.getAttribute('title')).not.toBeNull()
+    expect(screen.getByText(/Run the dedicated workflow to trigger the refresh of the context/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Overview' }).getAttribute('href')).toBe('/projects/4')
+    expect(screen.queryByRole('button', { name: /refresh/i })).toBeNull()
+  })
+
+  it('says the freshness is unknown when state.md has no generated time', () => {
+    renderTab({ ...CONTEXT, freshness: { generated: null, workflows_done_since: null } })
+
+    expect(screen.getByText(/Freshness unknown/)).toBeTruthy()
+  })
+
+  it('shows an empty state linking to the guide when no context is installed', () => {
+    renderTab({ ...CONTEXT, installed: false, state: null, tools: null, entries: [] })
+
+    const link = screen.getByRole('link', { name: /guide/ })
+    expect(link.getAttribute('href')).toContain('docs/guide.md#project-context')
+    expect(screen.queryByText('Entries')).toBeNull()
+  })
+})

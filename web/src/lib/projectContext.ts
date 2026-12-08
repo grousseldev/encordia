@@ -1,0 +1,84 @@
+// What the Project context tab does with the entries it was given (milestone
+// 13): the values its filters offer, the filtering itself and the freshness
+// line. The server reads the files; every choice here is made in the browser.
+
+import type { ContextEntry } from '../bindings/ContextEntry'
+import type { ContextFreshness } from '../bindings/ContextFreshness'
+import { plural } from './format'
+
+export interface ContextFilters {
+  /** One `kind`, or `null` for every kind. */
+  kind: string | null
+  /** Areas an entry must all list (AND). */
+  areas: string[]
+  /** Text looked for, case-insensitively, in the title and the body. */
+  search: string
+}
+
+export const NO_FILTERS: ContextFilters = { kind: null, areas: [], search: '' }
+
+/** The distinct values, sorted, that `pick` reads from the entries. */
+export function distinctValues(
+  entries: ContextEntry[],
+  pick: (entry: ContextEntry) => string | null | string[],
+): string[] {
+  const values = new Set<string>()
+  for (const entry of entries) {
+    const picked = pick(entry)
+    if (Array.isArray(picked)) picked.forEach((value) => values.add(value))
+    else if (picked !== null) values.add(picked)
+  }
+  return [...values].sort()
+}
+
+/** The entries that pass every filter, in their given order (newest first). */
+export function filterEntries(entries: ContextEntry[], filters: ContextFilters): ContextEntry[] {
+  const needle = filters.search.trim().toLowerCase()
+  return entries.filter(
+    (entry) =>
+      (filters.kind === null || entry.kind === filters.kind) &&
+      filters.areas.every((area) => entry.areas.includes(area)) &&
+      (needle === '' ||
+        entry.title.toLowerCase().includes(needle) ||
+        entry.body.toLowerCase().includes(needle)),
+  )
+}
+
+/** `3 minutes ago`, `2 days ago`; `just now` under a minute. `null` when the
+ * instant is not a date. */
+export function relativeTime(instant: string, now: Date): string | null {
+  const then = new Date(instant).getTime()
+  if (Number.isNaN(then)) return null
+  const seconds = Math.max(0, Math.round((now.getTime() - then) / 1000))
+  if (seconds < 60) return 'just now'
+  const units: [number, string][] = [
+    [60 * 60 * 24 * 365, 'year'],
+    [60 * 60 * 24 * 30, 'month'],
+    [60 * 60 * 24, 'day'],
+    [60 * 60, 'hour'],
+    [60, 'minute'],
+  ]
+  for (const [size, name] of units) {
+    if (seconds >= size) return `${plural(Math.floor(seconds / size), name)} ago`
+  }
+  return 'just now'
+}
+
+/** The freshness line of `state.md`: when it was generated (relative; the
+ * exact time is `title`) and how many Workflows are done since, or that both
+ * are unknown. */
+export function freshnessLine(
+  freshness: ContextFreshness,
+  now: Date,
+): { text: string; title: string | null } {
+  const relative = freshness.generated === null ? null : relativeTime(freshness.generated, now)
+  if (freshness.generated === null || relative === null) {
+    return { text: 'Freshness unknown: state.md has no generated time.', title: null }
+  }
+  const since = freshness.workflows_done_since
+  const done = since === null ? '' : ` · ${since} Workflow${since === 1 ? '' : 's'} done since`
+  return {
+    text: `Generated ${relative}${done}`,
+    title: new Date(freshness.generated).toLocaleString(),
+  }
+}

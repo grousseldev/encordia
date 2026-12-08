@@ -274,6 +274,24 @@ describe('queryKeysForEvent', () => {
     ).not.toContainEqual(stats)
   })
 
+  it("touches the open project's Project context on a workflow-change of that project, not on a session nor a Terminal change nor another project's", () => {
+    const context = projectKeys.context(12)
+    const keys = (event: Parameters<typeof queryKeysForEvent>[0]) =>
+      queryKeysForEvent(event, null, '12')
+
+    expect(
+      keys({ type: 'workflow-change', change: workflowChange({ project_id: 12 }) }),
+    ).toContainEqual(context)
+    expect(
+      keys({ type: 'workflow-change', change: workflowChange({ project_id: 13 }) }),
+    ).not.toContainEqual(context)
+    expect(keys({ type: 'session-change', change: change() })).not.toContainEqual(context)
+    expect(
+      keys({ type: 'terminal-change', change: terminalChange({ project_id: 12 }) }),
+    ).not.toContainEqual(context)
+    expect(keys({ type: 'resync' })).toContainEqual(context)
+  })
+
   it('touches the open "No project" page like any other project page', () => {
     const keys = queryKeysForEvent({ type: 'session-change', change: change() }, null, 'none')
 
@@ -312,6 +330,7 @@ describe('queryKeysForEvent', () => {
       ['projects', '12'],
       ['project-repository', 12],
       ['project-start-points', 12],
+      ['project-context', 12],
       ['project-stats', 12],
       ['template-workflows'],
       ['activity'],
@@ -398,6 +417,7 @@ describe('queryKeysForEvent', () => {
       ['projects', '12'],
       ['project-repository', 12],
       ['project-start-points', 12],
+      ['project-context', 12],
       ['project-stats', 12],
       ['template-workflows', 12],
       ['activity'],
