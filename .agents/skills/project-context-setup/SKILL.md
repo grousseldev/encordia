@@ -1,22 +1,22 @@
 ---
 name: project-context-setup
-description: "Set up, on any git repository, a local project context that agents and humans share without committing it: .context/ at the root of the main working tree, excluded by .git/info/exclude, with a journal (one file per change, decision, ADR, release or incident, with its why) and a regenerated state.md, filled from recent history; plus, once per machine, the global project-journal skill and instructions and, when the repository uses Encordia, a local journal-refresh template and trigger. Use when the user wants to add project context, a project journal or project memory to a repository, or to replay this setup on another one."
+description: "Set up, on any git repository, a Project context that agents and humans share without committing it: .encordia/context/ at the root of the main working tree, excluded by .git/info/exclude, with Context entries (one file per change, decision, ADR, release or incident, with its why) and a regenerated state.md, filled from recent history; moves an existing .context/ there; plus, once per machine, the global project-context skill and instructions and, when the repository uses Encordia, a local project-context-refresh template and trigger. Use when the user wants to add a Project context or project memory to a repository, or to replay this setup on another one."
 ---
 
 # project-context-setup
 
-Installs a **local project context** on one repository, then fills it from
+Installs a **Project context** on one repository, then fills it from
 recent history. Nothing is committed: no conflict to handle, and nothing
 changes for the other contributors. Talk to the user in their language.
 
 | Where | What | Scope |
 |---|---|---|
-| `~/.claude/skills/project-journal/` | the skill that reads, writes, refreshes and checks a context, with `journal-check.sh` and `journal-pending.sh` | machine |
-| `~/.claude/CLAUDE.md` (or `~/.config/opencode/AGENTS.md`) | a short section telling every session to read `.context/state.md` and to journal its work | machine |
-| `<main working tree>/.context/` | `README.md`, `state.md`, `journal/` | repository, excluded by `.git/info/exclude` |
-| `.encordia/workflows/journal-refresh.yaml`, `.encordia/triggers/journal-refresh.yaml` | optional: catch-up run by Encordia, excluded the same way | repository |
+| `~/.claude/skills/project-context/` | the skill that reads, writes, refreshes and checks a context, with `context-check.sh` and `context-pending.sh` | machine |
+| `~/.claude/CLAUDE.md` (or `~/.config/opencode/AGENTS.md`) | a short section telling every session to read `.encordia/context/state.md` and to write an entry for its work | machine |
+| `<main working tree>/.encordia/context/` | `README.md`, `state.md`, `skipped.md`, `entries/` | repository, excluded by `.git/info/exclude` |
+| `.encordia/workflows/project-context-refresh.yaml`, `.encordia/triggers/project-context-refresh.yaml` | optional: catch-up run by Encordia, excluded the same way | repository |
 
-`.context/` sits in the **main** working tree. A linked worktree (an
+`.encordia/context/` sits in the **main** working tree. A linked worktree (an
 Encordia Workflow worktree included) does not have it: the skill and the
 scripts find it through `git rev-parse --git-common-dir`. `.git/info/exclude`
 is shared by all worktrees of a repository.
@@ -41,11 +41,11 @@ text in its own global instructions file.
 Find, without asking:
 
 - The main working tree: `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"`.
-- An existing `.context/`: never overwrite it; merge by hand.
+- An existing `.context/` (the former location, whose `journal/` directory is now `entries/`): `install.sh` moves it, see step 4. An existing `.encordia/context/`: never overwrite it; merge by hand.
 - Domain docs: `CONTEXT.md`, an ADR directory (`docs/adr/`, `doc/adr/`,
   `adr/`, or grep for `adr`), a roadmap, a changelog, release tags.
 - The tracker: `gh repo view --json nameWithOwner` and `gh auth status`.
-  Without GitHub, the backfill reads `git log` and `journal-pending.sh` is
+  Without GitHub, the backfill reads `git log` and `context-pending.sh` is
   unusable: say so.
 - History size: `gh pr list --state merged --limit 200 --json number,mergedAt`.
 - Encordia: `.encordia/workflows/`, the Sources and models its templates use,
@@ -76,11 +76,15 @@ Wait for the answers. Change nothing before.
 <this skill's dir>/install.sh <repository dir> --lang <language> [--encordia]
 ```
 
-It creates `.context/README.md`, `.context/state.md` and `.context/journal/`
-in the main working tree, adds `/.context/` to `.git/info/exclude`, and with
-`--encordia` copies the template and the trigger (the trigger runs
-`journal-pending.sh` by its absolute path) and excludes them. It never
-overwrites: for each `kept` line, show the difference with the asset and
+It creates `.encordia/context/README.md`, `state.md`, `skipped.md` and
+`entries/` in the main working tree and adds `/.encordia/context/` to
+`.git/info/exclude`. An existing `.context/` is moved there (`journal/`
+becoming `entries/`) and its exclude line replaced. With `--encordia` it
+copies the template and the trigger (the trigger runs `context-pending.sh` by
+its absolute path) and excludes them, and reports with a `todo` line the old
+`journal-refresh` template and trigger files and exclude lines: remove them,
+and tell the user an armed `journal-refresh` Trigger turns `removed`, so
+`project-context-refresh` must be armed. It never overwrites: for each `kept` line, show the difference with the asset and
 merge only what the user approves. A `todo ... is tracked by git` line means
 the exclusion does nothing: ask the user.
 
@@ -88,8 +92,8 @@ Check that `git status --short` shows nothing new.
 
 ## 5. Backfill
 
-Follow the Refresh section of the `project-journal` skill, with
-`journal-pending.sh --since <start of the window>`:
+Follow the Refresh section of the `project-context` skill, with
+`context-pending.sh --since <start of the window>`:
 
 - One entry per meaningful merged PR, grouping the PRs of one piece of work;
   none for bumps, typos and formatting.
@@ -98,22 +102,22 @@ Follow the Refresh section of the `project-journal` skill, with
   force, no entry: `state.md` lists them under "Decisions in force".
 - One `release` entry per release tag in the window.
 - More than 30 PRs: split them in batches and hand each batch to a subagent
-  with the skill's Write rules, the absolute `.context/` path and the list of
+  with the skill's Write rules, the absolute `.encordia/context/` path and the list of
   `areas` already used, then review their entries for consistent `areas` and
   duplicates.
 
-Then regenerate `state.md` and run `journal-check.sh` until it says `ok`.
+Then regenerate `state.md` and run `context-check.sh` until it says `ok`.
 
 ## 6. Encordia (when agreed)
 
 - Set the Source and model agreed in step 3 in the copied template; follow
   the `encordia-template` and `encordia-trigger` skills for any change.
-- The template names no skill (`project-journal` is global, not in the
+- The template names no skill (`project-context` is global, not in the
   repository, and a template accepts only repository skills): its prompt
   asks the agent to load it.
-- Never edit the repository's versioned templates for the journal: the
-  global instructions already ask every session, Workflow steps included, to
-  write its entry.
+- Never edit the repository's versioned templates for the Project context:
+  the global instructions already ask every session, Workflow steps included,
+  to write its entry.
 - Run `encordia template check --project <main working tree>` (in the
   encordia repository: `cargo run -- template check --project <dir>`) until
   it says `ok`.
@@ -122,7 +126,7 @@ Then regenerate `state.md` and run `journal-check.sh` until it says `ok`.
 
 ## 7. Report
 
-Run `journal-check.sh` and `journal-pending.sh` one last time, then give:
+Run `context-check.sh` and `context-pending.sh` one last time, then give:
 the files created and kept; the entries written (count, kinds, window); what
 `state.md` says in two lines; what is left to the user (global
 instructions, arming the trigger). Never commit anything.

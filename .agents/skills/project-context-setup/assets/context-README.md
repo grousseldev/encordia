@@ -1,23 +1,23 @@
-# Local project context
+# Project context
 
 Local to this machine: excluded from git by `.git/info/exclude`, never
-committed. Linked worktrees use this directory too (the `project-journal`
+committed. Linked worktrees use this directory too (the `project-context`
 skill finds it through `git rev-parse --git-common-dir`).
 
-- `state.md`: the summary to read first, regenerated from the journal.
+- `state.md`: the summary to read first, regenerated from the entries.
 - `skipped.md`: merged PRs deliberately left without an entry.
-- `journal/`: one file per event that matters for whoever works on the
+- `entries/`: one file per event that matters for whoever works on the
   repository next: a change, a decision, an ADR, a release, an incident, a
   milestone. It keeps **why** things are the way they are and **what to
   watch out for**; the diff, the issue and the ADR keep the detail.
-- How to write, refresh and check: the `project-journal` skill.
+- How to write, refresh and check: the `project-context` skill.
 - Open PRs, issues and CI status are never written here: ask `gh`.
 
 Entry text language: @LANG@.
 
 ## Entry format
 
-File `journal/<YYYY-MM-DD>-<slug>.md`:
+File `entries/<YYYY-MM-DD>-<slug>.md`:
 
 ```markdown
 ---

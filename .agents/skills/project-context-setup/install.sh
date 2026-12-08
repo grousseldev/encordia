@@ -3,24 +3,26 @@
 # one is kept and reported, the agent merges it by hand.
 #
 #   install.sh --machine
-#       Once per machine: links the project-journal and project-context-setup
+#       Once per machine: links the project-context and project-context-setup
 #       skills into ~/.claude/skills (read by Claude Code and OpenCode) and
-#       says whether the global instructions mention the local project context.
+#       says whether the global instructions mention the Project context.
 #
 #   install.sh <repository dir> [--lang <language>] [--encordia]
-#       Once per repository: creates .context/ at the root of its main working
-#       tree (also from a linked worktree), excludes it in .git/info/exclude
-#       and, with --encordia, adds the local journal-refresh template and
-#       trigger, excluded the same way.
+#       Once per repository: creates .encordia/context/ at the root of its main
+#       working tree (also from a linked worktree) and excludes it in
+#       .git/info/exclude. An existing .context/ is moved there (journal/
+#       becomes entries/) and its exclude line replaced. With --encordia, adds
+#       the local project-context-refresh template and trigger, excluded the
+#       same way, and reports the old journal-refresh files and exclude lines.
 #
-# Prints one line per action: "created", "kept (exists)", "linked",
-# "excluded", "ok" or "todo".
+# Prints one line per action: "created", "moved", "replaced", "kept (exists)",
+# "linked", "excluded", "ok" or "todo".
 
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd -P)"
 assets="$here/assets"
-journal_skill="$(cd "$here/../project-journal" && pwd -P)"
+context_skill="$(cd "$here/../project-context" && pwd -P)"
 global_skills="$HOME/.claude/skills"
 
 machine=false
@@ -39,7 +41,7 @@ done
 
 if $machine; then
   mkdir -p "$global_skills"
-  for skill in project-journal project-context-setup; do
+  for skill in project-context project-context-setup; do
     real="$(cd "$here/../$skill" && pwd -P)"
     if [ -e "$global_skills/$skill" ]; then
       echo "kept ~/.claude/skills/$skill (exists)"
@@ -48,10 +50,16 @@ if $machine; then
       echo "linked ~/.claude/skills/$skill -> $real"
     fi
   done
+  if [ -L "$global_skills/project-journal" ]; then
+    echo "todo remove ~/.claude/skills/project-journal (renamed project-context)"
+  fi
   found=false
   for f in "$HOME/.claude/CLAUDE.md" "$HOME/.config/opencode/AGENTS.md"; do
-    if [ -f "$f" ] && grep -q '^## Local project context' "$f"; then
-      echo "ok ${f/#$HOME/~} mentions the local project context"
+    if [ -f "$f" ] && grep -q '^## Project context' "$f"; then
+      echo "ok ${f/#$HOME/~} mentions the Project context"
+      found=true
+    elif [ -f "$f" ] && grep -q '^## Local project context' "$f"; then
+      echo "todo replace the Local project context section of ${f/#$HOME/~} with assets/global-instructions.md"
       found=true
     fi
   done
@@ -67,14 +75,14 @@ if [ -z "$target" ] || [ ! -d "$target" ]; then
 fi
 common="$(git -C "$target" rev-parse --path-format=absolute --git-common-dir)"
 if [ "$(git -C "$target" rev-parse --is-bare-repository)" = "true" ]; then
-  echo "bare repository: no main working tree to hold .context/" >&2
+  echo "bare repository: no main working tree to hold .encordia/context/" >&2
   exit 2
 fi
 root="$(dirname "$common")"
-today="$(date +%Y-%m-%d)"
-pending="$global_skills/project-journal/journal-pending.sh"
+now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+pending="$global_skills/project-context/context-pending.sh"
 if [ ! -e "$pending" ]; then
-  pending="$journal_skill/journal-pending.sh"
+  pending="$context_skill/context-pending.sh"
 fi
 
 # copy <asset> <path under the main working tree>
@@ -85,7 +93,7 @@ copy() {
     return
   fi
   mkdir -p "$(dirname "$dest")"
-  sed -e "s|@TODAY@|$today|g" -e "s|@LANG@|$lang|g" -e "s|@JOURNAL_PENDING@|$pending|g" "$src" >"$dest"
+  sed -e "s|@NOW@|$now|g" -e "s|@LANG@|$lang|g" -e "s|@CONTEXT_PENDING@|$pending|g" "$src" >"$dest"
   echo "created $2"
 }
 
@@ -104,15 +112,64 @@ exclude() {
   fi
 }
 
-copy context-README.md .context/README.md
-copy state.md .context/state.md
-copy skipped.md .context/skipped.md
-mkdir -p "$root/.context/journal"
-exclude /.context/ .context
+# move_old: moves the files of an old .context/ to .encordia/context/ without
+# overwriting, journal/ becoming entries/.
+move_old() {
+  local old="$root/.context" rel dest
+  [ -d "$old" ] || return 0
+  while IFS= read -r f; do
+    rel="${f#"$old"/}"
+    case "$rel" in journal/*) dest=".encordia/context/entries/${rel#journal/}" ;; *) dest=".encordia/context/$rel" ;; esac
+    if [ -e "$root/$dest" ]; then
+      echo "kept $dest (exists), .context/$rel stays in place"
+    else
+      mkdir -p "$(dirname "$root/$dest")"
+      mv "$f" "$root/$dest"
+      echo "moved .context/$rel -> $dest"
+    fi
+  done < <(find "$old" -type f)
+  find "$old" -depth -type d -empty -delete
+  if [ -d "$old" ]; then
+    echo "todo .context/ still holds files that were not moved: merge them by hand"
+  else
+    echo "removed empty .context/"
+  fi
+}
+
+# replace_exclude <old line> <new line>: swaps a line of .git/info/exclude.
+replace_exclude() {
+  local file="$common/info/exclude"
+  [ -f "$file" ] || return 0
+  grep -qxF "$1" "$file" || return 0
+  if grep -qxF "$2" "$file"; then
+    grep -vxF "$1" "$file" >"$file.new" || true
+  else
+    awk -v old="$1" -v new="$2" '$0 == old { print new; next } { print }' "$file" >"$file.new"
+  fi
+  mv "$file.new" "$file"
+  echo "replaced $1 by $2 in .git/info/exclude"
+}
+
+mkdir -p "$root/.encordia/context"
+move_old
+replace_exclude /.context/ /.encordia/context/
+copy context-README.md .encordia/context/README.md
+copy state.md .encordia/context/state.md
+copy skipped.md .encordia/context/skipped.md
+mkdir -p "$root/.encordia/context/entries"
+exclude /.encordia/context/ .encordia/context
 
 if $encordia; then
-  copy encordia/workflows/journal-refresh.yaml .encordia/workflows/journal-refresh.yaml
-  copy encordia/triggers/journal-refresh.yaml .encordia/triggers/journal-refresh.yaml
-  exclude /.encordia/workflows/journal-refresh.yaml .encordia/workflows/journal-refresh.yaml
-  exclude /.encordia/triggers/journal-refresh.yaml .encordia/triggers/journal-refresh.yaml
+  copy encordia/workflows/project-context-refresh.yaml .encordia/workflows/project-context-refresh.yaml
+  copy encordia/triggers/project-context-refresh.yaml .encordia/triggers/project-context-refresh.yaml
+  exclude /.encordia/workflows/project-context-refresh.yaml .encordia/workflows/project-context-refresh.yaml
+  exclude /.encordia/triggers/project-context-refresh.yaml .encordia/triggers/project-context-refresh.yaml
+  for old in workflows triggers; do
+    if [ -e "$root/.encordia/$old/journal-refresh.yaml" ]; then
+      echo "todo remove .encordia/$old/journal-refresh.yaml (renamed project-context-refresh; an armed Trigger turns removed, arm the new one)"
+    fi
+    if grep -qxF "/.encordia/$old/journal-refresh.yaml" "$common/info/exclude" 2>/dev/null; then
+      echo "todo remove the /.encordia/$old/journal-refresh.yaml line from .git/info/exclude"
+    fi
+  done
 fi

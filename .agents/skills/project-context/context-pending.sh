@@ -3,14 +3,15 @@
 # writes nothing. Run it from anywhere in the repository, a linked worktree
 # included.
 #
-#   journal-pending.sh [--since YYYY-MM-DD] [--stale-days N] [--occurrence]
+#   context-pending.sh [--since YYYY-MM-DD] [--stale-days N] [--occurrence]
 #
-# The context is <main working tree>/.context (PROJECT_CONTEXT_DIR overrides).
+# The context is <main working tree>/.encordia/context (PROJECT_CONTEXT_DIR overrides).
 #
 # Missing PRs: PRs merged since --since (default: the date of the oldest
 # entry) that neither an entry nor skipped.md references, as PR#<n> or as
-# issue#<k> for an issue the PR closes, with no no-journal label, not by a bot, and whose title does not
-# match JOURNAL_SKIP_TITLE (dependency bumps).
+# issue#<k> for an issue the PR closes, with no no-context label, not by a bot,
+# and whose title does not
+# match CONTEXT_SKIP_TITLE (dependency bumps).
 #
 # Stale state: entries modified after state.md, the oldest of them at least
 # --stale-days old (default 7).
@@ -25,11 +26,11 @@ set -euo pipefail
 if [ -n "${PROJECT_CONTEXT_DIR:-}" ]; then
   ctx="$PROJECT_CONTEXT_DIR"
 else
-  ctx="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.context"
+  ctx="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.encordia/context"
 fi
-journal="$ctx/journal"
+entries_dir="$ctx/entries"
 state="$ctx/state.md"
-JOURNAL_SKIP_TITLE="${JOURNAL_SKIP_TITLE:-^(chore|build|ci)\(deps}"
+CONTEXT_SKIP_TITLE="${CONTEXT_SKIP_TITLE:-^(chore|build|ci)\(deps}"
 
 since=""
 stale_days=7
@@ -43,13 +44,13 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ ! -d "$journal" ]; then
+if [ ! -d "$entries_dir" ]; then
   echo "no project context at $ctx: run the project-context-setup skill" >&2
   exit 2
 fi
 
 entries() {
-  ls "$journal" | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}-.*\.md$' || true
+  ls "$entries_dir" | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}-.*\.md$' || true
 }
 
 mtime() {
@@ -60,21 +61,21 @@ if [ -z "$since" ]; then
   since=$(entries | sort | head -1 | cut -c1-10)
 fi
 if [ -z "$since" ]; then
-  echo "no journal entry yet: give --since YYYY-MM-DD" >&2
+  echo "no entry yet: give --since YYYY-MM-DD" >&2
   exit 2
 fi
 
 # A backslash inside a jq string literal starts an escape: double it.
-skip_re=${JOURNAL_SKIP_TITLE//\\/\\\\}
+skip_re=${CONTEXT_SKIP_TITLE//\\/\\\\}
 
-referenced=$(cat "$journal"/*.md "$ctx/skipped.md" 2>/dev/null | grep -oE '(PR|issue)#[0-9]+' | sort -u || true)
+referenced=$(cat "$entries_dir"/*.md "$ctx/skipped.md" 2>/dev/null | grep -oE '(PR|issue)#[0-9]+' | sort -u || true)
 
 # One line per candidate PR: its number, then the issues it closes.
 candidates=$(gh pr list --state merged --search "merged:>=$since" --limit 500 \
   --json number,title,author,labels,closingIssuesReferences \
   --jq ".[]
     | select(.author.is_bot | not)
-    | select([.labels[].name] | index(\"no-journal\") | not)
+    | select([.labels[].name] | index(\"no-context\") | not)
     | select(.title | test(\"$skip_re\") | not)
     | ([.number] + [.closingIssuesReferences[].number] | map(tostring) | join(\" \"))")
 
@@ -101,7 +102,7 @@ missing=$(printf '%s\n' $missing | sort -n | tr '\n' ' ' | sed 's/ *$//')
 new_count=0
 oldest=""
 newest=""
-for f in "$journal"/*.md; do
+for f in "$entries_dir"/*.md; do
   [ -e "$f" ] || continue
   case "$(basename "$f")" in [0-9][0-9][0-9][0-9]-*) ;; *) continue ;; esac
   if [ ! -f "$state" ] || [ "$f" -nt "$state" ]; then
@@ -131,5 +132,5 @@ fi
 
 state_t=""
 if [ -f "$state" ]; then state_t=$(mtime "$state"); fi
-key="journal@$(printf '%s|%s|%s' "$missing" "$newest" "$state_t" | shasum | cut -c1-12)"
-printf '{"key":"%s","subject":"journal","values":{"prs":"%s"}}\n' "$key" "${missing:-none}"
+key="context@$(printf '%s|%s|%s' "$missing" "$newest" "$state_t" | shasum | cut -c1-12)"
+printf '{"key":"%s","subject":"context","values":{"prs":"%s"}}\n' "$key" "${missing:-none}"
