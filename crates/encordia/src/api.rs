@@ -7581,7 +7581,7 @@ mod tests {
         assert_eq!(body["state"], Value::Null);
         let first = &body["entries"][0];
         assert_eq!(first["file_name"], "2026-04-01-big.md");
-        assert_eq!(first["title"], "2026-04-01-big.md");
+        assert_eq!(first["title"], "big");
         assert_eq!(first["too_large"], true);
         assert_eq!(first["body"], "");
     }
