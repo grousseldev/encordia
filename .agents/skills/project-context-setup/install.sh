@@ -15,6 +15,9 @@
 #       the local project-context-refresh template and trigger, excluded the
 #       same way, and reports the old journal-refresh files and exclude lines.
 #
+# tools.md (.encordia/context/tools.md) is written from the git remotes: base
+# URL, form of each kind of ref, CLI. An existing one is kept.
+#
 # Prints one line per action: "created", "moved", "replaced", "kept (exists)",
 # "linked", "excluded", "ok" or "todo".
 
@@ -150,12 +153,86 @@ replace_exclude() {
   echo "replaced $1 by $2 in .git/info/exclude"
 }
 
+# write_tools: writes .encordia/context/tools.md from the origin remote (or the
+# first one), unless it exists. Free Markdown: the host, the base URL, the form
+# of each kind of ref and the CLI (gh, glab or none).
+write_tools() {
+  local dest="$root/.encordia/context/tools.md" remote url host path base="" cli="none" kind="none"
+  if [ -e "$dest" ]; then
+    echo "kept .encordia/context/tools.md (exists)"
+    return
+  fi
+  remote="$(git -C "$root" remote | grep -x origin || git -C "$root" remote | head -1 || true)"
+  url=""
+  if [ -n "$remote" ]; then url="$(git -C "$root" remote get-url "$remote" 2>/dev/null || true)"; fi
+  host=""
+  path=""
+  case "$url" in
+    *://*) host="${url#*://}"; host="${host#*@}"; path="${host#*/}"; host="${host%%/*}"; host="${host%%:*}" ;;
+    *@*:*) host="${url#*@}"; path="${host#*:}"; host="${host%%:*}" ;;
+  esac
+  path="${path%.git}"
+  path="${path%/}"
+  if [ -n "$host" ] && [ -n "$path" ]; then
+    case "$host" in
+      github.com|*github*) kind="GitHub"; cli="gh" ;;
+      *gitlab*) kind="GitLab"; cli="glab" ;;
+    esac
+    [ "$kind" = none ] || base="https://$host/$path"
+  fi
+  local adr="" d
+  for d in docs/adr doc/adr adr docs/decisions; do
+    if [ -d "$root/$d" ]; then adr="$d"; break; fi
+  done
+  mkdir -p "$(dirname "$dest")"
+  {
+    echo "# Tools"
+    echo
+    echo "Read by the project-context skill and context-pending.sh. Free Markdown: edit it."
+    echo
+    case "$kind" in
+      GitHub)
+        echo "- Host: GitHub, base URL <$base>"
+        echo "- CLI: gh"
+        echo "- Pull request: [PR#123]($base/pull/123)"
+        echo "- Issue: [issue#45]($base/issues/45)"
+        echo "- Commit: [abc1234]($base/commit/abc1234)"
+        echo "- Release: [v1.2.0]($base/releases/tag/v1.2.0)"
+        ;;
+      GitLab)
+        echo "- Host: GitLab, base URL <$base>"
+        echo "- CLI: glab"
+        echo "- Merge request, written PR#123: [PR#123]($base/-/merge_requests/123)"
+        echo "- Issue: [issue#45]($base/-/issues/45)"
+        echo "- Commit: [abc1234]($base/-/commit/abc1234)"
+        echo "- Release: [v1.2.0]($base/-/releases/v1.2.0)"
+        ;;
+      *)
+        echo "- Host: none detected${url:+ (remote $url)}"
+        echo "- CLI: none"
+        echo "- Refs stay plain text: PR#123, issue#45, abc1234, v1.2.0"
+        ;;
+    esac
+    if [ -n "$adr" ] && [ "$kind" = GitHub ]; then
+      echo "- ADR: [ADR-0007]($base/blob/HEAD/$adr/0007-<slug>.md), files in \`$adr/\`"
+    elif [ -n "$adr" ] && [ "$kind" = GitLab ]; then
+      echo "- ADR: [ADR-0007]($base/-/blob/HEAD/$adr/0007-<slug>.md), files in \`$adr/\`"
+    elif [ -n "$adr" ]; then
+      echo "- ADR: files in \`$adr/\`, ADR-0007 stays plain text"
+    else
+      echo "- ADR: none found, ADR-0007 stays plain text"
+    fi
+  } >"$dest"
+  echo "created .encordia/context/tools.md ($kind, CLI $cli)"
+}
+
 mkdir -p "$root/.encordia/context"
 move_old
 replace_exclude /.context/ /.encordia/context/
 copy context-README.md .encordia/context/README.md
 copy state.md .encordia/context/state.md
 copy skipped.md .encordia/context/skipped.md
+write_tools
 mkdir -p "$root/.encordia/context/entries"
 exclude /.encordia/context/ .encordia/context
 
