@@ -505,3 +505,25 @@ fn touch(agent: &mut Agent, start: Option<DateTime<Utc>>, end: Option<DateTime<U
 fn millis(millis: i64) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_millis(millis)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_utf8_is_an_issue_and_crlf_lines_keep_their_line_numbers() {
+        let mut input = b"{\"table\":\"session_v2\",\"id\":\"s1\"}\r\n".to_vec();
+        input.extend_from_slice(b"\xff\xfe\n");
+        input.extend_from_slice(b"{\"table\":\"session_v2\",\"id\":\"s1\"}\n");
+        let mut issues = Vec::new();
+
+        let records = parse_records(&input, "test.jsonl", &mut issues);
+
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0, 1);
+        assert_eq!(records[1].0, 3);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].line, 2);
+        assert_eq!(issues[0].message, "expected value at line 1 column 1");
+    }
+}
