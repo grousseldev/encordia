@@ -1,0 +1,40 @@
+---
+source: crates/encordia-core/tests/project_context.rs
+expression: "entries(\"valid\")"
+---
+- file_name: 2026-03-05-adr-read-only.md
+  title: "Read the context, never write it"
+  date: 2026-03-05
+  kind: adr
+  milestone: ~
+  refs:
+    - ADR-0058
+  areas:
+    - api
+  body: "# Read the context, never write it\n\n## Why\n\nAgents are the only writers.\n"
+  front_matter: true
+  too_large: false
+- file_name: 2026-03-01-parser-rewrite.md
+  title: Rewrote the parser to be pure.
+  date: 2026-03-01
+  kind: change
+  milestone: "13"
+  refs:
+    - "PR#10"
+    - "issue#8"
+  areas:
+    - core
+    - parser
+  body: "Rewrote the parser to be pure.\n\n## Why\n\nTests needed no disk.\n\n## Watch out\n\nKeep it free of I/O.\n"
+  front_matter: true
+  too_large: false
+- file_name: 2026-02-20-no-body.md
+  title: no-body
+  date: 2026-02-20
+  kind: incident
+  milestone: ~
+  refs: []
+  areas: []
+  body: ""
+  front_matter: true
+  too_large: false

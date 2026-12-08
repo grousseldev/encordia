@@ -34,6 +34,7 @@ pub mod model;
 pub mod omp;
 pub mod opencode;
 pub mod pricing;
+pub mod project_context;
 pub mod repository;
 pub mod source;
 pub mod stats;
