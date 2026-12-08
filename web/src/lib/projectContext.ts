@@ -76,7 +76,7 @@ export function freshnessLine(
     return { text: 'Freshness unknown: state.md has no generated time.', title: null }
   }
   const since = freshness.workflows_done_since
-  const done = since === null ? '' : ` · ${since} Workflow${since === 1 ? '' : 's'} done since`
+  const done = since === null ? '' : ` · ${plural(since, 'Workflow')} done since`
   return {
     text: `Generated ${relative}${done}`,
     title: new Date(freshness.generated).toLocaleString(),
