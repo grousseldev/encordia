@@ -3063,9 +3063,9 @@ The project page has a "Project context" tab, last in its tab bar. It shows
 `state.md` and how fresh it is (when it was generated and how many Workflows
 are done since), the entries newest first (filter by kind and by areas, search
 the title and body, open an entry to read it as Markdown) and `tools.md` in a
-collapsed "Tools" section. To refresh the context, run the dedicated workflow
-from the Overview tab: the tab has no refresh button. Encordia only reads the
-Project context, it never writes it.
+collapsed "Tools" section. To refresh the Project context, start the
+`project-context-refresh` Template from the Overview tab: the tab has no
+refresh button. Encordia only reads the Project context, it never writes it.
 
 ## Roadmap
 
