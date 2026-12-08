@@ -1,0 +1,13 @@
+version: 1
+description: Refresh the local project context when merged PRs have no entry or state.md is a week behind
+when:
+  command:
+    run: ["@JOURNAL_PENDING@", --occurrence]
+    every: 6h
+    timeout: 2m
+    mode: structured
+    values: [prs]
+template: journal-refresh
+name: "journal {{prs}}"
+inputs:
+  prs: "{{prs}}"

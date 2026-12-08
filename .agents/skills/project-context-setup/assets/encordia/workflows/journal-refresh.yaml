@@ -1,0 +1,24 @@
+version: 1
+description: Write the local journal entries of merged PRs that have none and regenerate .context/state.md (local files only, nothing committed)
+inputs:
+  - id: prs
+    question: Merged PR numbers to journal, space-separated ("auto" to find them, "none" for the state only)
+steps:
+  - id: refresh
+    source: opencode
+    model: anthropic/claude-sonnet-5-5
+    effort: medium
+    interactive: false
+    permissions: all
+    prompt: |
+      Load the project-journal skill, then refresh the local project context
+      following its Refresh section. PRs to journal: {{prs}}. "auto" means
+      the list journal-pending.sh prints, "none" means regenerate state.md
+      only.
+
+      Nobody answers you: decide alone. Write only under the .context/
+      directory the skill locates; never create a branch, commit or push.
+      If journal-check.sh still fails after your fixes, say why.
+    deliverable: |
+      One line per entry written (file, refs); the PRs skipped and why; what
+      changed in state.md; the journal-check.sh result.

@@ -1,0 +1,116 @@
+---
+name: project-journal
+description: "Read and keep a repository's local project context (.context/ at the root of its main working tree, never committed): the journal (one file per change, decision, ADR, release or incident, with its why) and state.md (a summary regenerated from it). Use when starting work on a repository that has one, after a PR is opened or merged, after an ADR, a release or an incident, or when asked to refresh, backfill or check the project context or journal."
+---
+
+# project-journal
+
+A repository may keep a **local project context**: a `.context/` directory
+at the root of its main working tree, excluded from git
+(`.git/info/exclude`), so it is never committed, pushed or in conflict.
+
+```
+.context/
+├── README.md       the entry format
+├── state.md        the summary to read first, regenerated from the journal
+├── skipped.md      merged PRs deliberately left without an entry, one line each
+└── journal/        one file per event: <YYYY-MM-DD>-<slug>.md
+```
+
+From a linked worktree (an Encordia Workflow worktree, a `git worktree
+add`), `.context/` is not in the working directory: it is in the main one.
+Find it with:
+
+```
+ctx="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.context"
+```
+
+Always read and write it at that path, never create a `.context/` in a
+linked worktree, never `git add` it.
+
+The context keeps what git and the issue tracker do not say quickly: **why**
+a change was made and **what to watch out for** next time. Volatile data
+(open PRs, open issues, CI status) is never written down: ask `gh`.
+
+Scripts, next to this file, run from anywhere in the repository:
+
+```
+<this skill's dir>/journal-check.sh     # format check, exit 1 on a problem
+<this skill's dir>/journal-pending.sh   # merged PRs with no entry, stale state.md
+```
+
+## Read
+
+Before working on the repository, read `$ctx/state.md`. For the history of an
+area, grep the journal rather than reading it whole:
+`grep -l "areas:.*<area>" "$ctx"/journal/*.md`,
+`grep -l "PR#123\|issue#45\|ADR-0007" "$ctx"/journal/*.md`.
+
+## Write an entry
+
+Write one as soon as the work exists (a PR opened, a decision taken, an ADR
+written), not at merge time:
+
+| Kind | When |
+|---|---|
+| `change` | a PR that changes behaviour, an interface, the build or the way of working |
+| `decision` | a decision with no ADR (a convention, a tool choice, a dropped idea) |
+| `adr` | an ADR is added or superseded |
+| `release` | a version is released |
+| `incident` | something broke (prod, CI, data) and was fixed or worked around |
+| `milestone` | a milestone or a large goal starts or ends |
+
+No entry for a dependency bump, a typo, formatting or a test-only change
+with nothing to learn: add a line to `$ctx/skipped.md` instead
+(`- PR#423 2026-11-11 layout fix of the Arm dialog`), so
+`journal-pending.sh` stops reporting it.
+
+Rules:
+
+- File `$ctx/journal/<YYYY-MM-DD>-<slug>.md`, the date of the day the work is
+  done (the merge day in a backfill), the slug a few words in `a-z0-9-`.
+  Never edit `state.md` when writing an entry: it is regenerated.
+- Front matter: `date`, `kind`, `refs` (non-empty list: `PR#123`, `issue#45`,
+  `ADR-0007`, `v1.2.0`, a commit `abc1234`), optional `areas` (a few stable
+  words: module or domain names, reused from earlier entries) and
+  `milestone`. When the PR number is not known yet, ref the issue the PR
+  closes: `journal-pending.sh` counts the PR as covered.
+- Body: a first line saying what changed for a user or a developer, then
+  `**Why**:` (required for `change`, `decision`, `adr`, `incident`) and, when
+  there is one, `**Watch out**:` (a trap, a limit, a follow-up). Keep these
+  labels in English; the text follows the language given in
+  `$ctx/README.md`.
+- Under 40 lines, usually under 10. Link, never copy: the diff, the ADR and
+  the issue hold the detail.
+- Use the repository's glossary (`CONTEXT.md` when it exists).
+- An entry may be corrected while it is wrong: it is a local file. Prefer a
+  new entry when the situation changed since.
+
+Then run `journal-check.sh`.
+
+## Refresh
+
+Run when asked to refresh, catch up or backfill, or by the `journal-refresh`
+Encordia workflow.
+
+1. Run `journal-pending.sh` (`--since <date>` for a backfill). It lists the
+   merged PRs with no entry and says whether `state.md` is behind.
+2. For each missing PR: `gh pr view <n> --json title,body,mergedAt,closingIssuesReferences,files`
+   and its linked issue when the body is thin. Write one entry (dated the
+   merge day, `refs` with `PR#<n>` and its issues), or, when it is trivial,
+   a line in `$ctx/skipped.md` (never an empty entry). Several
+   small PRs of one piece of work can share one entry listing all of them.
+3. Regenerate `$ctx/state.md` from the entries, the ADRs (titles and
+   status) and the roadmap when the repository has one. Keep the front
+   matter `generated: <today>` and these sections, in this order:
+   - `## Focus`: the current goal or milestone, in 2 to 5 lines.
+   - `## Recent changes`: the last 10 to 15 meaningful entries, one line
+     each (`- 2026-12-08 [title](journal/<file>) (PR#531)`).
+   - `## Decisions in force`: the decisions and ADRs that shape current work,
+     one line each with their ref. Drop the superseded ones.
+   - `## Watch out`: the `**Watch out**` lines still true today (check the
+     code when in doubt), one line each with the entry it comes from.
+   - `## Open threads`: work started and not finished, follow-ups announced
+     by entries and not done since. Never a list of open PRs or issues.
+   Under 150 lines. A section with nothing holds `None.`
+4. Run `journal-check.sh` until it says `ok`. Never commit anything.
