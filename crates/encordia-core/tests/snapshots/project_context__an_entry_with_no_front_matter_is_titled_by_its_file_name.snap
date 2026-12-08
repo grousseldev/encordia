@@ -1,0 +1,14 @@
+---
+source: crates/encordia-core/tests/project_context.rs
+expression: "entries(\"no-front-matter\")"
+---
+- file_name: 2026-03-02-loose-notes.md
+  title: 2026-03-02-loose-notes.md
+  date: 2026-03-02
+  kind: ~
+  milestone: ~
+  refs: []
+  areas: []
+  body: "Just notes, no front matter.\n"
+  front_matter: false
+  too_large: false

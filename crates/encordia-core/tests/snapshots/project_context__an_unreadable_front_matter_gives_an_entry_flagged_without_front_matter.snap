@@ -1,0 +1,14 @@
+---
+source: crates/encordia-core/tests/project_context.rs
+expression: "entries(\"unreadable\")"
+---
+- file_name: 2026-03-03-broken.md
+  title: 2026-03-03-broken.md
+  date: 2026-03-03
+  kind: ~
+  milestone: ~
+  refs: []
+  areas: []
+  body: "---\ndate: [2026-03-03\nkind: : :\n---\nBody after a broken front matter.\n"
+  front_matter: false
+  too_large: false

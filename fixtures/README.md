@@ -86,3 +86,10 @@ When you add a real fixture, **anonymize it first** (paths, prompts, code,
 secrets): the `anonymise-trace` skill does this. Keep fixtures small: one
 scenario per synthetic file; a real fixture is kept whole (no line
 dropped).
+- `context/{valid,date-only,no-front-matter,unreadable}/…` hold synthetic
+  Project contexts (milestone 13b, spec #570), each the content of a
+  `.encordia/context/` directory: a valid one (RFC 3339 `generated`, `tools.md`,
+  entries of several kinds and areas, an inline list, a block list, a scalar
+  `areas`, an unknown key, an entry with no body), one whose `generated` is a
+  date alone, one with no `generated` and an entry with no front matter, and
+  one with an unreadable front matter.
