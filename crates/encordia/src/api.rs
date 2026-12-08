@@ -54,6 +54,7 @@ use crate::archive::{self, SessionReadOutcome, SessionSummary};
 use crate::directory_diff;
 use crate::launch::{self, LaunchContext, LaunchPlace, LaunchRefusal, LaunchRequest};
 use crate::project;
+use crate::project_context;
 use crate::repository;
 use crate::session_worktree;
 use crate::template::{self, TemplateReport};
@@ -151,6 +152,7 @@ pub fn router(state: AppState) -> Router {
             "/api/projects/{project_id}/repository",
             get(project_repository),
         )
+        .route("/api/projects/{project_id}/context", get(project_context))
         .route(
             "/api/projects/{project_id}/start-points",
             get(project_start_points),
@@ -1124,6 +1126,45 @@ async fn project_repository(
     };
     match run_blocking(read).await {
         Ok(directories) => Json(directories).into_response(),
+        Err(response) => *response,
+    }
+}
+
+/// `GET /api/projects/{project_id}/context`: the Project context of the
+/// project (ADR 0058), read from `.encordia/context/` under its root at each
+/// request: `ProjectContext`. `installed: false` with empty fields when the
+/// project has no root or no such directory; `404` for `none` and an unknown
+/// id. `freshness.workflows_done_since` counts the project's `done`
+/// Workflows ended after `state.md`'s `generated`. Reads the Archive and the
+/// files, writes nothing.
+async fn project_context(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Response {
+    let not_found = || (StatusCode::NOT_FOUND, "unknown project").into_response();
+    let Some(archive::ProjectKey::Id(id)) = parse_project_key(&project_id) else {
+        return not_found();
+    };
+    let db_path = Arc::clone(&state.db_path);
+    let read = move || {
+        let conn = archive::open_read_only(&db_path)?;
+        let Some(root) = archive::project_root(&conn, id)? else {
+            return Ok(None);
+        };
+        let mut ended = Vec::new();
+        for stored in archive::list_workflows(&conn, id)? {
+            let done =
+                workflows::view(&stored).is_ok_and(|view| view.status == WorkflowStatus::Done);
+            if let (true, Some(at)) = (done, stored.ended_at) {
+                ended.push(at);
+            }
+        }
+        let root = (!root.is_empty()).then(|| PathBuf::from(root));
+        Ok(Some(project_context::read(root.as_deref(), &ended)))
+    };
+    match run_blocking(read).await {
+        Ok(Some(context)) => Json(context).into_response(),
+        Ok(None) => not_found(),
         Err(response) => *response,
     }
 }
@@ -7342,6 +7383,207 @@ mod tests {
                 "last_commit": {"sha": sha.trim(), "subject": "initial"},
             }])
         );
+    }
+
+    /// A copy of `fixtures/context/<name>` as `.encordia/context/` under a
+    /// new project root in `temp`.
+    fn context_project_root(temp: &tempfile::TempDir, name: &str) -> PathBuf {
+        let root = temp.path().join("app");
+        let target = root.join(".encordia/context");
+        std::fs::create_dir_all(target.join("entries")).unwrap();
+        let source = fixture_root(&format!("context/{name}"));
+        for (from, to) in [("state.md", "state.md"), ("tools.md", "tools.md")] {
+            if source.join(from).exists() {
+                std::fs::copy(source.join(from), target.join(to)).unwrap();
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(source.join("entries")) {
+            for entry in entries {
+                let entry = entry.unwrap();
+                std::fs::copy(entry.path(), target.join("entries").join(entry.file_name()))
+                    .unwrap();
+            }
+        }
+        root
+    }
+
+    /// A Workflow of `project` whose only step is done, ended at `ended_at`.
+    fn insert_done_workflow(path: &Path, project: i64, ended_at: &str) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute(
+            "INSERT INTO workflows (project_id, template_name, template_text, name, cwd, started_at, ended_at)
+             VALUES (?1, 'flow', ?2, 'run', '/tmp', '2026-01-01T00:00:00Z', ?3)",
+            rusqlite::params![project, ONE_STEP_TEMPLATE, ended_at],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO workflow_steps (workflow_id, step_id, source, status) VALUES (?1, 'build', 'omp', 'done')",
+            [id],
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_project_context_gives_state_tools_and_entries_newest_first() {
+        let (temp, path) = temp_archive();
+        let root = context_project_root(&temp, "valid");
+        let (router, id) = project_rooted_at(&path, &root).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/context")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["installed"], true);
+        assert!(
+            body["state"]
+                .as_str()
+                .unwrap()
+                .contains("Where the project stands")
+        );
+        assert!(body["tools"].is_string());
+        let names: Vec<&str> = body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["file_name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "2026-03-05-adr-read-only.md",
+                "2026-03-01-parser-rewrite.md",
+                "2026-02-20-no-body.md"
+            ]
+        );
+        assert_eq!(body["freshness"]["generated"], "2026-03-10T08:30:00Z");
+        assert_eq!(body["freshness"]["workflows_done_since"], 0);
+    }
+
+    #[tokio::test]
+    async fn a_project_without_a_context_directory_or_root_is_not_installed() {
+        let (temp, path) = temp_archive();
+        let root = temp.path().join("bare");
+        std::fs::create_dir_all(&root).unwrap();
+        let (router, id) = project_rooted_at(&path, &root).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/context")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "installed": false,
+                "state": null,
+                "tools": null,
+                "entries": [],
+                "freshness": {"generated": null, "workflows_done_since": null},
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_project_or_none_has_no_context() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        for segment in ["999", "none", "abc"] {
+            let (status, _) = request(&router, &format!("/api/projects/{segment}/context")).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{segment}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_context_without_state_is_installed_with_an_unknown_freshness() {
+        let (temp, path) = temp_archive();
+        let root = context_project_root(&temp, "valid");
+        std::fs::remove_file(root.join(".encordia/context/state.md")).unwrap();
+        let (router, id) = project_rooted_at(&path, &root).await;
+        insert_done_workflow(&path, id, "2026-04-01T00:00:00Z");
+
+        let (_, body) = request(&router, &format!("/api/projects/{id}/context")).await;
+
+        assert_eq!(body["installed"], true);
+        assert_eq!(body["state"], Value::Null);
+        assert_eq!(
+            body["freshness"],
+            serde_json::json!({"generated": null, "workflows_done_since": null})
+        );
+    }
+
+    #[tokio::test]
+    async fn the_freshness_counts_the_done_workflows_ended_after_generated() {
+        let (temp, path) = temp_archive();
+        let root = context_project_root(&temp, "valid");
+        let (router, id) = project_rooted_at(&path, &root).await;
+        let (_, other) = {
+            Connection::open(&path)
+                .unwrap()
+                .execute("INSERT INTO projects (root) VALUES ('/elsewhere')", [])
+                .unwrap();
+            request(&router, "/api/projects").await
+        };
+        let other_id = other
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["root"] == "/elsewhere")
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        insert_done_workflow(&path, id, "2026-03-09T00:00:00Z");
+        insert_done_workflow(&path, id, "2026-03-10T08:30:00Z");
+        insert_done_workflow(&path, id, "2026-03-11T00:00:00Z");
+        insert_done_workflow(&path, id, "2026-03-12T00:00:00Z");
+        insert_done_workflow(&path, other_id, "2026-03-12T00:00:00Z");
+        insert_workflow_with_status(&path, id, "stopped", &root, true, false);
+
+        let (_, body) = request(&router, &format!("/api/projects/{id}/context")).await;
+
+        assert_eq!(body["freshness"]["workflows_done_since"], 2);
+    }
+
+    #[tokio::test]
+    async fn symbolic_links_in_the_context_are_skipped() {
+        let (temp, path) = temp_archive();
+        let root = context_project_root(&temp, "valid");
+        let context = root.join(".encordia/context");
+        let secret = temp.path().join("secret.md");
+        std::fs::write(&secret, "---\ndate: 2026-04-01\n---\nsecret\n").unwrap();
+        std::os::unix::fs::symlink(&secret, context.join("entries/2026-04-01-linked.md")).unwrap();
+        std::fs::remove_file(context.join("tools.md")).unwrap();
+        std::os::unix::fs::symlink(&secret, context.join("tools.md")).unwrap();
+        let (router, id) = project_rooted_at(&path, &root).await;
+
+        let (_, body) = request(&router, &format!("/api/projects/{id}/context")).await;
+
+        assert_eq!(body["entries"].as_array().unwrap().len(), 3);
+        assert_eq!(body["tools"], Value::Null);
+
+        std::fs::rename(context.join("entries"), temp.path().join("real-entries")).unwrap();
+        std::os::unix::fs::symlink(temp.path().join("real-entries"), context.join("entries"))
+            .unwrap();
+        let (_, body) = request(&router, &format!("/api/projects/{id}/context")).await;
+        assert_eq!(body["entries"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_file_over_one_mebibyte_is_not_read() {
+        let (temp, path) = temp_archive();
+        let root = context_project_root(&temp, "valid");
+        let context = root.join(".encordia/context");
+        let big = "x".repeat(1024 * 1024 + 1);
+        std::fs::write(context.join("entries/2026-04-01-big.md"), &big).unwrap();
+        std::fs::write(context.join("state.md"), &big).unwrap();
+        let (router, id) = project_rooted_at(&path, &root).await;
+
+        let (_, body) = request(&router, &format!("/api/projects/{id}/context")).await;
+
+        assert_eq!(body["state"], Value::Null);
+        let first = &body["entries"][0];
+        assert_eq!(first["file_name"], "2026-04-01-big.md");
+        assert_eq!(first["title"], "2026-04-01-big.md");
+        assert_eq!(first["too_large"], true);
+        assert_eq!(first["body"], "");
     }
 
     #[tokio::test]
@@ -15530,7 +15772,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 45] = [
+    const API_ROUTES: [(&str, &str); 46] = [
         ("GET", "/api/subscriptions"),
         // An unknown Source: the request ends at the `404`, it writes nothing.
         ("PUT", "/api/subscriptions/some-source"),
@@ -15551,6 +15793,7 @@ mod tests {
         ("GET", "/api/projects/1"),
         ("GET", "/api/projects/none"),
         ("GET", "/api/projects/1/repository"),
+        ("GET", "/api/projects/1/context"),
         // An empty body: the request ends at the `422`, it removes nothing.
         ("POST", "/api/projects/1/worktrees/remove"),
         ("PATCH", "/api/projects/1"),

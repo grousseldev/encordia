@@ -14,6 +14,7 @@ mod opencode_store;
 mod prices;
 mod private_fs;
 mod project;
+mod project_context;
 mod repository;
 mod security;
 mod session_worktree;

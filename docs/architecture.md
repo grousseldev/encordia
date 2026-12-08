@@ -86,6 +86,7 @@ flowchart LR
         WATCH["Surveillance des fichiers<br/>(watch.rs, notify)"]
         WRITER["Thread écrivain<br/>unique chemin d'écriture<br/>(writer.rs, archive.rs)"]
         READ["Lectures de l'API<br/>connexions SQLite en lecture seule"]
+        PCTX["Lecture du Project context<br/>(project_context.rs)"]
         GITM["Lecteur / écrivain git<br/>(git.rs, repository.rs, worktree*.rs)"]
         PRICES["Table de prix LiteLLM<br/>(prices.rs)"]
     end
@@ -93,7 +94,7 @@ flowchart LR
     subgraph CORE["Crate encordia-core (bibliothèque, règles pures)"]
         ADAPT["SourceAdapter :<br/>claude_code, omp, opencode, copilot"]
         MODEL["Modèle commun (model.rs)"]
-        RULES["Règles pures : pricing, stats, execution,<br/>workflow, trigger, cron, firing, arming, diff,<br/>repository, subscription"]
+        RULES["Règles pures : pricing, stats, execution,<br/>workflow, trigger, cron, firing, arming, diff,<br/>repository, subscription, project_context"]
     end
 
     DB[("Archive SQLite<br/>mode WAL")]
@@ -102,6 +103,7 @@ flowchart LR
         STORES[("Session stores<br/>fichiers Claude Code, oh-my-pi et Copilot CLI<br/>base opencode.db")]
         CLIS["CLI des Sources<br/>claude, omp, opencode, copilot"]
         REPO[("Dépôt git du projet<br/>.encordia/workflows, .encordia/triggers,<br/>.agents/skills")]
+        PCFILES[("Project context<br/>.encordia/context/ du dépôt principal")]
         ANTH["api.anthropic.com<br/>/api/oauth/usage et /profile"]
         LITELLM["Table de prix LiteLLM<br/>(téléchargée)"]
         CJSON[("~/.claude.json")]
@@ -117,6 +119,8 @@ flowchart LR
 
     API --> READ
     READ --> DB
+    API -->|"lecture seule"| PCTX
+    PCTX --> PCFILES
     API -->|"WriterRequest"| WRITER
     WRITER --> DB
     WATCH -->|"Batch de chemins"| WRITER
@@ -782,6 +786,27 @@ sequenceDiagram
 - Table de prix : `ModelPrice.max_input_tokens: Option<u64>` est lu du seul champ `max_input_tokens` de LiteLLM (`max_tokens` est la limite de sortie des entrées Claude récentes). Le chargeur garde une entrée qui a un prix ou une fenêtre (il écartait toute entrée à quatre coûts nuls) ; une entrée sans l'un ni l'autre, comme `sample_spec`, reste écartée, et un modèle à fenêtre sans prix n'a toujours pas de coût estimé. `PriceTable::context_window(model, provider)` cherche avec les mêmes clés que le prix (le nom du modèle, puis `<fournisseur>/<modèle>`), avec le modèle et le fournisseur du dernier appel, pas ceux de l'agent.
 - Le détail d'une session (`GET /api/sessions/{source}/{session_id}`) gagne `agent_context_windows` (id d'agent → fenêtre), résolu à la lecture à côté de `agent_costs` et jamais stocké : la clé manque quand l'agent n'a pas de taille de contexte, quand aucune table de prix n'est chargée ou qu'elle ne connaît pas le modèle. Les bindings ts-rs (`web/src/bindings/`) portent `ContextSize` et `Agent.context`.
 - Limite connue : la fenêtre LiteLLM est le maximum du modèle, non la fenêtre que la Source a configurée pour la session (Claude Code sans `[1m]` : 200k, là où la table peut annoncer 1M) ; le pourcentage peut donc être sous-estimé. Après une compaction, la jauge garde la taille d'avant jusqu'au prochain appel.
+
+### Séquence : lire le Project context (jalon 13b, ADR 0058)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant WEB as Interface web (onglet Project context)
+    participant API as API (serve)
+    participant DB as Archive (lecture seule)
+    participant FS as .encordia/context/ (spawn_blocking)
+
+    WEB->>API: GET /api/projects/ID/context
+    API->>DB: racine du projet, Workflows du projet
+    Note over API,DB: inconnu ou none : 404 ; done et ended_at renseigné retenus
+    API->>FS: state.md, tools.md, entries/*.md
+    Note over API,FS: liens symboliques ignorés, fichier de plus de 1 MiB non lu, jamais d'écriture
+    FS-->>API: textes bruts
+    API->>API: project_context::parse_entry, parse_generated, freshness (tolérants)
+    API-->>WEB: ProjectContext (installed: false sans dossier ni racine)
+    Note over WEB: relu au retour du focus et sur workflow-change du projet ouvert
+```
 
 ## Statistiques des workflows (jalon 7, ADR 0017 à 0020)
 Le jalon 7 livre en trois features (spec #214) ; cette section décrit ce que chacune ajoute, 7a d'abord.

@@ -270,6 +270,27 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   the Archive cannot be read. The same listing serves the launch's check, so
   the page and the server judge a start point by one rule),
   `PATCH /api/projects/{id}` (declare/hide, through the writer thread),
+  `GET /api/projects/{id}/context` (the Project context, milestone 13b, ADR
+  0058, spec #570: `ProjectContext {installed, state, tools, entries,
+  freshness}`, read at each request in `spawn_blocking` from
+  `.encordia/context/` under the project's root: `state.md`, `tools.md` (both
+  Markdown text, `null` when absent) and every `*.md` directly under
+  `entries/`, parsed by `encordia_core::project_context`; `ContextEntry
+  {file_name, title, date, kind, milestone, refs, areas, body, front_matter,
+  too_large}`, sorted by date descending then file name; `freshness
+  {generated, workflows_done_since}`: `generated` is `state.md`'s RFC 3339
+  timestamp (a date alone is midnight UTC) and `workflows_done_since` counts
+  the project's `done` Workflows ended strictly after it, both `null` when
+  `generated` is missing or unreadable. `404` for an unknown project and for
+  `none`; `200` with `installed: false`, `state` and `tools` `null`, no
+  entries and a null freshness when the project has no root or no
+  `.encordia/context/` directory; a directory without `state.md` is
+  `installed: true` with an unknown freshness. Symbolic links inside the
+  directory (files or `entries/`) are skipped, never followed; a file over
+  1 MiB is not read (an entry gets its file-name title and `too_large: true`,
+  an oversized `state.md` or `tools.md` is treated as absent). One read-only
+  Archive query; no table, migration, cache or SSE event; nothing is ever
+  written; same token, `Origin` and `Host` guard as every `/api` route),
   `GET /api/projects/{id}/repository` (the Repository status of the project's
   directories, ADR 0015, spec #191: `RepositoryStatus[]`, the project's root
   then each worktree `project_worktrees` lists, in the order of
