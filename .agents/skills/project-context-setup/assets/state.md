@@ -1,9 +1,9 @@
 ---
-generated: @TODAY@
+generated: @NOW@
 ---
 # Project state
 
-Regenerated from [`journal/`](journal/) by the `project-journal` skill.
+Regenerated from [`entries/`](entries/) by the `project-context` skill.
 Open PRs, issues and CI status are not here: ask `gh`.
 
 ## Focus

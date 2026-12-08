@@ -1,0 +1,13 @@
+version: 1
+description: Refresh the Project context when merged PRs have no entry or state.md is a week behind
+when:
+  command:
+    run: ["./.agents/skills/project-context/context-pending.sh", --occurrence]
+    every: 6h
+    timeout: 2m
+    mode: structured
+    values: [prs]
+template: project-context-refresh
+name: "context {{prs}}"
+inputs:
+  prs: "{{prs}}"

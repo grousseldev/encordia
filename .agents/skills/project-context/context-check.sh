@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Checks the format of the local project context: the journal entries and the
+# Checks the format of the local project context: the Context entries and the
 # state file. Prints one "path:line: message" per problem and exits 1 when
 # there is one. Run it from anywhere in the repository, a linked worktree
 # included.
 #
-#   journal-check.sh
+#   context-check.sh
 #
-# The context is <main working tree>/.context (PROJECT_CONTEXT_DIR overrides).
+# The context is <main working tree>/.encordia/context (PROJECT_CONTEXT_DIR overrides).
 
 set -uo pipefail
 
 if [ -n "${PROJECT_CONTEXT_DIR:-}" ]; then
   ctx="$PROJECT_CONTEXT_DIR"
 else
-  ctx="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.context"
+  ctx="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.encordia/context"
 fi
-JOURNAL_DIR="$ctx/journal"
+ENTRIES_DIR="$ctx/entries"
 STATE_FILE="$ctx/state.md"
 MAX_ENTRY_LINES="${MAX_ENTRY_LINES:-40}"
 MAX_STATE_LINES="${MAX_STATE_LINES:-150}"
@@ -26,11 +26,11 @@ fail() {
   errors=$((errors + 1))
 }
 
-if [ ! -d "$JOURNAL_DIR" ]; then
-  fail "$JOURNAL_DIR: missing directory"
+if [ ! -d "$ENTRIES_DIR" ]; then
+  fail "$ENTRIES_DIR: missing directory"
 fi
 
-for f in "$JOURNAL_DIR"/*.md; do
+for f in "$ENTRIES_DIR"/*.md; do
   [ -e "$f" ] || continue
   name=$(basename "$f")
   [ "$name" = "README.md" ] && continue
@@ -74,8 +74,8 @@ done
 if [ ! -f "$STATE_FILE" ]; then
   fail "$STATE_FILE: missing file"
 else
-  if ! sed -n '2,5p' "$STATE_FILE" | grep -qE '^generated: [0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
-    fail "$STATE_FILE:1: front matter must hold generated: YYYY-MM-DD"
+  if ! sed -n '2,5p' "$STATE_FILE" | grep -qE '^generated: ([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2}))$'; then
+    fail "$STATE_FILE:1: front matter must hold generated: YYYY-MM-DDTHH:MM:SSZ (RFC 3339, UTC)"
   fi
   lines=$(wc -l <"$STATE_FILE" | tr -d ' ')
   if [ "$lines" -gt "$MAX_STATE_LINES" ]; then
@@ -84,7 +84,7 @@ else
 fi
 
 if [ "$errors" -gt 0 ]; then
-  echo "journal-check: $errors problem(s)"
+  echo "context-check: $errors problem(s)"
   exit 1
 fi
-echo "journal-check: ok"
+echo "context-check: ok"

@@ -24,7 +24,7 @@ in a terminal shown in the browser, with its live usage.
 Contents: [Install](#install) · [Quick start](#quick-start) ·
 [Try it](#try-it) · [Archive](#archive) · [Templates](#templates) ·
 [Triggers](#triggers) · [Workflows](#workflows) · [Serve](#serve) ·
-[Roadmap](#roadmap) ·
+[Project context](#project-context) · [Roadmap](#roadmap) ·
 [Development](#development) · [Privacy](#privacy) · [License](#license)
 
 - **Zero config**: reads the session data your tools already write on disk.
@@ -3001,6 +3001,67 @@ connection and Terminal WebSocket, and stops every Terminal's Source and
 every Workflow's running steps (see Terminal lifetime and Workflows).
 A real Archive error while indexing or watching makes
 it print the error, shut down and exit non-zero, like `index --watch`.
+
+## Project context
+
+The **Project context** is a project's local base of information, in
+`.encordia/context/` at the root of its main checkout. Agents write it, you
+read it. It keeps the why of changes, the decisions and the known pitfalls,
+never fast-changing state (open PRs, issues, CI): ask your host for those.
+It is excluded from git through `.git/info/exclude`, so it is never
+committed, pushed or in conflict, and a linked worktree (a Workflow's
+included) uses the one of the main checkout.
+
+```
+.encordia/context/
+├── README.md       the entry format
+├── state.md        the summary to read first, regenerated from the entries
+├── skipped.md      merged PRs deliberately left without an entry
+└── entries/        one Context entry per event: <YYYY-MM-DD>-<slug>.md
+```
+
+### Installing the skills
+
+Two skills in `.agents/skills/` of this repository keep it:
+`project-context` (read, write, refresh and check) and
+`project-context-setup` (install and fill it from recent history).
+
+1. Once per machine, from a checkout of Encordia:
+   `.agents/skills/project-context-setup/install.sh --machine`. It links both
+   skills into `~/.claude/skills/` (Claude Code and OpenCode read it) and says
+   whether your global instructions (`~/.claude/CLAUDE.md`, or
+   `~/.config/opencode/AGENTS.md`) mention the Project context; when they do
+   not, append `assets/global-instructions.md` to them.
+2. Once per repository, ask your agent to run the `project-context-setup`
+   skill. It inspects the repository, asks a few questions, then runs
+   `install.sh <repository dir> --lang <language> [--encordia]`, which creates
+   `.encordia/context/` and excludes it from git, then backfills the entries
+   and `state.md`. An existing `.context/` is moved to the new location
+   (`journal/` becomes `entries/`) and its exclude line replaced; nothing
+   existing is ever overwritten.
+
+`generated` in the front matter of `state.md` is an RFC 3339 UTC timestamp
+(`2026-12-08T09:30:00Z`); a date alone is still accepted.
+`.agents/skills/project-context/context-check.sh` checks the format and
+`context-pending.sh` lists the merged PRs with no entry and says whether
+`state.md` is behind.
+
+### The refresh template and Trigger
+
+With `--encordia`, the setup installs a `project-context-refresh` template
+and Trigger, excluded from git. The Trigger runs `context-pending.sh` every 6
+hours and starts the template when merged PRs have no entry or `state.md` is
+a week behind; the template writes the missing entries and regenerates
+`state.md`. Arm the Trigger on the project page (see Triggers). Encordia's
+own repository versions both in `.encordia/`. A Trigger named `journal-refresh`
+from an earlier setup turns `removed`: remove its files and arm
+`project-context-refresh`.
+
+### The tab
+
+A "Project context" tab on the project page, to show the summary, the entries
+and how fresh they are, is planned (milestone 13b). Encordia only reads the
+Project context, it never writes it.
 
 ## Roadmap
 
