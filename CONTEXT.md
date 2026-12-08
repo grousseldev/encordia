@@ -132,6 +132,14 @@ _Avoid_: title (that is the one a Source generates for its sessions)
 Where the repository stands in one directory of a project (its root or a worktree): the branch or detached HEAD, ahead and behind its upstream and the Default branch, the Uncommitted files, and the git operation in progress. Read from git on demand, never archived.
 _Avoid_: git status (that is the command), state, health, sync status
 
+**Project context**:
+A project's local base of information, in `.encordia/context/` of its main checkout, written by agents and read by Encordia. It keeps the why of changes, the decisions and the known pitfalls, never fast-changing state.
+_Avoid_: context (alone), journal, log, memory, notes
+
+**Context entry**:
+A dated file of `entries/` about a change, a decision, an ADR, a release, an incident or a milestone, with its front matter (`date`, `kind`, `refs`, `areas`) and its **Why** and **Watch out** parts.
+_Avoid_: journal entry, log entry, note, record
+
 **Default branch**:
 The remote's default branch as the repository knows it locally, as of its last fetch: `origin/HEAD`, else `origin/main`, else `origin/master`.
 _Avoid_: main (that is a name), trunk, base branch (it would be confused with Diff base)

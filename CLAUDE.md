@@ -11,7 +11,8 @@ Code, oh-my-pi, OpenCode, Copilot CLI), shows agents/subagents as a graph with t
 duration and cost, groups sessions by project, launches and resumes sessions
 from the browser (Terminals), reads and validates workflow Templates versioned
 in a repository, runs them as Workflows inside `serve`, shows each step's diff
-and the Repository status (read from git, never written), tracks cost, time and
+the Repository status (read from git, never written) and the Project context
+(`.encordia/context/`, read in a project tab, never written), tracks cost, time and
 Context size over time, shows Subscription limits (indication only) and starts
 Workflows from Triggers (`.encordia/triggers/<name>.yaml`, armed per machine).
 

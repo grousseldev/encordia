@@ -96,5 +96,8 @@ System · Light · Dark switch kept per browser) gives the web UI a dark and a l
 Theme: semantic colour tokens in one `@theme` block (dark) and a light set, DM Sans and Space Grotesk bundled into the binary, the Encordia logo as
 favicon, orange reserved for the brand and actions; nothing changes in Rust, the API, the
 Archive or the bindings. To write or edit a workflow
-Template, use the `encordia-template` skill
+**Project context** (milestone 13, ADR 0058, spec #570; 13a moves the local base to
+`.encordia/context/` and renames its skills and scripts, 13b adds `GET /api/projects/{id}/context`
+and the "Project context" tab of the project page): Encordia reads a project's Project context
+on demand from its main checkout and never writes it; no Archive change. Template, use the `encordia-template` skill
 (`.agents/skills/encordia-template/`, its format reference is `REFERENCE.md`).
