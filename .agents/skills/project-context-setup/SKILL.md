@@ -46,8 +46,9 @@ Find, without asking:
   `adr/`, or grep for `adr`), a roadmap, a changelog, release tags.
 - The host and tracker, from `git remote -v`: GitHub (`gh repo view --json
   nameWithOwner`, `gh auth status`), GitLab (`glab`) or none. `install.sh`
-  writes `tools.md` from the remote (base URL, form of each kind of ref, CLI);
-  check it, and the ADR directory it found. Without `gh`, the backfill reads
+  writes `tools.md` from the remote (base URL, form of each kind of ref, CLI)
+  and from the repository (ADR directory, issue tracker, docs); check it,
+  and the ADR directory it found. Without `gh`, the backfill reads
   `git log` and the tracker by hand, and `context-pending.sh` reports the
   missing PRs unavailable (it still checks `state.md`): say so.
 - History size: `gh pr list --state merged --limit 200 --json number,mergedAt`.
