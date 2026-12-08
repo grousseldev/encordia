@@ -302,6 +302,7 @@ fn push_prompts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::AgentTurn;
 
     #[test]
     fn invalid_utf8_is_an_issue_and_crlf_lines_are_read() {
@@ -319,7 +320,6 @@ mod tests {
             "stream did not contain valid UTF-8"
         );
     }
-    use crate::model::AgentTurn;
 
     #[test]
     fn broken_and_unknown_lines_do_not_stop_parsing() {
