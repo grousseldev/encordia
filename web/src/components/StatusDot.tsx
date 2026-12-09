@@ -6,6 +6,7 @@ const DOT_COLORS: Record<Tone, string> = {
   warning: 'bg-warning',
   error: 'bg-error',
   muted: 'bg-muted',
+  pale: 'bg-pale',
 }
 
 /** A small round dot in a status's colour; its `title` and `aria-label` tell

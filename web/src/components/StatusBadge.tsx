@@ -10,6 +10,7 @@ const TINT: Record<Tone, string> = {
   warning: 'bg-warning/15 text-warning',
   error: 'bg-error/15 text-error',
   muted: 'bg-muted/15 text-muted',
+  pale: 'bg-pale/15 text-pale',
 }
 
 const OUTLINE: Record<Tone, string> = {
@@ -18,6 +19,7 @@ const OUTLINE: Record<Tone, string> = {
   warning: 'border-warning text-warning',
   error: 'border-error text-error',
   muted: 'border-muted text-muted',
+  pale: 'border-pale text-pale',
 }
 
 const SOLID: Record<Tone, string> = {
@@ -26,6 +28,7 @@ const SOLID: Record<Tone, string> = {
   warning: 'bg-warning text-canvas',
   error: 'bg-error text-canvas',
   muted: 'bg-muted text-canvas',
+  pale: 'bg-pale text-canvas',
 }
 
 const FILLS: Record<Fill, Record<Tone, string>> = {

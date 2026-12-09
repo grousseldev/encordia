@@ -21,8 +21,8 @@ describe('the Theme tokens', () => {
   const light = colorTokens("[data-theme='light']")
   const dark = colorTokens("[data-theme='dark']")
 
-  it('are the 14 colour names of the spec', () => {
-    expect(base.size).toBe(14)
+  it('are the 15 colour names of the spec', () => {
+    expect(base.size).toBe(15)
   })
 
   it('are the same names in @theme, the light block and the dark block', () => {
