@@ -2,9 +2,10 @@
 // every `running`, `waiting` or `stopped` Workflow of the projects that are
 // not hidden, in the order the server gives, with no pagination and no
 // action: the Workflow's page is where one acts. Rows are grouped by project
-// under a subtitle: the project's link and its Workflow count. A row has its status, its
-// name (a link to the Workflow) and its template, a second line saying what
-// is happening, and on the right its Elapsed time and Step cost, the figures of the Workflow page's header.
+// under a subtitle: the project's link and its Workflow count. A row has its
+// status, its name (a link to the Workflow) and its template, a second line
+// saying what is happening, and on the right its Elapsed time and Step cost,
+// the figures of the Workflow page's header.
 
 import { Link } from 'react-router'
 import type { InProgressWorkflowRow } from '../bindings/InProgressWorkflowRow'
