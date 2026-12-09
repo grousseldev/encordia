@@ -21,24 +21,32 @@ function stubFetch(response: () => Response) {
   return stub
 }
 
-function renderRepository(
-  statuses: RepositoryStatus[],
-  client = new QueryClient(),
-  { expandWorktrees = true } = {},
+function repositoryTree(
+  statuses: RepositoryStatus[] | null,
+  client: QueryClient,
+  error: string | null = null,
 ) {
-  render(
+  return (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <ProjectRepository
           projectId={4}
           statuses={statuses}
-          error={null}
+          error={error}
           refreshing={false}
           onRefresh={() => {}}
         />
       </QueryClientProvider>
-    </MemoryRouter>,
+    </MemoryRouter>
   )
+}
+
+function renderRepository(
+  statuses: RepositoryStatus[],
+  client = new QueryClient(),
+  { expandWorktrees = true } = {},
+) {
+  render(repositoryTree(statuses, client))
   if (expandWorktrees && statuses.length > 1) {
     fireEvent.click(screen.getByRole('button', { name: /^Show worktrees/ }))
   }
@@ -116,6 +124,21 @@ describe('ProjectRepository, worktrees toggle', () => {
     expect(screen.queryByRole('button', { name: 'Remove worktree alpha' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Show worktrees (1)' })).not.toBeNull()
     expect(screen.getByRole('dialog', { name: 'Remove worktree alpha?' })).not.toBeNull()
+  })
+
+  it('shows the error while the worktrees are hidden and once they are shown', () => {
+    render(repositoryTree([ROOT, ALPHA], new QueryClient(), 'git failed'))
+
+    expect(screen.getByText('git failed')).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Show worktrees (1)' }))
+    expect(screen.getByText('git failed')).not.toBeNull()
+  })
+
+  it('shows the first read message and no toggle before any status', () => {
+    render(repositoryTree(null, new QueryClient()))
+
+    expect(screen.getByText('Reading repository…')).not.toBeNull()
+    expect(screen.queryByRole('button', { name: /worktrees/ })).toBeNull()
   })
 })
 
