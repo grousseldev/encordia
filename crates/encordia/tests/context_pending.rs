@@ -1,5 +1,5 @@
-//! `context-pending.sh` with `glab` (spec #578 / ticket #585), through the
-//! real script with a stubbed `glab` on the `PATH`.
+//! `context-pending.sh` with `glab` (spec #578 / ticket #585) and `gh`, through
+//! the real script with a stubbed CLI on the `PATH`.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -146,6 +146,29 @@ fn a_glab_failing_after_the_list_prints_no_partial_list() {
     let body = stub(fixture.dir.path()).replace(r#""api "*) echo '[]'"#, r#""api "*) exit 1"#);
     fixture.write_stub("glab", &body);
     let out = text(&fixture.run(&[]).stdout);
+    assert!(out.contains("missing PRs: unavailable"), "{out}");
+}
+
+#[test]
+fn gh_lists_the_pull_requests_with_no_entry() {
+    let fixture = Fixture::new(Some("gh"), None);
+    fixture.write_stub(
+        "gh",
+        r#"case "$1 $2" in "pr list") printf '10\n12 7\n' ;; *) exit 1 ;; esac"#,
+    );
+    let output = fixture.run(&[]);
+    assert!(output.status.success());
+    let out = text(&output.stdout);
+    assert!(out.contains("missing PRs: 12\n"), "{out}");
+}
+
+#[test]
+fn a_failing_gh_is_unavailable() {
+    let fixture = Fixture::new(Some("gh"), None);
+    fixture.write_stub("gh", "exit 1");
+    let output = fixture.run(&[]);
+    assert!(output.status.success());
+    let out = text(&output.stdout);
     assert!(out.contains("missing PRs: unavailable"), "{out}");
 }
 
