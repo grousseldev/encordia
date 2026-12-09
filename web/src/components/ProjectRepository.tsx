@@ -68,14 +68,6 @@ export function ProjectRepository({
         <p className="mt-2 text-sm text-muted">Reading repository…</p>
       )}
       {root !== undefined && <DirectoryBlock status={root} onRemove={null} />}
-      {showWorktrees &&
-        worktrees.map((status) => (
-          <DirectoryBlock
-            key={status.path}
-            status={status}
-            onRemove={() => setRemoving({ name: status.name, path: status.path })}
-          />
-        ))}
       {worktrees.length > 0 && (
         <button
           type="button"
@@ -86,6 +78,14 @@ export function ProjectRepository({
           {showWorktrees ? 'Hide' : 'Show'} worktrees ({worktrees.length})
         </button>
       )}
+      {showWorktrees &&
+        worktrees.map((status) => (
+          <DirectoryBlock
+            key={status.path}
+            status={status}
+            onRemove={() => setRemoving({ name: status.name, path: status.path })}
+          />
+        ))}
       {removing !== null && (
         <RemoveWorktreeDialog
           projectId={projectId}
