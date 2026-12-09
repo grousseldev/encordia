@@ -29,11 +29,23 @@ describe('HomeReviewTriggers', () => {
     expect(markup).toContain('deps')
   })
 
+  it('groups the rows by project, in first-appearance order, with no count', () => {
+    const other = { project: { id: 2, name: 'two' }, trigger: triggerRow({ name: 'b-one' }) }
+    const same = { project: { id: 12, name: 'my-app' }, trigger: triggerRow({ name: 'c-one' }) }
+    const markup = render([row, other, same])
+
+    expect(markup.match(/>my-app/g)).toHaveLength(1)
+    expect(markup.indexOf('nightly')).toBeLessThan(markup.indexOf('c-one'))
+    expect(markup.indexOf('c-one')).toBeLessThan(markup.indexOf('b-one'))
+    expect(markup).not.toContain('(2)')
+  })
+
   it('links the name and the project to the project page, never to a Trigger page', () => {
     const markup = render([row])
 
     expect(markup).toMatch(/<a [^>]*href="\/projects\/12"[^>]*>nightly<\/a>/)
-    expect(markup).toMatch(/<a [^>]*href="\/projects\/12"[^>]*>my-app<\/a>/)
+    expect(markup).toMatch(/<a [^>]*href="\/projects\/12"[^>]*>my-app[^<]*<\/a>/)
+    expect(markup.match(/href="\/projects\/12"/g)).toHaveLength(2)
     expect(markup).not.toContain('/triggers/')
     expect(markup).not.toContain('<button')
     expect(markup).not.toContain('Next ')

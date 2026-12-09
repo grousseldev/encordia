@@ -110,6 +110,21 @@ describe('HomeUpcomingTriggers', () => {
     expect(markup).not.toContain('No upcoming trigger.')
   })
 
+  it('groups the rows by project under one subtitle linking to the project, with no count', () => {
+    const t = (name: string) => triggerRow({ name, state: 'armed', next_due: 'at_once' })
+    const markup = render([
+      { project: { id: 1, name: 'one' }, trigger: t('a') },
+      { project: { id: 2, name: 'two' }, trigger: t('b') },
+      { project: { id: 1, name: 'one' }, trigger: t('c') },
+    ])
+
+    expect(markup.match(/href="\/projects\/1"/g)).toHaveLength(1)
+    expect(markup).toMatch(/href="\/projects\/2"[^>]*>two/)
+    expect(markup).not.toContain('(2)')
+    expect(markup.indexOf('/triggers/a')).toBeLessThan(markup.indexOf('/triggers/c'))
+    expect(markup.indexOf('/triggers/c')).toBeLessThan(markup.indexOf('/triggers/b'))
+  })
+
   it('says there is no upcoming trigger when the list is empty', () => {
     const markup = render([])
 
@@ -150,7 +165,9 @@ describe('HomeUpcomingTriggers', () => {
     )
 
     expect(markup).toContain('nightly')
-    expect(markup).toMatch(/class="[^"]*text-error[^"]*"[^>]*>Could not read the triggers of 2 projects\.</)
+    expect(markup).toMatch(
+      /class="[^"]*text-error[^"]*"[^>]*>Could not read the triggers of 2 projects\.</,
+    )
   })
 
   it('writes project in the singular for one failed read, and says nothing when none failed', () => {
