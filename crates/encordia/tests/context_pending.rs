@@ -45,15 +45,20 @@ impl Fixture {
             )
             .unwrap();
         }
-        let bin = dir.path().join("bin");
-        fs::create_dir_all(&bin).unwrap();
-        if let Some(body) = glab {
-            let path = bin.join("glab");
-            fs::write(&path, format!("#!/usr/bin/env bash\n{body}\n")).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        fs::create_dir_all(dir.path().join("bin")).unwrap();
         fs::write(dir.path().join("mrs.json"), MERGE_REQUESTS).unwrap();
-        Self { dir }
+        let fixture = Self { dir };
+        if let Some(body) = glab {
+            fixture.write_stub("glab", body);
+        }
+        fixture
+    }
+
+    /// An executable `name` on the `PATH` of the script, running `body`.
+    fn write_stub(&self, name: &str, body: &str) {
+        let path = self.dir.path().join("bin").join(name);
+        fs::write(&path, format!("#!/usr/bin/env bash\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -84,10 +89,7 @@ esac"#,
 
 fn working_glab() -> Fixture {
     let fixture = Fixture::new(Some("glab"), None);
-    let body = stub(fixture.dir.path());
-    let path = fixture.dir.path().join("bin/glab");
-    fs::write(&path, format!("#!/usr/bin/env bash\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.write_stub("glab", &stub(fixture.dir.path()));
     fixture
 }
 
@@ -142,9 +144,7 @@ fn a_failing_glab_prints_no_partial_list() {
 fn a_glab_failing_after_the_list_prints_no_partial_list() {
     let fixture = Fixture::new(Some("glab"), None);
     let body = stub(fixture.dir.path()).replace(r#""api "*) echo '[]'"#, r#""api "*) exit 1"#);
-    let path = fixture.dir.path().join("bin/glab");
-    fs::write(&path, format!("#!/usr/bin/env bash\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.write_stub("glab", &body);
     let out = text(&fixture.run(&[]).stdout);
     assert!(out.contains("missing PRs: unavailable"), "{out}");
 }
