@@ -2565,8 +2565,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (issue #493). The Repository section hides the worktree blocks by default
   (spec #566): only the root shows, with a "Show worktrees (n)" /
   "Hide worktrees (n)" button (`aria-expanded`, absent without a worktree);
-  the choice lives in `ProjectRepository`'s state (kept across a refresh,
-  reset on reload), and an open "Remove worktree" confirmation stays open
+  the choice is kept in `ProjectRepository` (across a refresh, reset on
+  reload), and an open "Remove worktree" confirmation stays open
   when the list is hidden. In all three, the link's `href` is `vscodeUrl(path)`
   (`web/src/lib/vscodeUrl.ts`), `vscode://file/<path>` with each segment
   encoded by `encodeURIComponent` (and `'` as `%27`), the `/` kept. The
