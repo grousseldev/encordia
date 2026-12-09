@@ -79,7 +79,7 @@ fn stub(root: &Path) -> String {
     format!(
         r#"case "$1 $2" in
   "mr list") if [ "$(echo "$@" | grep -c -- '--page 1')" = 1 ]; then cat '{}'; else echo '[]'; fi ;;
-  "api projects/:id/merge_requests/11/closes_issues") echo '[{{"iid":5}}]' ;;
+  "api projects/:id/merge_requests/11/closes_issues?per_page=100") echo '[{{"iid":5}}]' ;;
   "api "*) echo '[]' ;;
   *) exit 1 ;;
 esac"#,

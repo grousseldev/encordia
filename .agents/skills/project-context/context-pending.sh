@@ -105,7 +105,7 @@ list_glab() {
       | select(.title | test($skip) | not)
       | .iid' <<<"$json") || return 1
     for iid in $iids; do
-      closes=$(glab api "projects/:id/merge_requests/$iid/closes_issues" | jq -r '[.[].iid] | map(tostring) | join(" ")') || return 1
+      closes=$(glab api "projects/:id/merge_requests/$iid/closes_issues?per_page=100" | jq -r '[.[].iid] | map(tostring) | join(" ")') || return 1
       echo "$iid $closes"
     done
     older=$(jq --arg since "$since" '[.[] | select(.merged_at != null and .merged_at < $since)] | length' <<<"$json") || return 1
