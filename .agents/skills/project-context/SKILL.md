@@ -120,12 +120,14 @@ Run when asked to refresh, catch up or backfill, or by the
    (`date -u +%Y-%m-%dT%H:%M:%SZ`) and these sections, in this order:
    - `## Focus`: the current goal or milestone, in 2 to 5 lines.
    - `## Recent changes`: the last 10 to 15 meaningful entries, one line
-     each (`- 2026-12-08 [title](entries/<file>) (PR#531)`).
+     each (`- 2026-12-08 [title](entries/<file>) ([PR#531](<base>/pull/531))`).
    - `## Decisions in force`: the decisions and ADRs that shape current work,
      one line each with their ref. Drop the superseded ones.
    - `## Watch out`: the `**Watch out**` lines still true today (check the
      code when in doubt), one line each with the entry it comes from.
    - `## Open threads`: work started and not finished, follow-ups announced
      by entries and not done since. Never a list of open PRs or issues.
+   Every ref written in `state.md` is a link when the host has a form for it
+   (see "Refs as links"); the `refs:` of an entry's front matter stays plain.
    Under 150 lines. A section with nothing holds `None.`
 4. Run `context-check.sh` until it says `ok`. Never commit anything.
