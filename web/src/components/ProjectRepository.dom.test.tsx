@@ -24,7 +24,7 @@ function stubFetch(response: () => Response) {
 function renderRepository(
   statuses: RepositoryStatus[],
   client = new QueryClient(),
-  { showWorktrees = true } = {},
+  { expandWorktrees = true } = {},
 ) {
   render(
     <MemoryRouter>
@@ -39,7 +39,7 @@ function renderRepository(
       </QueryClientProvider>
     </MemoryRouter>,
   )
-  if (showWorktrees && statuses.length > 1) {
+  if (expandWorktrees && statuses.length > 1) {
     fireEvent.click(screen.getByRole('button', { name: /^Show worktrees/ }))
   }
   return client
@@ -80,7 +80,7 @@ describe('ProjectRepository, the Directory command button and the Open in VS Cod
 
 describe('ProjectRepository, worktrees toggle', () => {
   it('hides the worktree blocks by default and shows only the root', () => {
-    renderRepository([ROOT, ALPHA, BETA], new QueryClient(), { showWorktrees: false })
+    renderRepository([ROOT, ALPHA, BETA], new QueryClient(), { expandWorktrees: false })
 
     expect(screen.getByText('my-app')).not.toBeNull()
     expect(screen.queryByText('alpha')).toBeNull()
@@ -90,7 +90,7 @@ describe('ProjectRepository, worktrees toggle', () => {
   })
 
   it('shows every worktree block, then hides them again', () => {
-    renderRepository([ROOT, ALPHA, BETA], new QueryClient(), { showWorktrees: false })
+    renderRepository([ROOT, ALPHA, BETA], new QueryClient(), { expandWorktrees: false })
 
     fireEvent.click(screen.getByRole('button', { name: 'Show worktrees (2)' }))
     expect(screen.getByText('alpha')).not.toBeNull()
@@ -103,7 +103,7 @@ describe('ProjectRepository, worktrees toggle', () => {
   })
 
   it('renders no toggle without a worktree', () => {
-    renderRepository([ROOT], new QueryClient(), { showWorktrees: false })
+    renderRepository([ROOT], new QueryClient(), { expandWorktrees: false })
 
     expect(screen.queryByRole('button', { name: /worktrees/ })).toBeNull()
   })
