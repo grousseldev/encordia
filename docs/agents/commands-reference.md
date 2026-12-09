@@ -276,7 +276,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `.encordia/context/` under the project's root: `state.md` (served without
   its front matter, by `state_body`; a `state.md` with no readable front
   matter is served whole), `tools.md` (both Markdown text, `null` when
-  absent) and every `*.md` directly under
+  absent; `refs.md`, which only the `project-context` skill reads, is not
+  served) and every `*.md` directly under
   `entries/`, parsed by `encordia_core::project_context`; `ContextEntry
   {file_name, title, date, kind, milestone, refs, areas, body, front_matter,
   too_large}`, sorted by date descending then file name; `freshness
