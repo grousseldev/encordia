@@ -64,21 +64,26 @@ export function relativeTime(instant: string, now: Date): string | null {
   return 'just now'
 }
 
-/** The freshness line of `state.md`: when it was generated (relative; the
- * exact time is `title`) and how many Workflows are done since, or that both
- * are unknown. */
+/** The freshness line of `state.md`: when it was generated (the date and
+ * time, then how long ago) and how many Workflows are done since, or that
+ * both are unknown. `locale` is the browser's when omitted. */
 export function freshnessLine(
   freshness: ContextFreshness,
   now: Date,
+  locale?: string,
 ): { text: string; title: string | null } {
   const relative = freshness.generated === null ? null : relativeTime(freshness.generated, now)
   if (freshness.generated === null || relative === null) {
     return { text: 'Freshness unknown: state.md has no generated time.', title: null }
   }
+  const absolute = new Date(freshness.generated).toLocaleString(locale, {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
   const since = freshness.workflows_done_since
   const done = since === null ? '' : ` · ${plural(since, 'Workflow')} done since`
-  return {
-    text: `Generated ${relative}${done}`,
-    title: new Date(freshness.generated).toLocaleString(),
-  }
+  return { text: `Generated ${absolute} (${relative})${done}`, title: freshness.generated }
 }

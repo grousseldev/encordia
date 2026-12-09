@@ -104,7 +104,7 @@ pub fn read(root: Option<&Path>, done_ended_at: &[DateTime<Utc>]) -> ProjectCont
     let freshness: ContextFreshness = parsing::freshness(generated, done_ended_at);
     ProjectContext {
         installed: true,
-        state,
+        state: state.map(|text| parsing::state_body(&text).to_string()),
         tools: text_of("tools.md"),
         entries: read_entries(&dir.join("entries")),
         freshness,

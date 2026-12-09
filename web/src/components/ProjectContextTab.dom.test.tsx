@@ -105,7 +105,7 @@ describe('the Project context tab', () => {
   it('shows the freshness line, and links the refresh message to the Overview tab', () => {
     renderTab(CONTEXT)
 
-    const line = screen.getByText('Generated 3 hours ago · 2 Workflows done since')
+    const line = screen.getByText(/^Generated .*\d{4}.* \(3 hours ago\) · 2 Workflows done since$/)
     expect(line.getAttribute('title')).not.toBeNull()
     expect(screen.getByText(/Run the dedicated workflow to trigger the refresh of the context/)).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Overview' }).getAttribute('href')).toBe('/projects/4')

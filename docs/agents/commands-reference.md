@@ -273,8 +273,10 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `GET /api/projects/{id}/context` (the Project context, milestone 13b, ADR
   0058, spec #570: `ProjectContext {installed, state, tools, entries,
   freshness}`, read at each request in `spawn_blocking` from
-  `.encordia/context/` under the project's root: `state.md`, `tools.md` (both
-  Markdown text, `null` when absent) and every `*.md` directly under
+  `.encordia/context/` under the project's root: `state.md` (served without
+  its front matter, by `state_body`; a `state.md` with no readable front
+  matter is served whole), `tools.md` (both Markdown text, `null` when
+  absent) and every `*.md` directly under
   `entries/`, parsed by `encordia_core::project_context`; `ContextEntry
   {file_name, title, date, kind, milestone, refs, areas, body, front_matter,
   too_large}`, sorted by date descending then file name; `freshness
@@ -377,8 +379,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (milestone 13b, `ProjectContextTab`, read only: `projectKeys.context`, read
   only while the tab is shown, refetched on window focus and invalidated by a
   `workflow-change` of the project, `resync` and reconnection) a freshness
-  line (generated time relative, exact on hover, "N Workflows done since", or
-  unknown), a message pointing at the Overview tab to run the refresh Workflow
+  line (generated date and time, then how long ago, "N Workflows done
+  since", or unknown; e.g. "Generated 9 Dec 2026, 09:58 (2 hours ago) · 3
+  Workflows done since", the exact instant on hover), a message pointing at the Overview tab to run the refresh Workflow
   (no refresh button), `state.md` as Markdown, `tools.md` in a collapsed
   "Tools" section and the entries newest first with a `kind` filter, an
   `areas` filter (AND), a text search over title and body, a "no front

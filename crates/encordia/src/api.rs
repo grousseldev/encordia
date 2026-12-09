@@ -7434,12 +7434,10 @@ mod tests {
 
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["installed"], true);
-        assert!(
-            body["state"]
-                .as_str()
-                .unwrap()
-                .contains("Where the project stands")
-        );
+        let state = body["state"].as_str().unwrap();
+        assert!(state.contains("Where the project stands"));
+        assert!(!state.contains("generated"), "{state}");
+        assert!(!state.starts_with("---"), "{state}");
         assert!(body["tools"].is_string());
         let names: Vec<&str> = body["entries"]
             .as_array()
