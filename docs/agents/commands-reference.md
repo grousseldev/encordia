@@ -383,16 +383,24 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   line (generated date and time, then how long ago, "N Workflows done
   since", or unknown; e.g. "Generated 9 Dec 2026, 09:58 (2 hours ago) · 3
   Workflows done since", the exact instant on hover), a message pointing at the Overview tab to run the refresh Workflow
-  (no refresh button), in two columns from the `lg` breakpoint (one below,
-  each scrolling on its own): on the left that line and message, `state.md`
-  as Markdown and `tools.md` in a collapsed "Tools" section; on the right the
+  (no refresh button), in a main area (that line and message, `state.md`
+  as Markdown and `tools.md` in a collapsed "Tools" section) and, on the
+  right, a collapsible `ResizablePanel` (`PanelKind` `context`, default
+  `w-[28rem]`, minimum 448 px, width kept in `localStorage`) holding the
+  entries; a "Hide entries" / "Show entries" button (`aria-expanded`,
+  `aria-controls`) toggles it, the choice is kept in `localStorage`
+  (`encordia.contextEntriesOpen`), and with nothing stored it is open on a
+  wide screen (`min-width: 1024px`, and where there is no `matchMedia`) and
+  closed otherwise; collapsed, the state takes the full width. From the `lg`
+  breakpoint the main area and the panel scroll on their own. The panel shows the
   entries newest first with a `kind` filter, an `areas` filter (AND), a text
   search over title and body, a "no front matter" / "too large" badge and each
   entry opened as Markdown. A relative link of `state.md` to
   `entries/<file>.md` (`MarkdownText`'s `onLocalLink`: no URL scheme, not an
   anchor; the other links keep opening in a new tab) resets the filters, sets
   the `file` filter (`ContextFilters.file`) to that entry, opens it and shows
-  a removable "Entry: <title> ×" chip above the list; a relative link to a
+  a removable "Entry: <title> ×" chip above the list and opens the entries
+  panel if it was hidden; a relative link to a
   file that is not an entry does nothing. With
   `installed: false`, an empty state linking to the guide's Project context
   section. Each template

@@ -31,6 +31,8 @@ import {
 
 export interface ResizablePanelProps {
   kind: PanelKind
+  /** The `id` of the `<aside>`, for an `aria-controls`. */
+  id?: string
   /** The width classes of the panel until the user drags, `min-w-*` included. */
   defaultClassName: string
   /** The narrowest the panel gets, in px. */
@@ -46,6 +48,7 @@ function windowWidth(): number {
 
 export function ResizablePanel({
   kind,
+  id,
   defaultClassName,
   minWidth,
   className = '',
@@ -148,6 +151,7 @@ export function ResizablePanel({
         className="w-1 shrink-0 cursor-col-resize touch-none bg-transparent hover:bg-border focus-visible:bg-accent focus-visible:outline-none"
       />
       <aside
+        id={id}
         ref={asideRef}
         style={width === null ? undefined : { width }}
         className={`${defaultClassName} shrink-0 ${className}`}

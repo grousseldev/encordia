@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { ContextEntry } from '../bindings/ContextEntry'
 import type { ProjectContext } from '../bindings/ProjectContext'
 import { ProjectContextTab } from './ProjectContextTab'
@@ -42,7 +42,19 @@ function renderTab(context: ProjectContext | null) {
 
 const listed = () => screen.queryAllByRole('listitem').map((item) => item.textContent ?? '')
 
-afterEach(cleanup)
+// jsdom has no ResizeObserver, which the side panel uses.
+beforeAll(() => {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+})
+
+afterEach(() => {
+  cleanup()
+  window.localStorage.clear()
+})
 
 describe('the Project context tab', () => {
   it('renders state.md as Markdown and keeps Tools collapsed', () => {
@@ -92,6 +104,49 @@ describe('the Project context tab', () => {
     expect(listed()[0]).toContain('Parser rewrite')
   })
 
+  describe('the entries panel', () => {
+    it('is open by default, and the toggle hides and shows it', () => {
+      renderTab(CONTEXT)
+      const toggle = screen.getByRole('button', { name: 'Hide entries' })
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
+      expect(document.getElementById(toggle.getAttribute('aria-controls') ?? '')).not.toBeNull()
+
+      fireEvent.click(toggle)
+
+      expect(listed()).toHaveLength(0)
+      expect(screen.queryByText('Entries')).toBeNull()
+      expect(screen.getByText('good')).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Show entries' }).getAttribute('aria-expanded')).toBe('false')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show entries' }))
+
+      expect(listed()).toHaveLength(3)
+    })
+
+    it('keeps its choice in localStorage', () => {
+      renderTab(CONTEXT)
+      fireEvent.click(screen.getByRole('button', { name: 'Hide entries' }))
+      expect(window.localStorage.getItem('encordia.contextEntriesOpen')).toBe('false')
+      cleanup()
+
+      renderTab(CONTEXT)
+
+      expect(screen.getByRole('button', { name: 'Show entries' })).toBeTruthy()
+      expect(listed()).toHaveLength(0)
+    })
+
+    it('is closed by default on a narrow screen', () => {
+      const original = window.matchMedia
+      window.matchMedia = (() => ({ matches: false })) as unknown as typeof window.matchMedia
+      try {
+        renderTab(CONTEXT)
+        expect(screen.getByRole('button', { name: 'Show entries' })).toBeTruthy()
+      } finally {
+        window.matchMedia = original
+      }
+    })
+  })
+
   it('opens an entry with its body rendered as Markdown', () => {
     renderTab(CONTEXT)
     expect(screen.queryByText('Rewrote the parser')).toBeNull()
@@ -122,6 +177,17 @@ describe('the Project context tab', () => {
 
       expect(listed()).toHaveLength(3)
       expect(screen.queryByText(/Entry: Read only API/)).toBeNull()
+    })
+
+    it('to an entry reopens a closed panel on that entry', () => {
+      renderTab(withState('See [Read only API](entries/b.md).'))
+      fireEvent.click(screen.getByRole('button', { name: 'Hide entries' }))
+
+      fireEvent.click(screen.getByRole('link', { name: 'Read only API' }))
+
+      expect(screen.getByRole('button', { name: 'Hide entries' })).toBeTruthy()
+      expect(listed()).toHaveLength(1)
+      expect(screen.getByText('Decided: no writes')).toBeTruthy()
     })
 
     it('to a file that is not an entry changes nothing', () => {

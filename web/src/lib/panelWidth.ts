@@ -2,10 +2,11 @@
 // panel's width, its `localStorage` key per panel type, reading and writing
 // the stored width, and the keyboard step. A missing or corrupt stored
 // value, or a `localStorage` that throws, is the default width: no error,
-// no log.
+// no log. The Project context tab's open or closed entries panel is kept the
+// same way.
 
-/** The four side panels, each with its own stored width. */
-export type PanelKind = 'session' | 'template' | 'workflow' | 'terminal'
+/** The side panels, each with its own stored width. */
+export type PanelKind = 'session' | 'template' | 'workflow' | 'terminal' | 'context'
 
 /** What a Left or Right key changes the width by, in px. */
 export const ARROW_STEP = 16
@@ -79,4 +80,32 @@ export function clearStoredWidth(storage: WidthStorage | null, key: string) {
   } catch {
     // Storage blocked: nothing to remove.
   }
+}
+
+/** Where the Project context tab keeps whether its entries panel is open. */
+export const CONTEXT_ENTRIES_OPEN_KEY = 'encordia.contextEntriesOpen'
+
+/** The stored open flag, or null for no value, a corrupt one or a storage that throws. */
+export function readStoredOpen(storage: WidthStorage | null, key: string): boolean | null {
+  try {
+    const raw = storage?.getItem(key)
+    return raw === 'true' ? true : raw === 'false' ? false : null
+  } catch {
+    return null
+  }
+}
+
+export function writeStoredOpen(storage: WidthStorage | null, key: string, open: boolean) {
+  try {
+    storage?.setItem(key, String(open))
+  } catch {
+    // Storage blocked or full: the choice just is not kept.
+  }
+}
+
+/** A panel is open by default on a wide screen (`lg`), and where the window
+ * cannot say (a test) too. */
+export function openByDefault(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true
+  return window.matchMedia('(min-width: 1024px)').matches
 }
