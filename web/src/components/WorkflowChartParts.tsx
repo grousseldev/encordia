@@ -17,6 +17,20 @@ export function workflowDot(radius: number, onOpen: (workflowId: number) => void
     const workflow = payload as ChartWorkflow | undefined
     if (cx === undefined || cy === undefined || workflow === undefined) return <g key={key} />
     const style = pointStyle(workflow.status)
+    if (style.outlined) {
+      return (
+        <g key={key} cursor="pointer" onClick={() => onOpen(workflow.id)}>
+          <circle
+            cx={cx}
+            cy={cy}
+            r={radius}
+            style={{ fill: 'var(--color-surface)', stroke: style.color }}
+            strokeWidth={2}
+          />
+          <circle cx={cx} cy={cy} r={radius / 2} style={{ fill: style.color, stroke: 'none' }} />
+        </g>
+      )
+    }
     return (
       <circle
         key={key}
@@ -25,7 +39,7 @@ export function workflowDot(radius: number, onOpen: (workflowId: number) => void
         r={radius}
         style={{
           fill: style.hollow ? 'var(--color-surface)' : style.color,
-          stroke: style.outlined ? 'var(--color-text)' : style.color,
+          stroke: style.color,
         }}
         strokeWidth={2}
         cursor="pointer"
