@@ -14,7 +14,7 @@ const MERGE_REQUESTS: &str = r#"[
   {"iid":10,"title":"feat: covered by its number","merged_at":"2026-12-02T10:00:00Z","author":{"username":"ana"},"labels":[]},
   {"iid":11,"title":"feat: covered by a closed issue","merged_at":"2026-12-02T11:00:00Z","author":{"username":"ana"},"labels":[]},
   {"iid":12,"title":"feat: missing","merged_at":"2026-12-03T10:00:00Z","author":{"username":"ana"},"labels":["bug"]},
-  {"iid":13,"title":"feat: by a bot","merged_at":"2026-12-03T10:00:00Z","author":{"username":"project_1_bot","bot":true},"labels":[]},
+  {"iid":13,"title":"feat: by a bot","merged_at":"2026-12-03T10:00:00Z","author":{"username":"project_1_bot_abc123"},"labels":[]},
   {"iid":14,"title":"feat: opted out","merged_at":"2026-12-03T10:00:00Z","author":{"username":"ana"},"labels":["no-context"]},
   {"iid":15,"title":"chore(deps): bump serde","merged_at":"2026-12-03T10:00:00Z","author":{"username":"ana"},"labels":[]},
   {"iid":16,"title":"feat: too old","merged_at":"2026-11-20T10:00:00Z","author":{"username":"ana"},"labels":[]},
