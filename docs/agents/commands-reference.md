@@ -158,11 +158,17 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   hollow for a running or waiting Workflow. Markdown (`MarkdownText`) is
   rendered with `prose`, plus `prose-invert` in Dark only, and a diff (`DiffTab`) tints an added
   line with `success` and a removed one with `error`, in the mono font.
-  The Home's blocks, in order (web only): "Workflows in progress", "Triggers
+  The Home's blocks, in order (web only): "Workflows in progress" (issue #581:
+  its rows, like those of the two Trigger blocks below, are grouped by project
+  with the pure `groupByProject` of `web/src/lib/groupByProject.ts`, which keeps
+  the first-appearance order of the projects and the given order inside a group;
+  each group has a tinted subtitle, always shown even with one project, holding
+  the project name as a link to the project page, plus the project's Workflow
+  count `(N)` in this block only; rows carry no project link), "Triggers
   needing review" (issue #443: from the same Trigger reads, `triggersNeedingReview`
   in `web/src/lib/triggersNeedingReview.ts` keeps the `needs_review` Triggers of
   the non-hidden projects, by project name then Trigger name; each read-only row
-  of `HomeReviewTriggers` has the name and the project, both links to the project
+  of `HomeReviewTriggers` has the name, a link to the project
   page where the Re-arm is, the kind and the template, no Next due time and no
   button; the block uses the amber of the "needs review" badge, is not rendered
   when the list is empty nor during the first load, and stays shown during the
@@ -176,7 +182,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   not `null` and order them `at_once`, `after_current_check`, then `{at}` by
   ascending time, ties keep the order of `GET /api/projects`, then the
   Triggers' name order; each read-only row of
-  `HomeUpcomingTriggers` has the name (link to the Trigger page), the project,
+  `HomeUpcomingTriggers` has the name (link to the Trigger page),
   the kind, the template and `nextDueLine` ("Next 15:32", "Next at once", "Next
   after the current check") with `formatRelative` as `title`; no limit, no
   pagination, no Arm, Re-arm, Disarm or pause switch; the block is always

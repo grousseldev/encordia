@@ -53,13 +53,22 @@ describe('HomeWorkflows', () => {
     expect(markup).toContain('$1.2500')
   })
 
-  it('links the name to the Workflow and the project name to the project', () => {
+  it('links the name to the Workflow and groups rows under one project subtitle with its count', () => {
+    const app = { id: 12, name: 'my-app' }
+    const lib = { id: 13, name: 'my-lib' }
     const markup = render([
-      inProgressWorkflowRow({ id: 7, name: 'ship it', project: { id: 12, name: 'my-app' } }),
+      inProgressWorkflowRow({ id: 7, name: 'ship it', project: app }),
+      inProgressWorkflowRow({ id: 8, name: 'other', project: lib }),
+      inProgressWorkflowRow({ id: 9, name: 'third', project: app }),
     ])
 
     expect(markup).toMatch(/<a [^>]*href="\/workflows\/7"[^>]*>ship it<\/a>/)
-    expect(markup).toMatch(/<a [^>]*href="\/projects\/12"[^>]*>my-app<\/a>/)
+    expect(markup.match(/href="\/projects\/12"/g)).toHaveLength(1)
+    expect(markup.match(/href="\/projects\/13"/g)).toHaveLength(1)
+    expect(markup).toMatch(/href="\/projects\/12"[^>]*>my-app[^<]*<\/a><span[^>]*>\(2\)<\/span>/)
+    expect(markup).toMatch(/href="\/projects\/13"[^>]*>my-lib[^<]*<\/a><span[^>]*>\(1\)<\/span>/)
+    expect(markup.indexOf('ship it')).toBeLessThan(markup.indexOf('third'))
+    expect(markup.indexOf('third')).toBeLessThan(markup.indexOf('other'))
   })
 
   it('marks an estimated cost with ~ and unknown calls with +?', () => {
