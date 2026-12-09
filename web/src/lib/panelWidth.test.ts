@@ -5,7 +5,9 @@ import {
   clampWidth,
   clearStoredWidth,
   panelStorageKey,
+  readStoredOpen,
   readStoredWidth,
+  writeStoredOpen,
   writeStoredWidth,
 } from './panelWidth'
 
@@ -101,7 +103,28 @@ describe('arrowWidth', () => {
 
 describe('panelStorageKey', () => {
   it('gives each panel type its own key', () => {
-    const keys = (['session', 'template', 'workflow', 'terminal'] as const).map(panelStorageKey)
-    expect(new Set(keys).size).toBe(4)
+    const keys = (['session', 'template', 'workflow', 'terminal', 'context'] as const).map(
+      panelStorageKey,
+    )
+    expect(new Set(keys).size).toBe(5)
+  })
+})
+
+describe('readStoredOpen and writeStoredOpen', () => {
+  it('keep the open flag', () => {
+    const storage = memoryStorage()
+    expect(readStoredOpen(storage, 'k')).toBeNull()
+    writeStoredOpen(storage, 'k', false)
+    expect(readStoredOpen(storage, 'k')).toBe(false)
+    writeStoredOpen(storage, 'k', true)
+    expect(readStoredOpen(storage, 'k')).toBe(true)
+  })
+
+  it('are null for a corrupt value, and swallow a storage that throws or is missing', () => {
+    expect(readStoredOpen(memoryStorage({ k: 'maybe' }), 'k')).toBeNull()
+    expect(readStoredOpen(throwingStorage, 'k')).toBeNull()
+    expect(readStoredOpen(null, 'k')).toBeNull()
+    expect(() => writeStoredOpen(throwingStorage, 'k', true)).not.toThrow()
+    expect(() => writeStoredOpen(null, 'k', true)).not.toThrow()
   })
 })

@@ -3066,9 +3066,12 @@ The project page has a "Project context" tab, last in its tab bar. It shows
 it was generated, how long ago, and how many Workflows are done since), the
 entries newest first (filter by kind and by areas, search the title and body,
 open an entry to read it as Markdown) and `tools.md` in a collapsed "Tools"
-section. On a wide screen the state and tools are on the left and the entries
-on the right. A link of `state.md` to an entry (`entries/<file>.md`) shows only
-that entry, opened, until you clear the "Entry" chip above the list. To refresh the Project context, start the
+section. The state and tools are in the main area and the entries in a side
+panel on the right, which you can resize by dragging its left edge and hide
+or show with the "Hide entries" / "Show entries" button (Encordia remembers
+your choice; with none, the panel is open on a wide screen and closed on a
+narrow one). A link of `state.md` to an entry (`entries/<file>.md`) shows only
+that entry, opened (and shows the panel if it was hidden), until you clear the "Entry" chip above the list. To refresh the Project context, start the
 `project-context-refresh` Template from the Overview tab: the tab has no
 refresh button. Encordia only reads the Project context, it never writes it.
 
