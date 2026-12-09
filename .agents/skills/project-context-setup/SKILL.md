@@ -13,7 +13,7 @@ changes for the other contributors. Talk to the user in their language.
 |---|---|---|
 | `~/.claude/skills/project-context/` | the skill that reads, writes, refreshes and checks a context, with `context-check.sh` and `context-pending.sh` | machine |
 | `~/.claude/CLAUDE.md` (or `~/.config/opencode/AGENTS.md`) | a short section telling every session to read `.encordia/context/state.md` and to write an entry for its work | machine |
-| `<main working tree>/.encordia/context/` | `README.md`, `state.md`, `skipped.md`, `tools.md`, `entries/` | repository, excluded by `.git/info/exclude` |
+| `<main working tree>/.encordia/context/` | `README.md`, `state.md`, `skipped.md`, `tools.md`, `refs.md`, `entries/` | repository, excluded by `.git/info/exclude` |
 | `.encordia/workflows/project-context-refresh.yaml`, `.encordia/triggers/project-context-refresh.yaml` | optional: catch-up run by Encordia, excluded the same way | repository |
 
 `.encordia/context/` sits in the **main** working tree. A linked worktree (an
@@ -46,9 +46,9 @@ Find, without asking:
   `adr/`, or grep for `adr`), a roadmap, a changelog, release tags.
 - The host and tracker, from `git remote -v`: GitHub (`gh repo view --json
   nameWithOwner`, `gh auth status`), GitLab (`glab`) or none. `install.sh`
-  writes `tools.md` from the remote (base URL, form of each kind of ref, CLI)
-  and from the repository (ADR directory, issue tracker, docs); check it,
-  and the ADR directory it found. Without `gh`, the backfill reads
+  writes `tools.md` (host and base URL, CLI, issue tracker, ADR directory,
+  docs) and `refs.md` (the form of each kind of ref as a link) from the remote
+  and the repository; check both, and the ADR directory it found. Without `gh`, the backfill reads
   `git log` and the tracker by hand, and `context-pending.sh` reports the
   missing PRs unavailable (it still checks `state.md`): say so.
 - History size: `gh pr list --state merged --limit 200 --json number,mergedAt`.
@@ -81,7 +81,7 @@ Wait for the answers. Change nothing before.
 ```
 
 It creates `.encordia/context/README.md`, `state.md`, `skipped.md`,
-`tools.md` and `entries/` in the main working tree and adds `/.encordia/context/` to
+`tools.md`, `refs.md` and `entries/` in the main working tree and adds `/.encordia/context/` to
 `.git/info/exclude`. An existing `.context/` is moved there (`journal/`
 becoming `entries/`) and its exclude line replaced. With `--encordia` it
 copies the template and the trigger (the trigger runs `context-pending.sh` by
@@ -92,8 +92,8 @@ and tell the user an armed `journal-refresh` Trigger turns `removed`, so
 merge only what the user approves. A `todo ... is tracked by git` line means
 the exclusion does nothing: ask the user.
 
-`tools.md` is kept when it exists (a `kept` line); correct a wrong detection
-by editing it. Entries written by the backfill link their refs as the
+`tools.md` and `refs.md` are kept when they exist (a `kept` line); correct a
+wrong detection by editing them. Entries written by the backfill link their refs as the
 `project-context` skill says; existing entries are not rewritten.
 
 Check that `git status --short` shows nothing new.

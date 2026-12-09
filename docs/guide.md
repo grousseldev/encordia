@@ -3017,6 +3017,8 @@ included) uses the one of the main checkout.
 ├── README.md       the entry format
 ├── state.md        the summary to read first, regenerated from the entries
 ├── skipped.md      merged PRs deliberately left without an entry
+├── tools.md        the host, CLI, issue tracker, ADR directory and docs
+├── refs.md         the form of each kind of ref as a link (read by the skill, not shown)
 └── entries/        one Context entry per event: <YYYY-MM-DD>-<slug>.md
 ```
 

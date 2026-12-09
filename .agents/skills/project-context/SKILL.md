@@ -14,7 +14,8 @@ directory at the root of its main working tree, excluded from git
 ├── README.md       the entry format
 ├── state.md        the summary to read first, regenerated from the entries
 ├── skipped.md      merged PRs deliberately left without an entry, one line each
-├── tools.md        the host, base URL, form of each kind of ref and CLI (gh, glab or none)
+├── tools.md        the host, base URL, CLI (gh, glab or none), issue tracker, ADR directory and docs
+├── refs.md         the form of each kind of ref as a Markdown link
 └── entries/        one file per event: <YYYY-MM-DD>-<slug>.md
 ```
 
@@ -43,13 +44,13 @@ Scripts, next to this file, run from anywhere in the repository:
 
 ## Refs as links
 
-`$ctx/tools.md` says where the repository is hosted: base URL, form of each
-kind of ref, and the CLI (`gh`, `glab` or none). Read it before writing.
-In the body of an entry and in `state.md`, write each ref found in the text
-as a Markdown link built from `tools.md` (`[PR#123](<base>/pull/123)`); when
-`tools.md` has no form for a kind of ref, leave it plain text. `refs:` in the
-front matter stays a plain text list (`PR#123`), the scripts read it. Link
-the refs you write; never rewrite existing entries only to add links.
+`$ctx/refs.md` gives the form of each kind of ref as a Markdown link (PR or
+MR, issue, commit, release, ADR). Read it before writing. In the body of an
+entry and in `state.md`, write each ref found in the text as a Markdown link
+built from it (`[PR#123](<base>/pull/123)`); when `refs.md` has no form for a
+kind of ref (or does not exist), leave it plain text. `refs:` in the front
+matter stays a plain text list (`PR#123`), the scripts read it. Link the refs
+you write; never rewrite existing entries only to add links.
 
 ## Read
 
