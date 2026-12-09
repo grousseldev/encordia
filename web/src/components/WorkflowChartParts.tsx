@@ -25,7 +25,7 @@ export function workflowDot(radius: number, onOpen: (workflowId: number) => void
         r={radius}
         style={{
           fill: style.hollow ? 'var(--color-surface)' : style.color,
-          stroke: style.color,
+          stroke: style.outlined ? 'var(--color-text)' : style.color,
         }}
         strokeWidth={2}
         cursor="pointer"
