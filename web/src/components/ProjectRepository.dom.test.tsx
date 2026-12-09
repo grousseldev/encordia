@@ -113,8 +113,9 @@ describe('ProjectRepository, worktrees toggle', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove worktree alpha' }))
     fireEvent.click(screen.getByRole('button', { name: 'Hide worktrees (1)' }))
 
-    expect(screen.queryByText('Remove worktree alpha')).toBeNull()
-    expect(screen.getAllByRole('dialog').length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: 'Remove worktree alpha' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Show worktrees (1)' })).not.toBeNull()
+    expect(screen.getByRole('dialog', { name: 'Remove worktree alpha?' })).not.toBeNull()
   })
 })
 
