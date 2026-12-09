@@ -107,10 +107,9 @@ Run when asked to refresh, catch up or backfill, or by the
 `project-context-refresh` Encordia workflow.
 
 1. Run `context-pending.sh` (`--since <date>` for a backfill). It lists the
-   merged PRs with no entry (with `gh` or `glab`; with no CLI, or when the CLI
-   fails, it says they are unavailable, and you read `git log` and the tracker
-   by hand) and
-   says whether `state.md` is behind.
+   merged PRs with no entry (with `gh` or `glab`; with no CLI, or when the
+   CLI fails, it says they are unavailable, and you read `git log` and the
+   tracker by hand) and says whether `state.md` is behind.
 2. For each missing PR: `gh pr view <n> --json title,body,mergedAt,closingIssuesReferences,files`
    and its linked issue when the body is thin. Write one entry (dated the
    merge day, `refs` with `PR#<n>` and its issues), or, when it is trivial,
