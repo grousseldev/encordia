@@ -74,8 +74,8 @@ impl Fixture {
     }
 }
 
-fn stub(dir_hint: &Path) -> String {
-    let json = dir_hint.join("mrs.json");
+fn stub(root: &Path) -> String {
+    let json = root.join("mrs.json");
     format!(
         r#"case "$1 $2" in
   "mr list") if [ "$(echo "$@" | grep -c -- '--page 1')" = 1 ]; then cat '{}'; else echo '[]'; fi ;;
