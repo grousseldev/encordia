@@ -382,10 +382,17 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   line (generated date and time, then how long ago, "N Workflows done
   since", or unknown; e.g. "Generated 9 Dec 2026, 09:58 (2 hours ago) · 3
   Workflows done since", the exact instant on hover), a message pointing at the Overview tab to run the refresh Workflow
-  (no refresh button), `state.md` as Markdown, `tools.md` in a collapsed
-  "Tools" section and the entries newest first with a `kind` filter, an
-  `areas` filter (AND), a text search over title and body, a "no front
-  matter" / "too large" badge and each entry opened as Markdown; with
+  (no refresh button), in two columns from the `lg` breakpoint (one below,
+  each scrolling on its own): on the left that line and message, `state.md`
+  as Markdown and `tools.md` in a collapsed "Tools" section; on the right the
+  entries newest first with a `kind` filter, an `areas` filter (AND), a text
+  search over title and body, a "no front matter" / "too large" badge and each
+  entry opened as Markdown. A relative link of `state.md` to
+  `entries/<file>.md` (`MarkdownText`'s `onLocalLink`: no URL scheme, not an
+  anchor; the other links keep opening in a new tab) resets the filters, sets
+  the `file` filter (`ContextFilters.file`) to that entry, opens it and shows
+  a removable "Entry: <title> ×" chip above the list; a relative link to a
+  file that is not an entry does nothing. With
   `installed: false`, an empty state linking to the guide's Project context
   section. Each template
   row of Overview has an "In progress (N)" button before "Run": N counts the

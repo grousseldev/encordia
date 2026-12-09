@@ -3061,9 +3061,12 @@ from an earlier setup turns `removed`: remove its files and arm
 
 The project page has a "Project context" tab, last in its tab bar. It shows
 `state.md` (without its front matter) and how fresh it is (the date and time
-it was generated, how long ago, and how many Workflows are done since), the entries newest first (filter by kind and by areas, search
-the title and body, open an entry to read it as Markdown) and `tools.md` in a
-collapsed "Tools" section. To refresh the Project context, start the
+it was generated, how long ago, and how many Workflows are done since), the
+entries newest first (filter by kind and by areas, search the title and body,
+open an entry to read it as Markdown) and `tools.md` in a collapsed "Tools"
+section. On a wide screen the state and tools are on the left and the entries
+on the right. A link of `state.md` to an entry (`entries/<file>.md`) shows only
+that entry, opened, until you clear the "Entry" chip above the list. To refresh the Project context, start the
 `project-context-refresh` Template from the Overview tab: the tab has no
 refresh button. Encordia only reads the Project context, it never writes it.
 

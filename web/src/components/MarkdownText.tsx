@@ -8,7 +8,21 @@ import { useTheme } from '../lib/useTheme'
 
 const REMARK_PLUGINS = [remarkGfm]
 
-export function MarkdownText({ text, className = '' }: { text: string; className?: string }) {
+/** A relative path: no URL scheme, not an anchor, not a network-path reference. */
+function isRelativePath(href: string): boolean {
+  return !/^([a-z][a-z0-9+.-]*:|#|\/\/)/i.test(href)
+}
+
+export interface MarkdownTextProps {
+  text: string
+  className?: string
+  /** Called with the `href` of a clicked relative link instead of opening it
+   * (the page it would open is not the file the text names). Without it,
+   * every link opens in a new tab. */
+  onLocalLink?: (href: string) => void
+}
+
+export function MarkdownText({ text, className = '', onLocalLink }: MarkdownTextProps) {
   const { theme } = useTheme()
   return (
     // Typography wraps inline code in literal backticks: a grey chip
@@ -19,7 +33,23 @@ export function MarkdownText({ text, className = '' }: { text: string; className
       <Markdown
         remarkPlugins={REMARK_PLUGINS}
         // A link opens next to encordia rather than replacing it.
-        components={{ a: (props) => <a {...props} target="_blank" rel="noreferrer" /> }}
+        components={{
+          a: (props) => {
+            const href = props.href
+            if (onLocalLink !== undefined && href !== undefined && isRelativePath(href)) {
+              return (
+                <a
+                  {...props}
+                  onClick={(event) => {
+                    event.preventDefault()
+                    onLocalLink(href)
+                  }}
+                />
+              )
+            }
+            return <a {...props} target="_blank" rel="noreferrer" />
+          },
+        }}
       >
         {text}
       </Markdown>
