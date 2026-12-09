@@ -13,9 +13,23 @@ export interface ContextFilters {
   areas: string[]
   /** Text looked for, case-insensitively, in the title and the body. */
   search: string
+  /** One entry's file name, or `null` for every entry. */
+  file: string | null
 }
 
-export const NO_FILTERS: ContextFilters = { kind: null, areas: [], search: '' }
+export const NO_FILTERS: ContextFilters = { kind: null, areas: [], search: '', file: null }
+
+/** The file name of the entry a `state.md` link points at (`entries/<file>.md`,
+ * with or without `./`, percent-encoded or not), or `null` for any other link. */
+export function entryFileOfLink(href: string): string | null {
+  const match = /^(?:\.\/)?entries\/([^/?#]+\.md)$/.exec(href)
+  if (match === null) return null
+  try {
+    return decodeURIComponent(match[1])
+  } catch {
+    return null
+  }
+}
 
 /** The distinct values, sorted, that `pick` reads from the entries. */
 export function distinctValues(
@@ -36,6 +50,7 @@ export function filterEntries(entries: ContextEntry[], filters: ContextFilters):
   const needle = filters.search.trim().toLowerCase()
   return entries.filter(
     (entry) =>
+      (filters.file === null || entry.file_name === filters.file) &&
       (filters.kind === null || entry.kind === filters.kind) &&
       filters.areas.every((area) => entry.areas.includes(area)) &&
       (needle === '' ||

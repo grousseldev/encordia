@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { freshnessLine } from './projectContext'
+import type { ContextEntry } from '../bindings/ContextEntry'
+import { entryFileOfLink, filterEntries, freshnessLine, NO_FILTERS } from './projectContext'
 
 describe('freshnessLine', () => {
   const now = new Date('2026-12-09T12:00:00Z')
@@ -34,5 +35,50 @@ describe('freshnessLine', () => {
       text: 'Freshness unknown: state.md has no generated time.',
       title: null,
     })
+  })
+})
+
+describe('filterEntries', () => {
+  const entry = (file_name: string, over: Partial<ContextEntry> = {}): ContextEntry => ({
+    file_name,
+    title: file_name,
+    date: null,
+    kind: 'change',
+    milestone: null,
+    refs: [],
+    areas: [],
+    body: '',
+    front_matter: true,
+    too_large: false,
+    ...over,
+  })
+  const entries = [entry('a.md'), entry('b.md', { kind: 'adr' }), entry('c.md')]
+
+  it('keeps only the entry of a file', () => {
+    const names = filterEntries(entries, { ...NO_FILTERS, file: 'b.md' }).map((e) => e.file_name)
+
+    expect(names).toEqual(['b.md'])
+  })
+
+  it('combines the file with the other filters', () => {
+    expect(filterEntries(entries, { ...NO_FILTERS, file: 'b.md', kind: 'change' })).toEqual([])
+  })
+
+  it('keeps every entry without a file', () => {
+    expect(filterEntries(entries, NO_FILTERS)).toHaveLength(3)
+  })
+})
+
+describe('entryFileOfLink', () => {
+  it('reads the file of a link to an entry', () => {
+    expect(entryFileOfLink('entries/2026-12-08-x.md')).toBe('2026-12-08-x.md')
+    expect(entryFileOfLink('./entries/2026-12-08-x.md')).toBe('2026-12-08-x.md')
+    expect(entryFileOfLink('entries/a%20b.md')).toBe('a b.md')
+  })
+
+  it('gives null for any other link', () => {
+    for (const href of ['entries/', 'entries/x.txt', '../entries/x.md', 'entries/a/b.md', 'entries/%E0.md']) {
+      expect(entryFileOfLink(href)).toBeNull()
+    }
   })
 })

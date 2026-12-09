@@ -102,6 +102,47 @@ describe('the Project context tab', () => {
     expect(screen.queryByText('Rewrote the parser')).toBeNull()
   })
 
+  describe('a link of state.md', () => {
+    const withState = (state: string): ProjectContext => ({ ...CONTEXT, state })
+
+    it('to an entry filters the list on it, opens it, and the chip clears the filter', () => {
+      renderTab(withState('See [Read only API](entries/b.md) and [web](https://example.com/x).'))
+      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'change' } })
+      fireEvent.click(screen.getByRole('button', { name: 'core' }))
+
+      fireEvent.click(screen.getByRole('link', { name: 'Read only API' }))
+
+      expect(listed()).toHaveLength(1)
+      expect(listed()[0]).toContain('Read only API')
+      expect(screen.getByText('Decided: no writes')).toBeTruthy()
+      expect((screen.getByLabelText('Kind') as HTMLSelectElement).value).toBe('')
+      expect(screen.getByText(/Entry: Read only API/)).toBeTruthy()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Clear the entry filter' }))
+
+      expect(listed()).toHaveLength(3)
+      expect(screen.queryByText(/Entry: Read only API/)).toBeNull()
+    })
+
+    it('to a file that is not an entry changes nothing', () => {
+      renderTab(withState('[gone](entries/zzz.md) and [other](../README.md)'))
+
+      fireEvent.click(screen.getByRole('link', { name: 'gone' }))
+      fireEvent.click(screen.getByRole('link', { name: 'other' }))
+
+      expect(listed()).toHaveLength(3)
+      expect(screen.queryByRole('button', { name: 'Clear the entry filter' })).toBeNull()
+    })
+
+    it('to an external page still opens in a new tab', () => {
+      renderTab(withState('[web](https://example.com/x)'))
+
+      const link = screen.getByRole('link', { name: 'web' })
+
+      expect(link.getAttribute('target')).toBe('_blank')
+    })
+  })
+
   it('shows the freshness line, and links the refresh message to the Overview tab', () => {
     renderTab(CONTEXT)
 
