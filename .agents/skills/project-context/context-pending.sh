@@ -117,7 +117,7 @@ missing=""
 if $available; then
   referenced=$(cat "$entries_dir"/*.md "$ctx/skipped.md" 2>/dev/null | grep -oE '(PR|issue)#[0-9]+' | sort -u || true)
 
-  if ! candidates=$(list_"$cli" 2>/dev/null); then
+  if ! candidates=$(list_"$cli"); then
     available=false
   fi
 fi
