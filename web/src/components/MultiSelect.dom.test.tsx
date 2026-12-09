@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MultiSelect } from './MultiSelect'
 
 function Harness({ initial = [] }: { initial?: string[] }) {
@@ -72,6 +72,87 @@ describe('MultiSelect', () => {
 
     fireEvent.pointerDown(screen.getByTestId('outside'))
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+  })
+
+  describe('placement', () => {
+    const realInnerHeight = window.innerHeight
+    const realScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+
+    function mockLayout(rect: { top: number; bottom: number; left: number; width: number }, innerHeight: number) {
+      vi.spyOn(HTMLButtonElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        ...rect,
+        right: rect.left + rect.width,
+        height: rect.bottom - rect.top,
+        x: rect.left,
+        y: rect.top,
+        toJSON: () => ({}),
+      })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: innerHeight })
+      Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, value: 100 })
+    }
+
+    afterEach(() => {
+      vi.restoreAllMocks()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: realInnerHeight })
+      if (realScrollHeight) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', realScrollHeight)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight')
+    })
+
+    it('is fixed right below the button, capped to the room left', () => {
+      mockLayout({ top: 100, bottom: 130, left: 50, width: 80 }, 600)
+      render(<Harness />)
+      fireEvent.click(trigger())
+
+      const popover = screen.getByRole('group', { name: 'Areas' })
+      expect(popover.style.position).toBe('fixed')
+      expect(popover.style.left).toBe('50px')
+      expect(popover.style.top).toBe('134px')
+      expect(popover.style.bottom).toBe('')
+      expect(popover.style.maxHeight).toBe('240px')
+      expect(popover.style.minWidth).toBe('160px')
+    })
+
+    it('opens above the button near the bottom of the window', () => {
+      mockLayout({ top: 560, bottom: 590, left: 50, width: 80 }, 600)
+      render(<Harness />)
+      fireEvent.click(trigger())
+
+      const popover = screen.getByRole('group', { name: 'Areas' })
+      expect(popover.style.position).toBe('fixed')
+      expect(popover.style.top).toBe('')
+      expect(popover.style.bottom).toBe('44px')
+      expect(popover.style.maxHeight).toBe('240px')
+    })
+
+    it('caps the height to the room when neither side fits', () => {
+      mockLayout({ top: 40, bottom: 130, left: 50, width: 80 }, 200)
+      render(<Harness />)
+      fireEvent.click(trigger())
+
+      const popover = screen.getByRole('group', { name: 'Areas' })
+      expect(popover.style.top).toBe('134px')
+      expect(popover.style.maxHeight).toBe('58px')
+    })
+
+    it('follows the button on resize and on scroll, only while open', () => {
+      mockLayout({ top: 100, bottom: 130, left: 50, width: 80 }, 600)
+      render(<Harness />)
+      fireEvent.click(trigger())
+      const popover = screen.getByRole('group', { name: 'Areas' })
+
+      vi.spyOn(HTMLButtonElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        top: 70, bottom: 100, left: 20, right: 100, width: 80, height: 30, x: 20, y: 70, toJSON: () => ({}),
+      })
+      fireEvent.scroll(document.body)
+      expect(popover.style.top).toBe('104px')
+      expect(popover.style.left).toBe('20px')
+
+      fireEvent.keyDown(document, { key: 'Escape' })
+      const spy = vi.spyOn(HTMLButtonElement.prototype, 'getBoundingClientRect')
+      spy.mockClear()
+      fireEvent(window, new Event('resize'))
+      expect(spy).not.toHaveBeenCalled()
+    })
   })
 
   it('shows what is already selected', () => {
