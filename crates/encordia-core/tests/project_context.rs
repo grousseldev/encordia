@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use encordia_core::project_context::{
-    ContextEntry, freshness, parse_entry, parse_generated, sort_entries,
+    ContextEntry, freshness, parse_entry, parse_generated, sort_entries, state_body,
 };
 
 fn fixture(dir: &str) -> PathBuf {
@@ -68,6 +68,24 @@ fn a_date_alone_is_read_as_midnight_utc() {
 fn a_state_without_generated_has_none() {
     assert_eq!(generated("no-front-matter"), None);
     assert_eq!(parse_generated("no front matter at all"), None);
+}
+
+#[test]
+fn the_state_body_is_the_text_after_the_front_matter() {
+    let state = "---\ngenerated: 2026-03-10T08:30:00Z\n---\n# Project state\n\nText.\n";
+    assert_eq!(state_body(state), "# Project state\n\nText.\n");
+}
+
+#[test]
+fn a_state_without_a_readable_front_matter_is_kept_whole() {
+    for state in [
+        "# Project state\n",
+        "---\ngenerated: 2026\n# Project state\n",
+        "---\n- a\n- b\n---\n# Project state\n",
+        "",
+    ] {
+        assert_eq!(state_body(state), state);
+    }
 }
 
 #[test]

@@ -3060,8 +3060,8 @@ from an earlier setup turns `removed`: remove its files and arm
 ### The tab
 
 The project page has a "Project context" tab, last in its tab bar. It shows
-`state.md` and how fresh it is (when it was generated and how many Workflows
-are done since), the entries newest first (filter by kind and by areas, search
+`state.md` (without its front matter) and how fresh it is (the date and time
+it was generated, how long ago, and how many Workflows are done since), the entries newest first (filter by kind and by areas, search
 the title and body, open an entry to read it as Markdown) and `tools.md` in a
 collapsed "Tools" section. To refresh the Project context, start the
 `project-context-refresh` Template from the Overview tab: the tab has no

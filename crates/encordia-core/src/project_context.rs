@@ -12,7 +12,9 @@ use serde_json::Value;
 pub struct ProjectContext {
     /// False when the project has no `.encordia/context/` directory.
     pub installed: bool,
-    /// The text of `state.md`, absent when missing or too large.
+    /// The text of `state.md` after its front matter (`generated` is in
+    /// `freshness`), the whole text when it has none; absent when missing or
+    /// too large.
     pub state: Option<String>,
     /// The text of `tools.md`, absent when missing or too large.
     pub tools: Option<String>,
@@ -114,6 +116,12 @@ pub fn parse_generated(state: &str) -> Option<DateTime<Utc>> {
         .ok()?
         .and_hms_opt(0, 0, 0)
         .map(|at| at.and_utc())
+}
+
+/// The text of `state.md` after its front matter; the whole text when it has
+/// no readable front matter.
+pub fn state_body(state: &str) -> &str {
+    split_front_matter(state).map_or(state, |(_, body)| body)
 }
 
 /// The freshness rule: the done Workflows ended strictly after `generated`.

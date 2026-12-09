@@ -11,7 +11,9 @@ export type ProjectContext = {
  */
 installed: boolean, 
 /**
- * The text of `state.md`, absent when missing or too large.
+ * The text of `state.md` after its front matter (`generated` is in
+ * `freshness`), the whole text when it has none; absent when missing or
+ * too large.
  */
 state: string | null, 
 /**
