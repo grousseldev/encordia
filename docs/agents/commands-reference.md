@@ -158,18 +158,12 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   hollow for a running or waiting Workflow. Markdown (`MarkdownText`) is
   rendered with `prose`, plus `prose-invert` in Dark only, and a diff (`DiffTab`) tints an added
   line with `success` and a removed one with `error`, in the mono font.
-  The Home's blocks, in order (web only): "Workflows in progress" (issue #581:
-  its rows, like those of the two Trigger blocks below, are grouped by project
-  with the pure `groupByProject` of `web/src/lib/groupByProject.ts`, which keeps
-  the first-appearance order of the projects and the given order inside a group;
-  each group has a tinted subtitle, always shown even with one project, holding
-  the project name as a link to the project page, plus the project's Workflow
-  count `(N)` in this block only; rows carry no project link), "Triggers
+  The Home's blocks, in order (web only): "Workflows in progress", "Triggers
   needing review" (issue #443: from the same Trigger reads, `triggersNeedingReview`
   in `web/src/lib/triggersNeedingReview.ts` keeps the `needs_review` Triggers of
   the non-hidden projects, by project name then Trigger name; each read-only row
-  of `HomeReviewTriggers` has the name, a link to the project
-  page where the Re-arm is, the kind and the template, no Next due time and no
+  of `HomeReviewTriggers` has the name (a link to the project
+  page, where the Re-arm is), the kind and the template, no Next due time and no
   button; the block uses the amber of the "needs review" badge, is not rendered
   when the list is empty nor during the first load, and stays shown during the
   Trigger pause), "Upcoming
@@ -195,8 +189,15 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   listed, not counted); when the Trigger pause cannot be read, a red line
   says "Could not read the Trigger pause." and an empty list is not called
   empty), "Activity", "Top
-  projects by cost", "Subscriptions",
-  the Home's routes (milestone 4a, ADRs 0034 and 0035, spec #344, read only,
+  projects by cost", "Subscriptions".
+  Since issue #581, the rows of "Workflows in progress", like those of the two
+  Trigger blocks, are grouped by project with the pure `groupByProject` of
+  `web/src/lib/groupByProject.ts`, which keeps the first-appearance order of
+  the projects and the given order inside a group; each group has a tinted
+  subtitle, always shown even with one project, holding the project name as a
+  link to the project page, plus the project's Workflow count `(N)` in the
+  "Workflows in progress" block only; the Workflow rows carry no project link.
+  The Home's routes (milestone 4a, ADRs 0034 and 0035, spec #344, read only,
   no table, no event, same token, `Origin` and `Host` guard as every `/api`
   route): `GET /api/workflows[?status=<list>]` (`InProgressWorkflowRow[]`:
   `{id, name, template_name, status, project: {id, name}, started_at, waiting:
