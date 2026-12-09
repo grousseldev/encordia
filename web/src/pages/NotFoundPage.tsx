@@ -5,7 +5,7 @@ import { useDocumentTitle } from '../lib/useDocumentTitle'
 export function NotFoundPage() {
   useDocumentTitle(['Page not found'])
   return (
-    <main className="mx-auto max-w-3xl p-8">
+    <main className="mx-auto max-w-7xl p-8">
       <h1 className="text-2xl font-semibold">Page not found</h1>
       <p className="mt-2">
         <Link to="/projects" className="underline">

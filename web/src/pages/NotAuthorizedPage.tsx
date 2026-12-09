@@ -5,7 +5,7 @@
 
 export function NotAuthorizedPage() {
   return (
-    <main className="mx-auto max-w-3xl p-8">
+    <main className="mx-auto max-w-7xl p-8">
       <img
         src="/encordia-logo-256.png"
         alt=""

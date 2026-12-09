@@ -52,7 +52,7 @@ export function ProjectListPage() {
   }
 
   return (
-    <main className="mx-auto max-w-5xl p-8">
+    <main className="mx-auto max-w-7xl p-8">
       <h1 className="font-display text-2xl font-semibold">Projects</h1>
       <p className="mt-2 text-muted">
         The git repositories your sessions ran in, most recently active first.

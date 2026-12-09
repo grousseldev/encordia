@@ -144,7 +144,7 @@ function StepSection({ terminal, workflow }: { terminal: TerminalRow; workflow: 
  * a load failure. */
 function TerminalNotFound() {
   return (
-    <main className="mx-auto max-w-3xl p-8">
+    <main className="mx-auto max-w-7xl p-8">
       <h1 className="text-2xl font-semibold">Terminal not found</h1>
       <p className="mt-2 text-muted">
         This terminal is gone: it was closed, or Encordia restarted.

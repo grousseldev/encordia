@@ -208,7 +208,7 @@ export function WorkflowPage() {
 
 function WorkflowNotFound({ workflowId }: { workflowId: string }) {
   return (
-    <main className="mx-auto max-w-3xl p-8">
+    <main className="mx-auto max-w-7xl p-8">
       <h1 className="font-display text-2xl font-semibold">Workflow not found</h1>
       <p className="mt-2 text-muted">No workflow {workflowId}.</p>
       <p className="mt-4">

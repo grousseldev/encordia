@@ -89,7 +89,7 @@ export function HomePage() {
   }
 
   return (
-    <main className="mx-auto max-w-5xl p-8">
+    <main className="mx-auto max-w-7xl p-8">
       <h1 className="font-display text-2xl font-semibold">Home</h1>
 
       <div className="mt-6">
