@@ -150,6 +150,32 @@ fn a_glab_failing_after_the_list_prints_no_partial_list() {
 }
 
 #[test]
+fn a_range_past_the_page_cap_is_unavailable() {
+    let fixture = working_glab();
+    let page: Vec<String> = (100..200)
+        .map(|iid| {
+            format!(
+                r#"{{"iid":{iid},"title":"feat: recent","merged_at":"2026-12-05T10:00:00Z","author":{{"username":"ana"}},"labels":["no-context"]}}"#
+            )
+        })
+        .collect();
+    fs::write(
+        fixture.dir.path().join("mrs.json"),
+        format!("[{}]", page.join(",")),
+    )
+    .unwrap();
+    fixture.write_stub(
+        "glab",
+        &format!(
+            "case \"$1 $2\" in\n  \"mr list\") cat '{}' ;;\n  *) echo '[]' ;;\nesac",
+            fixture.dir.path().join("mrs.json").display()
+        ),
+    );
+    let out = text(&fixture.run(&[]).stdout);
+    assert!(out.contains("missing PRs: unavailable"), "{out}");
+}
+
+#[test]
 fn without_glab_in_tools_the_stub_is_not_called() {
     for cli in [Some("none"), Some("unknown"), None] {
         let fixture = Fixture::new(cli, Some(r#"touch "$(dirname "$0")/called"; exit 1"#));

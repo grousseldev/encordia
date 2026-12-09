@@ -94,9 +94,9 @@ list_gh() {
 }
 
 list_glab() {
-  local page=1 json iids iid closes count
+  local page=1 json iids iid closes count older
   while :; do
-    json=$(glab mr list --merged --per-page 100 --page "$page" --output json) || return 1
+    json=$(glab mr list --merged --order merged_at --sort desc --per-page 100 --page "$page" --output json) || return 1
     count=$(jq 'length' <<<"$json") || return 1
     iids=$(jq -r --arg since "$since" --arg skip "$CONTEXT_SKIP_TITLE" '.[]
       | select((.merged_at // "") >= $since)
@@ -108,7 +108,13 @@ list_glab() {
       closes=$(glab api "projects/:id/merge_requests/$iid/closes_issues" | jq -r '[.[].iid] | map(tostring) | join(" ")') || return 1
       echo "$iid $closes"
     done
-    [ "$count" -ge 100 ] && [ "$page" -lt 5 ] || break
+    older=$(jq --arg since "$since" '[.[] | select(.merged_at != null and .merged_at < $since)] | length' <<<"$json") || return 1
+    # Newest first: the range is exhausted on a short page or one reaching
+    # before since. Past the page cap it is not: no partial list.
+    if [ "$count" -lt 100 ] || [ "$older" -gt 0 ]; then
+      return 0
+    fi
+    [ "$page" -lt 5 ] || return 1
     page=$((page + 1))
   done
 }
