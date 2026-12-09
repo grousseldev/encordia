@@ -1,8 +1,8 @@
 // The Home's "Triggers needing review" block (issue #443): the Triggers whose
 // texts changed since they were armed, in the order `triggersNeedingReview`
 // gives, with no pagination and no action: the Re-arm is on the project page,
-// which the name and the project subtitle link to; rows are grouped by project. The block is not there when the
-// list is empty.
+// which the name and the project subtitle link to; rows are grouped by
+// project. The block is not there when the list is empty.
 
 import { Link } from 'react-router'
 import { projectPath } from '../lib/format'
