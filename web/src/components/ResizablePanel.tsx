@@ -148,7 +148,7 @@ export function ResizablePanel({
         onPointerCancel={onPointerEnd}
         onDoubleClick={onDoubleClick}
         onKeyDown={onKeyDown}
-        className="w-1 shrink-0 cursor-col-resize touch-none bg-transparent hover:bg-border focus-visible:bg-accent focus-visible:outline-none"
+        className="w-1 shrink-0 self-stretch cursor-col-resize touch-none bg-transparent hover:bg-border focus-visible:bg-accent focus-visible:outline-none"
       />
       <aside
         id={id}
