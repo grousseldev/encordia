@@ -125,6 +125,17 @@ describe('HomeUpcomingTriggers', () => {
     expect(markup.indexOf('/triggers/c')).toBeLessThan(markup.indexOf('/triggers/b'))
   })
 
+  it('still shows the project subtitle once when there is a single project', () => {
+    const t = (name: string) => triggerRow({ name, state: 'armed', next_due: 'at_once' })
+    const markup = render([
+      { project: { id: 1, name: 'one' }, trigger: t('a') },
+      { project: { id: 1, name: 'one' }, trigger: t('b') },
+    ])
+
+    expect(markup.match(/href="\/projects\/1"/g)).toHaveLength(1)
+    expect(markup).toMatch(/href="\/projects\/1"[^>]*>one/)
+  })
+
   it('says there is no upcoming trigger when the list is empty', () => {
     const markup = render([])
 
