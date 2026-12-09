@@ -32,6 +32,7 @@ const NODE_BORDER: Record<Tone, string> = {
   warning: 'border-warning',
   error: 'border-error',
   muted: 'border-muted',
+  pale: 'border-pale',
 }
 
 function nodeClassName(selected: boolean | undefined, status?: Status): string {

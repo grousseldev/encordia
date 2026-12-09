@@ -6,7 +6,7 @@ import type { StepStatus } from '../bindings/StepStatus'
 import type { WorkflowStatus } from '../bindings/WorkflowStatus'
 
 export type Status = StepStatus | WorkflowStatus
-export type Tone = 'info' | 'success' | 'warning' | 'error' | 'muted'
+export type Tone = 'info' | 'success' | 'warning' | 'error' | 'muted' | 'pale'
 export type Fill = 'tint' | 'outline' | 'solid'
 
 export function statusTone(status: Status): { tone: Tone; fill: Fill } {
@@ -22,7 +22,7 @@ export function statusTone(status: Status): { tone: Tone; fill: Fill } {
     case 'pending':
       return { tone: 'muted', fill: 'tint' }
     case 'stopped':
-      return { tone: 'muted', fill: 'outline' }
+      return { tone: 'pale', fill: 'outline' }
     case 'cancelled':
       return { tone: 'muted', fill: 'solid' }
   }

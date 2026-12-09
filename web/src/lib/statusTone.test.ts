@@ -7,13 +7,13 @@ describe('statusTone', () => {
   it('gives every status a tone and a fill', () => {
     for (const status of STATUSES) {
       const { tone, fill } = statusTone(status)
-      expect(['info', 'success', 'warning', 'error', 'muted']).toContain(tone)
+      expect(['info', 'success', 'warning', 'error', 'muted', 'pale']).toContain(tone)
       expect(['tint', 'outline', 'solid']).toContain(fill)
     }
   })
 
-  it('draws stopped muted with an outline', () => {
-    expect(statusTone('stopped')).toEqual({ tone: 'muted', fill: 'outline' })
+  it('draws stopped pale with an outline', () => {
+    expect(statusTone('stopped')).toEqual({ tone: 'pale', fill: 'outline' })
   })
 
   it('makes only failed an error', () => {

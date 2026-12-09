@@ -459,8 +459,8 @@ describe('the point style by status', () => {
     expect(pointStyle('waiting').color).toBe('var(--color-warning)')
   })
 
-  it('is light grey, never the accent, for a stopped or cancelled Workflow', () => {
-    expect(pointStyle('stopped').color).toBe('var(--color-muted)')
+  it('is light grey for a stopped Workflow and grey for a cancelled one, never the accent', () => {
+    expect(pointStyle('stopped').color).toBe('var(--color-pale)')
     expect(pointStyle('cancelled').color).toBe('var(--color-muted)')
   })
 

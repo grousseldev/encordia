@@ -19,6 +19,8 @@
 
   --color-text: #f8fafc;
   --color-muted: #94a3b8;
+  /* a stopped Workflow: lighter than muted (ADR 0050) */
+  --color-pale: #cbd5e1;
   /* decorative only, never text: it fails AA */
   --color-subtle: #64748b;
 
@@ -57,6 +59,7 @@
 
   --color-text: #0f172a;
   --color-muted: #475569;
+  --color-pale: #64748b;
   /* decorative only, never text: it fails AA */
   --color-subtle: #94a3b8;
 
@@ -79,6 +82,7 @@
 
   --color-text: #f8fafc;
   --color-muted: #94a3b8;
+  --color-pale: #cbd5e1;
   --color-subtle: #64748b;
 
   --color-accent: #f97316;

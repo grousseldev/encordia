@@ -201,7 +201,7 @@ describe('InProgressPanel', () => {
     for (const [status, color] of [
       ['running', 'bg-info'],
       ['waiting', 'bg-warning'],
-      ['stopped', 'bg-muted'],
+      ['stopped', 'bg-pale'],
     ]) {
       const dot = markup.match(new RegExp(`<span[^>]*title="${status}"[^>]*>`))
       expect(dot, status).not.toBeNull()
