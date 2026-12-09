@@ -8,11 +8,12 @@
 
 import { Link } from 'react-router'
 import type { InProgressWorkflowRow } from '../bindings/InProgressWorkflowRow'
-import { formatDurationMs, projectPath, workflowPath } from '../lib/format'
+import { formatDurationMs, workflowPath } from '../lib/format'
 import { groupByProject } from '../lib/groupByProject'
 import { workflowActivity } from '../lib/homeWorkflows'
 import { CostText } from './CostText'
 import { EmptyState } from './EmptyState'
+import { ProjectGroupHeading } from './ProjectGroupHeading'
 import { StatusBadge } from './StatusBadge'
 
 export function HomeWorkflows({ workflows }: { workflows: InProgressWorkflowRow[] }) {
@@ -25,12 +26,7 @@ export function HomeWorkflows({ workflows }: { workflows: InProgressWorkflowRow[
         <div className="mt-2 divide-y divide-border card">
           {groupByProject(workflows, (workflow) => workflow.project).map((group) => (
             <div key={group.project.id}>
-              <h3 className="bg-text/5 px-3 py-1 text-sm font-medium">
-                <Link to={projectPath(group.project.id)} className="underline">
-                  {group.project.name} ↗
-                </Link>
-                <span className="ml-1 text-muted">{`(${group.rows.length})`}</span>
-              </h3>
+              <ProjectGroupHeading project={group.project} count={group.rows.length} />
               <ul className="divide-y divide-border">
                 {group.rows.map((workflow) => (
                   <li

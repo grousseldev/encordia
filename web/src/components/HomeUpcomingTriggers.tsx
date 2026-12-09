@@ -11,12 +11,13 @@
 
 import { Link } from 'react-router'
 import type { TriggerPause } from '../bindings/TriggerPause'
-import { formatTimestamp, plural, projectPath, triggerPath } from '../lib/format'
+import { formatTimestamp, plural, triggerPath } from '../lib/format'
 import { groupByProject } from '../lib/groupByProject'
 import { nextDueLine } from '../lib/triggerChecks'
 import { TRIGGER_KINDS } from '../lib/triggerState'
 import type { UpcomingTrigger } from '../lib/upcomingTriggers'
 import { EmptyState } from './EmptyState'
+import { ProjectGroupHeading } from './ProjectGroupHeading'
 
 export interface HomeUpcomingTriggersProps {
   rows: UpcomingTrigger[]
@@ -57,11 +58,7 @@ export function HomeUpcomingTriggers({
         <div className="mt-2 divide-y divide-border card">
           {groupByProject(rows, (row) => row.project).map((group) => (
             <div key={group.project.id}>
-              <h3 className="bg-text/5 px-3 py-1 text-sm font-medium">
-                <Link to={projectPath(group.project.id)} className="underline">
-                  {group.project.name} ↗
-                </Link>
-              </h3>
+              <ProjectGroupHeading project={group.project} />
               <ul className="divide-y divide-border">
                 {group.rows.map(({ project, trigger }) => {
                   const next = nextDueLine(trigger, now)
