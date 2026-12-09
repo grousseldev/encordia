@@ -134,6 +134,23 @@ describe('ProjectRepository, worktrees toggle', () => {
     expect(screen.getByText('git failed')).not.toBeNull()
   })
 
+  it('shows the blocks in the order given and the reason of an unavailable worktree', () => {
+    const bravo = repositoryStatus({
+      name: 'bravo',
+      path: '/code/my-app-bravo',
+      state: 'unavailable',
+      reason: 'directory /code/my-app-bravo does not exist',
+    })
+    renderRepository([ROOT, ALPHA, bravo])
+
+    const [root, alpha, bravoName] = ['my-app', 'alpha', 'bravo'].map((name) => screen.getByText(name))
+    expect(root.compareDocumentPosition(alpha) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(alpha.compareDocumentPosition(bravoName) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(
+      blockOf('bravo').getByText('unavailable: directory /code/my-app-bravo does not exist'),
+    ).not.toBeNull()
+  })
+
   it('keeps the worktrees shown when a Refresh brings new statuses', () => {
     const client = new QueryClient()
     const { rerender } = render(repositoryTree([ROOT, ALPHA, BETA], client))
