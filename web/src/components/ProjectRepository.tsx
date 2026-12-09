@@ -15,7 +15,7 @@
 // The worktrees' blocks are hidden until the "Show worktrees (n)" button is
 // pressed (spec #566); the choice is kept in this component, not stored.
 
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import type { RepositoryStatus } from '../bindings/RepositoryStatus'
 import type { UncommittedKind } from '../bindings/UncommittedKind'
 import { cdCommand } from '../lib/cdCommand'
@@ -49,6 +49,7 @@ export function ProjectRepository({
 }: ProjectRepositoryProps) {
   const [removing, setRemoving] = useState<{ name: string; path: string } | null>(null)
   const [showWorktrees, setShowWorktrees] = useState(false)
+  const worktreesId = useId()
   const [root, ...worktrees] = statuses ?? []
   return (
     <section className="mt-6">
@@ -69,23 +70,28 @@ export function ProjectRepository({
       )}
       {root !== undefined && <DirectoryBlock status={root} onRemove={null} />}
       {worktrees.length > 0 && (
-        <button
-          type="button"
-          aria-expanded={showWorktrees}
-          onClick={() => setShowWorktrees((shown) => !shown)}
-          className="btn-secondary mt-3 px-3 py-1 text-sm"
-        >
-          {showWorktrees ? 'Hide' : 'Show'} worktrees ({worktrees.length})
-        </button>
+        <>
+          <button
+            type="button"
+            aria-expanded={showWorktrees}
+            aria-controls={worktreesId}
+            onClick={() => setShowWorktrees((shown) => !shown)}
+            className="btn-secondary mt-3 px-3 py-1 text-sm"
+          >
+            {showWorktrees ? 'Hide' : 'Show'} worktrees ({worktrees.length})
+          </button>
+          <div id={worktreesId}>
+            {showWorktrees &&
+              worktrees.map((status) => (
+                <DirectoryBlock
+                  key={status.path}
+                  status={status}
+                  onRemove={() => setRemoving({ name: status.name, path: status.path })}
+                />
+              ))}
+          </div>
+        </>
       )}
-      {showWorktrees &&
-        worktrees.map((status) => (
-          <DirectoryBlock
-            key={status.path}
-            status={status}
-            onRemove={() => setRemoving({ name: status.name, path: status.path })}
-          />
-        ))}
       {removing !== null && (
         <RemoveWorktreeDialog
           projectId={projectId}
