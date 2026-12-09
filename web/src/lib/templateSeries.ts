@@ -372,9 +372,10 @@ export interface PointStyle {
  * the colour of its badge), drawn as a ring while it runs or waits and with an
  * outline when stopped, so it differs from a cancelled one beyond colour. */
 export function pointStyle(status: WorkflowStatus): PointStyle {
+  const { tone, fill } = statusTone(status)
   return {
-    color: `var(--color-${statusTone(status).tone})`,
+    color: `var(--color-${tone})`,
     hollow: status === 'running' || status === 'waiting',
-    outlined: statusTone(status).fill === 'outline',
+    outlined: fill === 'outline',
   }
 }
