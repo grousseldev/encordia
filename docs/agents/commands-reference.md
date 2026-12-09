@@ -134,7 +134,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   no alert is sent). Status colours (ADR 0050): the pure
   `web/src/lib/statusTone.ts` is the only table from the seven statuses to a
   tone and a fill, and `StatusBadge` draws it: running `info`, done `success`,
-  waiting `warning`, failed `error`, pending `muted`, stopped `muted` outlined,
+  waiting `warning`, failed `error`, pending `muted`, stopped `pale` outlined,
   cancelled `muted` solid; the accent is never a status colour. In the light
   Theme the tokens take darker shades (`success` `#166534`, `warning`
   `#92400e`, the 700 and 800 shades for the others) so each status stays
@@ -155,7 +155,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `web/src/lib/chartPalette.ts`: the series palette and the chart chrome (grid,
   axes at 12 px, tooltip, reference lines); the Template charts' points are
   coloured through `statusTone` (`pointStyle` in `web/src/lib/templateSeries.ts`),
-  hollow for a running or waiting Workflow. Markdown (`MarkdownText`) is
+  hollow for a running or waiting Workflow, a target (a pale ring with a pale
+  centre dot) for a stopped one. Markdown (`MarkdownText`) is
   rendered with `prose`, plus `prose-invert` in Dark only, and a diff (`DiffTab`) tints an added
   line with `success` and a removed one with `error`, in the mono font.
   The Home's blocks, in order (web only): "Workflows in progress", "Triggers
