@@ -7,5 +7,5 @@
 set -euo pipefail
 
 gh issue list --state open --label ready-for-agent --limit 100 \
-  --json number \
-  --jq '.[] | {key: "\(.number)", subject: (.number | tostring), values: {}} | tojson'
+  --json number,title \
+  --jq '.[] | {key: "\(.number)", subject: (.number | tostring), values: {title: .title}} | tojson'

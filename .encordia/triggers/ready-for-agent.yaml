@@ -5,8 +5,8 @@ when:
     run: [./scripts/ready-for-agent.sh]
     every: 10m
     mode: structured
-    values: []
+    values: [title]
 template: feature-impl
-name: "impl #{{subject}}"
+name: "Impl #{{subject}} {{title}}"
 inputs:
   spec-issue: "{{subject}}"
