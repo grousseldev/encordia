@@ -9,6 +9,7 @@ import { projectPath } from '../lib/format'
 import { groupByProject } from '../lib/groupByProject'
 import { TRIGGER_KINDS, triggerBadge } from '../lib/triggerState'
 import type { UpcomingTrigger } from '../lib/upcomingTriggers'
+import { ProjectGroupHeading } from './ProjectGroupHeading'
 
 export interface HomeReviewTriggersProps {
   rows: UpcomingTrigger[]
@@ -24,11 +25,7 @@ export function HomeReviewTriggers({ rows }: HomeReviewTriggersProps) {
       >
         {groupByProject(rows, (row) => row.project).map((group) => (
           <div key={group.project.id}>
-            <h3 className="bg-text/5 px-3 py-1 text-sm font-medium">
-              <Link to={projectPath(group.project.id)} className="underline">
-                {group.project.name} ↗
-              </Link>
-            </h3>
+            <ProjectGroupHeading project={group.project} />
             <ul className="divide-y divide-warning/30">
               {group.rows.map(({ project, trigger }) => (
                 <li
