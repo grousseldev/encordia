@@ -364,13 +364,14 @@ export interface PointStyle {
   color: string
   /** Drawn as a ring: the Workflow is in progress. */
   hollow: boolean
-  /** Drawn with an outline in the text colour: the Workflow was stopped, not cancelled. */
+  /** Drawn as a target, a ring around a dot: the Workflow was stopped, not cancelled. */
   outlined: boolean
 }
 
 /** A Workflow's point: the CSS variable of its status tone ([`statusTone`],
- * the colour of its badge), drawn as a ring while it runs or waits and with an
- * outline when stopped, so it differs from a cancelled one beyond colour. */
+ * the colour of its badge), drawn as a ring while it runs or waits and as a
+ * target (a ring around a dot) when stopped, so it differs from a cancelled
+ * one beyond colour. */
 export function pointStyle(status: WorkflowStatus): PointStyle {
   const { tone, fill } = statusTone(status)
   return {
