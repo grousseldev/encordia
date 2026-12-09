@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
-# Says what the local project context is missing. Read-only: runs gh and git,
-# writes nothing. Run it from anywhere in the repository, a linked worktree
+# Says what the local project context is missing. Read-only: runs gh or glab
+# and git, writes nothing. Run it from anywhere in the repository, a linked worktree
 # included.
 #
 #   context-pending.sh [--since YYYY-MM-DD] [--stale-days N] [--occurrence]
 #
 # The context is <main working tree>/.encordia/context (PROJECT_CONTEXT_DIR overrides).
 #
-# The CLI comes from "- CLI: gh|glab|none" in <context>/tools.md. Only gh is
-# queried; with glab, none, an unknown CLI or a missing tools.md, the missing
-# PRs are reported unavailable and only the state.md staleness is checked.
+# The CLI comes from "- CLI: gh|glab|none" in <context>/tools.md. gh lists
+# pull requests; glab (with jq) lists merge requests, which entries also
+# write PR#<n>. With none, an unknown CLI, a missing tools.md, a missing CLI
+# or a failing call (not authenticated, not a GitLab repository), the missing
+# PRs are reported unavailable, with no partial list, and only the state.md
+# staleness is checked.
 #
-# Missing PRs: PRs merged since --since (default: the date of the oldest
-# entry) that neither an entry nor skipped.md references, as PR#<n> or as
-# issue#<k> for an issue the PR closes, with no no-context label, not by a bot,
-# and whose title does not
-# match CONTEXT_SKIP_TITLE (dependency bumps).
+# Missing PRs: PRs (or merge requests) merged since --since (default: the date
+# of the oldest entry) that neither an entry nor skipped.md references, as
+# PR#<n> or as issue#<k> for an issue it closes, with no no-context label, not
+# by a bot, and whose title does not match CONTEXT_SKIP_TITLE (dependency
+# bumps).
 #
 # Stale state: entries modified after state.md, the oldest of them at least
 # --stale-days old (default 7).
@@ -69,29 +72,57 @@ if [ -z "$since" ]; then
   exit 2
 fi
 
-cli=$(sed -n 's/^[-*][[:space:]]*CLI:[[:space:]]*\([A-Za-z]*\).*/\1/p' "$ctx/tools.md" 2>/dev/null | head -1 | tr 'A-Z' 'a-z')
+cli=$(sed -n 's/^[-*][[:space:]]*CLI:[[:space:]]*\([A-Za-z]*\).*/\1/p' "$ctx/tools.md" 2>/dev/null | head -1 | tr 'A-Z' 'a-z' || true)
 available=false
-if [ "$cli" = gh ] && command -v gh >/dev/null 2>&1; then
-  available=true
-fi
+case "$cli" in
+  gh) command -v gh >/dev/null 2>&1 && available=true ;;
+  glab) command -v glab >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && available=true ;;
+esac
 
-missing=""
-if $available; then
+# One line per candidate PR or merge request: its number, then the issues it
+# closes. Fails (non-zero) when the CLI fails.
+list_gh() {
   # A backslash inside a jq string literal starts an escape: double it.
-  skip_re=${CONTEXT_SKIP_TITLE//\\/\\\\}
-
-  referenced=$(cat "$entries_dir"/*.md "$ctx/skipped.md" 2>/dev/null | grep -oE '(PR|issue)#[0-9]+' | sort -u || true)
-
-  # One line per candidate PR: its number, then the issues it closes.
-  candidates=$(gh pr list --state merged --search "merged:>=$since" --limit 500 \
+  local skip_re=${CONTEXT_SKIP_TITLE//\\/\\\\}
+  gh pr list --state merged --search "merged:>=$since" --limit 500 \
     --json number,title,author,labels,closingIssuesReferences \
     --jq ".[]
       | select(.author.is_bot | not)
       | select([.labels[].name] | index(\"no-context\") | not)
       | select(.title | test(\"$skip_re\") | not)
-      | ([.number] + [.closingIssuesReferences[].number] | map(tostring) | join(\" \"))")
+      | ([.number] + [.closingIssuesReferences[].number] | map(tostring) | join(\" \"))"
+}
 
-  missing=""
+list_glab() {
+  local page=1 json iids iid closes count
+  while :; do
+    json=$(glab mr list --merged --per-page 100 --page "$page" --output json) || return 1
+    count=$(jq 'length' <<<"$json") || return 1
+    iids=$(jq -r --arg since "$since" --arg skip "$CONTEXT_SKIP_TITLE" '.[]
+      | select((.merged_at // "") >= $since)
+      | select(((.author.bot // false) or ((.author.username // "") | test("(^|[-_])bot$"))) | not)
+      | select([(.labels // [])[] | if type == "object" then .name else . end] | index("no-context") | not)
+      | select(.title | test($skip) | not)
+      | .iid' <<<"$json") || return 1
+    for iid in $iids; do
+      closes=$(glab api "projects/:id/merge_requests/$iid/closes_issues" | jq -r '[.[].iid] | map(tostring) | join(" ")') || return 1
+      echo "$iid $closes"
+    done
+    [ "$count" -ge 100 ] && [ "$page" -lt 5 ] || break
+    page=$((page + 1))
+  done
+}
+
+missing=""
+if $available; then
+  referenced=$(cat "$entries_dir"/*.md "$ctx/skipped.md" 2>/dev/null | grep -oE '(PR|issue)#[0-9]+' | sort -u || true)
+
+  if ! candidates=$(list_"$cli" 2>/dev/null); then
+    available=false
+  fi
+fi
+
+if $available; then
   while read -r n issues; do
     [ -n "$n" ] || continue
     covered=false
@@ -135,7 +166,7 @@ if ! $occurrence; then
   if $available; then
     echo "missing PRs: ${missing:-none}"
   else
-    echo "missing PRs: unavailable (CLI: ${cli:-none}; needs gh installed and "- CLI: gh" in tools.md)"
+    echo "missing PRs: unavailable (CLI: ${cli:-none}; needs "- CLI: gh" or "- CLI: glab" in tools.md, that CLI installed and working, plus jq for glab)"
   fi
   echo "entries not in state.md yet: $new_count (stale: $stale)"
   exit 0
