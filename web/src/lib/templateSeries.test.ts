@@ -464,6 +464,14 @@ describe('the point style by status', () => {
     expect(pointStyle('cancelled').color).toBe('var(--color-muted)')
   })
 
+  it('outlines a stopped point only, so it differs from a cancelled one beyond colour', () => {
+    expect(pointStyle('stopped').outlined).toBe(true)
+    for (const status of ['running', 'waiting', 'done', 'failed', 'cancelled'] as const) {
+      expect(pointStyle(status).outlined).toBe(false)
+    }
+    expect(pointStyle('stopped').hollow).toBe(false)
+  })
+
   it('is hollow for a Workflow in progress, running or waiting, plain otherwise', () => {
     expect(pointStyle('running').hollow).toBe(true)
     expect(pointStyle('waiting').hollow).toBe(true)
