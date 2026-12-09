@@ -134,6 +134,27 @@ describe('ProjectRepository, worktrees toggle', () => {
     expect(screen.getByText('git failed')).not.toBeNull()
   })
 
+  it('keeps the worktrees shown when a Refresh brings new statuses', () => {
+    const client = new QueryClient()
+    const { rerender } = render(repositoryTree([ROOT, ALPHA, BETA], client))
+    fireEvent.click(screen.getByRole('button', { name: 'Show worktrees (2)' }))
+
+    rerender(
+      repositoryTree(
+        [
+          repositoryStatus({ name: 'my-app', path: '/code/my-app' }),
+          repositoryStatus({ name: 'alpha', path: '/code/my-app-alpha' }),
+          repositoryStatus({ name: 'beta', path: '/code/my-app-beta' }),
+        ],
+        client,
+      ),
+    )
+
+    expect(screen.getByText('alpha')).not.toBeNull()
+    expect(screen.getByText('beta')).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Hide worktrees (2)' })).not.toBeNull()
+  })
+
   it('shows the first read message and no toggle before any status', () => {
     render(repositoryTree(null, new QueryClient()))
 
