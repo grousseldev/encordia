@@ -393,13 +393,18 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   wide screen (`min-width: 1024px`, and where there is no `matchMedia`) and
   closed otherwise; collapsed, the state takes the full width. From the `lg`
   breakpoint the main area and the panel scroll on their own. The panel shows the
-  entries newest first with a `kind` filter, an `areas` filter (AND), a text
-  search over title and body, a "no front matter" / "too large" badge and each
-  entry opened as Markdown. A relative link of `state.md` to
+  entries newest first with, above the list, a text search over title and body
+  alone on its row, then a `kind` select and an "Areas" / "Areas (2)"
+  multi-select (`MultiSelect`: a button opening a popover of checkboxes, closed
+  by Escape or a click outside; AND), then one removable badge per filter in
+  force (`activeFilters`: "Kind: <kind>", "Area: <area>", `Search: "<text>"`,
+  "Entry: <title>", each with a × button) and a "Clear all" button from two
+  filters on (no badge row without a filter); the list shows a "no front
+  matter" / "too large" badge and each entry opened as Markdown. A relative link of `state.md` to
   `entries/<file>.md` (`MarkdownText`'s `onLocalLink`: no URL scheme, not an
   anchor; the other links keep opening in a new tab) resets the filters, sets
-  the `file` filter (`ContextFilters.file`) to that entry, opens it and shows
-  a removable "Entry: <title> ×" chip above the list and opens the entries
+  the `file` filter (`ContextFilters.file`) to that entry, opens it, shows
+  the removable "Entry: <title> ×" badge and opens the entries
   panel if it was hidden; a relative link to a
   file that is not an entry does nothing. With
   `installed: false`, an empty state linking to the guide's Project context
