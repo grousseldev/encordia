@@ -111,10 +111,13 @@ Run when asked to refresh, catch up or backfill, or by the
    CLI fails, it says they are unavailable, and you read `git log` and the
    tracker by hand) and says whether `state.md` is behind.
 2. For each missing PR: `gh pr view <n> --json title,body,mergedAt,closingIssuesReferences,files`
-   and its linked issue when the body is thin. Write one entry (dated the
-   merge day, `refs` with `PR#<n>` and its issues), or, when it is trivial,
-   a line in `$ctx/skipped.md` (never an empty entry). Several
-   small PRs of one piece of work can share one entry listing all of them.
+   (with `glab`: `glab mr view <n> --output json` and
+   `glab api "projects/:id/merge_requests/<n>/closes_issues"`) and its
+   linked issue when the body is thin. Write one entry (dated the
+   merge day, `refs` with `PR#<n>` and its issues; `PR#<n>` for a merge
+   request too), or, when it is trivial, a line in `$ctx/skipped.md`
+   (never an empty entry). Several small PRs of one piece of work can
+   share one entry listing all of them.
 3. Regenerate `$ctx/state.md` from the entries, the ADRs (titles and
    status) and the roadmap when the repository has one. Keep the front
    matter `generated: <now>` as an RFC 3339 UTC timestamp
