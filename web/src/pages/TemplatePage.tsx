@@ -110,7 +110,7 @@ export function TemplatePage() {
   }
   if (!template.data.found) {
     return (
-      <main className="mx-auto max-w-3xl p-8">
+      <main className="mx-auto max-w-7xl p-8">
         <h1 className="font-display text-2xl font-semibold">Template not found</h1>
         <p className="mt-2 text-muted">
           No template {name} in project {projectId}.

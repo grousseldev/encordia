@@ -46,7 +46,7 @@ const MISSED_CAUSES: Record<MissedCause, string> = {
 
 export function TriggerView({ detail, projectId, projectLabel }: TriggerViewProps) {
   return (
-    <div className="mx-auto max-w-5xl px-4 py-4">
+    <div className="mx-auto max-w-7xl px-4 py-4">
       <TriggerHeader detail={detail} projectId={projectId} projectLabel={projectLabel} />
       <Section title="Firings">
         <Firings firings={detail.firings} />

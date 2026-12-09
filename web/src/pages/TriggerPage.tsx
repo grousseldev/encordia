@@ -42,7 +42,7 @@ export function TriggerPage() {
   }
   if (id === null || trigger.data === null || trigger.data === undefined) {
     return (
-      <main className="mx-auto max-w-3xl p-8">
+      <main className="mx-auto max-w-7xl p-8">
         <h1 className="text-2xl font-semibold">Trigger not found</h1>
         <p className="mt-2 text-muted">
           No trigger {name} in project {projectId}.
