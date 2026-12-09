@@ -75,6 +75,18 @@ describe('HomeWorkflows', () => {
     expect(markup.indexOf('third')).toBeLessThan(markup.indexOf('other'))
   })
 
+  it('still shows the project subtitle once when there is a single project', () => {
+    const app = { id: 12, name: 'my-app' }
+    const markup = render([
+      inProgressWorkflowRow({ id: 7, project: app }),
+      inProgressWorkflowRow({ id: 8, project: app }),
+    ])
+
+    expect(markup.match(/href="\/projects\/12"/g)).toHaveLength(1)
+    expect(markup).toMatch(/href="\/projects\/12"[^>]*>my-app[^<]*<span[^>]*>[^<]*<\/span><\/a>/)
+    expect(markup).toContain('(2)')
+  })
+
   it('marks an estimated cost with ~ and unknown calls with +?', () => {
     const markup = render([
       inProgressWorkflowRow({ cost: { kind: 'estimated', usd: 0.5, unknown_calls: 2 } }),
