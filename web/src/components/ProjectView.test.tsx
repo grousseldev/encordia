@@ -448,25 +448,17 @@ describe('ProjectView, repository (spec #191)', () => {
     expect(markup).toContain('clean')
   })
 
-  it('shows one block per directory in the order given, each with its name and path', () => {
+  it('shows the root block and hides the worktree blocks behind a toggle counting them', () => {
     const markup = renderRepository([
       repositoryStatus({ name: 'my-app', path: '/code/my-app' }),
       repositoryStatus({ name: 'alpha', path: '/code/my-app-alpha' }),
-      repositoryStatus({
-        name: 'bravo',
-        path: '/code/my-app-bravo',
-        state: 'unavailable',
-        reason: 'directory /code/my-app-bravo does not exist',
-        head: null,
-      }),
+      repositoryStatus({ name: 'bravo', path: '/code/my-app-bravo' }),
     ])
 
-    const positions = ['my-app<', 'alpha<', 'bravo<'].map((name) => markup.indexOf(name))
-    expect(positions.every((position) => position >= 0)).toBe(true)
-    expect(positions).toEqual([...positions].sort((a, b) => a - b))
-    expect(markup).toContain('/code/my-app-alpha')
-    expect(markup).toContain('/code/my-app-bravo')
-    expect(markup).toContain('directory /code/my-app-bravo does not exist')
+    expect(markup).toContain('/code/my-app')
+    expect(markup).not.toContain('/code/my-app-alpha')
+    expect(markup).not.toContain('/code/my-app-bravo')
+    expect(markup).toContain('Show worktrees (2)')
   })
 
   it('shows a detached HEAD with its short sha, and an unborn one with "no commit yet"', () => {

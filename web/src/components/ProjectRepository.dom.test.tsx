@@ -21,7 +21,11 @@ function stubFetch(response: () => Response) {
   return stub
 }
 
-function renderRepository(statuses: RepositoryStatus[], client = new QueryClient()) {
+function renderRepository(
+  statuses: RepositoryStatus[],
+  client = new QueryClient(),
+  { showWorktrees = true } = {},
+) {
   render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -35,6 +39,9 @@ function renderRepository(statuses: RepositoryStatus[], client = new QueryClient
       </QueryClientProvider>
     </MemoryRouter>,
   )
+  if (showWorktrees && statuses.length > 1) {
+    fireEvent.click(screen.getByRole('button', { name: /^Show worktrees/ }))
+  }
   return client
 }
 
@@ -68,6 +75,46 @@ describe('ProjectRepository, the Directory command button and the Open in VS Cod
     expect(block.getByRole('link', { name: 'Open in VS Code' }).getAttribute('href')).toBe(vscodeUrl(path))
     fireEvent.click(block.getByRole('button', { name: 'Copy cd command' }))
     expect(block.getByRole('dialog').textContent).toContain(cdCommand(path))
+  })
+})
+
+describe('ProjectRepository, worktrees toggle', () => {
+  it('hides the worktree blocks by default and shows only the root', () => {
+    renderRepository([ROOT, ALPHA, BETA], new QueryClient(), { showWorktrees: false })
+
+    expect(screen.getByText('my-app')).not.toBeNull()
+    expect(screen.queryByText('alpha')).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Remove worktree/ })).toBeNull()
+    const toggle = screen.getByRole('button', { name: 'Show worktrees (2)' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('shows every worktree block, then hides them again', () => {
+    renderRepository([ROOT, ALPHA, BETA], new QueryClient(), { showWorktrees: false })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show worktrees (2)' }))
+    expect(screen.getByText('alpha')).not.toBeNull()
+    expect(screen.getByText('beta')).not.toBeNull()
+    const toggle = screen.getByRole('button', { name: 'Hide worktrees (2)' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+
+    fireEvent.click(toggle)
+    expect(screen.queryByText('alpha')).toBeNull()
+  })
+
+  it('renders no toggle without a worktree', () => {
+    renderRepository([ROOT], new QueryClient(), { showWorktrees: false })
+
+    expect(screen.queryByRole('button', { name: /worktrees/ })).toBeNull()
+  })
+
+  it('keeps an open removal confirmation when the list is hidden', () => {
+    renderRepository([ROOT, ALPHA])
+    fireEvent.click(screen.getByRole('button', { name: 'Remove worktree alpha' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Hide worktrees (1)' }))
+
+    expect(screen.queryByText('Remove worktree alpha')).toBeNull()
+    expect(screen.getAllByRole('dialog').length).toBeGreaterThan(0)
   })
 })
 
