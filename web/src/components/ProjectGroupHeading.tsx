@@ -8,7 +8,7 @@ export interface ProjectGroupHeadingProps {
 
 export function ProjectGroupHeading({ project, count }: ProjectGroupHeadingProps) {
   return (
-    <h3 className="bg-text/5 px-3 py-1 text-sm font-medium">
+    <h3 className="bg-muted/15 px-3 py-1 text-sm font-medium">
       <Link to={projectPath(project.id)} className="underline">
         {project.name} ↗
       </Link>
