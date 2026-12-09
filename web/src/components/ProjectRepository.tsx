@@ -49,7 +49,7 @@ export function ProjectRepository({
 }: ProjectRepositoryProps) {
   const [removing, setRemoving] = useState<{ name: string; path: string } | null>(null)
   const [showWorktrees, setShowWorktrees] = useState(false)
-  const worktreeCount = statuses === null ? 0 : Math.max(statuses.length - 1, 0)
+  const [root, ...worktrees] = statuses ?? []
   return (
     <section className="mt-6">
       <div className="flex items-center justify-between gap-4">
@@ -67,25 +67,23 @@ export function ProjectRepository({
       {statuses === null && error === null && (
         <p className="mt-2 text-sm text-muted">Reading repository…</p>
       )}
-      {statuses?.map((status, index) =>
-        index > 0 && !showWorktrees ? null : (
+      {root !== undefined && <DirectoryBlock status={root} onRemove={null} />}
+      {showWorktrees &&
+        worktrees.map((status) => (
           <DirectoryBlock
             key={status.path}
             status={status}
-            onRemove={
-              index === 0 ? null : () => setRemoving({ name: status.name, path: status.path })
-            }
+            onRemove={() => setRemoving({ name: status.name, path: status.path })}
           />
-        ),
-      )}
-      {worktreeCount > 0 && (
+        ))}
+      {worktrees.length > 0 && (
         <button
           type="button"
           aria-expanded={showWorktrees}
           onClick={() => setShowWorktrees((shown) => !shown)}
           className="btn-secondary mt-3 px-3 py-1 text-sm"
         >
-          {showWorktrees ? 'Hide' : 'Show'} worktrees ({worktreeCount})
+          {showWorktrees ? 'Hide' : 'Show'} worktrees ({worktrees.length})
         </button>
       )}
       {removing !== null && (
