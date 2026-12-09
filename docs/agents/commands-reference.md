@@ -2562,7 +2562,12 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `terminal.cwd`. The Repository cards (`DirectoryBlock` of
   `ProjectRepository`: the root and every worktree, an `unavailable` one too)
   show the same pair right after the path, for `status.path`, labels unchanged
-  (issue #493). In all three, the link's `href` is `vscodeUrl(path)`
+  (issue #493). The Repository section hides the worktree blocks by default
+  (spec #566): only the root shows, with a "Show worktrees (n)" /
+  "Hide worktrees (n)" button (`aria-expanded`, absent without a worktree);
+  the choice lives in `ProjectRepository`'s state (kept across a refresh,
+  reset on reload), and an open "Remove worktree" confirmation stays open
+  when the list is hidden. In all three, the link's `href` is `vscodeUrl(path)`
   (`web/src/lib/vscodeUrl.ts`), `vscode://file/<path>` with each segment
   encoded by `encodeURIComponent` (and `'` as `%27`), the `/` kept. The
   browser hands it to the OS: the server launches nothing (spec #491, ADR

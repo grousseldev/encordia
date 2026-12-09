@@ -247,8 +247,9 @@ repositories working, switch over by hand:
 4. **Start a session.** On a project's Overview tab, "New session" opens the
    Source's own interface (Claude Code, oh-my-pi, OpenCode or Copilot CLI) in a terminal
    in the browser, with the live agent graph and usage next to it. The same
-   tab shows the Repository status of the project's directories and its
-   templates. See "Launching and resuming sessions" in [Serve](#serve).
+   tab shows the Repository status of the project's directories (the
+   worktrees stay hidden behind a "Show worktrees (n)" button until you press
+   it) and its templates. See "Launching and resuming sessions" in [Serve](#serve).
 
    ![A project's Overview tab](images/project-overview.png)
 

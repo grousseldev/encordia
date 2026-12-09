@@ -12,6 +12,8 @@
 // confirmation, kept here so it outlives the block it was opened from. Right
 // after the path, every block (even an unavailable one) has the "Copy cd
 // command" button and the "Open in VS Code" link (spec #491, issue #493).
+// The worktrees' blocks are hidden until the "Show worktrees (n)" button is
+// pressed (spec #566); the choice is kept in this component, not stored.
 
 import { useState } from 'react'
 import type { RepositoryStatus } from '../bindings/RepositoryStatus'
@@ -46,6 +48,8 @@ export function ProjectRepository({
   onRefresh,
 }: ProjectRepositoryProps) {
   const [removing, setRemoving] = useState<{ name: string; path: string } | null>(null)
+  const [showWorktrees, setShowWorktrees] = useState(false)
+  const worktreeCount = statuses === null ? 0 : Math.max(statuses.length - 1, 0)
   return (
     <section className="mt-6">
       <div className="flex items-center justify-between gap-4">
@@ -63,15 +67,27 @@ export function ProjectRepository({
       {statuses === null && error === null && (
         <p className="mt-2 text-sm text-muted">Reading repository…</p>
       )}
-      {statuses?.map((status, index) => (
-        <DirectoryBlock
-          key={status.path}
-          status={status}
-          onRemove={
-            index === 0 ? null : () => setRemoving({ name: status.name, path: status.path })
-          }
-        />
-      ))}
+      {statuses?.map((status, index) =>
+        index > 0 && !showWorktrees ? null : (
+          <DirectoryBlock
+            key={status.path}
+            status={status}
+            onRemove={
+              index === 0 ? null : () => setRemoving({ name: status.name, path: status.path })
+            }
+          />
+        ),
+      )}
+      {worktreeCount > 0 && (
+        <button
+          type="button"
+          aria-expanded={showWorktrees}
+          onClick={() => setShowWorktrees((shown) => !shown)}
+          className="btn-secondary mt-3 px-3 py-1 text-sm"
+        >
+          {showWorktrees ? 'Hide' : 'Show'} worktrees ({worktreeCount})
+        </button>
+      )}
       {removing !== null && (
         <RemoveWorktreeDialog
           projectId={projectId}
