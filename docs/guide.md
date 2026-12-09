@@ -3045,7 +3045,7 @@ Two skills in `.agents/skills/` of this repository keep it:
 `generated` in the front matter of `state.md` is an RFC 3339 UTC timestamp
 (`2026-12-08T09:30:00Z`); a date alone is still accepted.
 `.agents/skills/project-context/context-check.sh` checks the format and
-`context-pending.sh` lists the merged PRs with no entry and says whether
+`context-pending.sh` lists the merged PRs (or GitLab merge requests, with `glab`) with no entry and says whether
 `state.md` is behind.
 
 ### The refresh template and Trigger
