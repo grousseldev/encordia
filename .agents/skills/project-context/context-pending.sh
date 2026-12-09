@@ -100,7 +100,7 @@ list_glab() {
     count=$(jq 'length' <<<"$json") || return 1
     iids=$(jq -r --arg since "$since" --arg skip "$CONTEXT_SKIP_TITLE" '.[]
       | select((.merged_at // "") >= $since)
-      | select(((.author.bot // false) or ((.author.username // "") | test("(^|[-_])bot$"))) | not)
+      | select(((.author.bot // false) or ((.author.username // "") | test("(^|[-_])bot($|_)"))) | not)
       | select([(.labels // [])[] | if type == "object" then .name else . end] | index("no-context") | not)
       | select(.title | test($skip) | not)
       | .iid' <<<"$json") || return 1
