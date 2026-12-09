@@ -45,6 +45,59 @@ export function distinctValues(
   return [...values].sort()
 }
 
+/** A filter in force, as a removable badge of the tab. */
+export interface ActiveFilter {
+  /** Unique among the active filters. */
+  id: string
+  /** The badge's text. */
+  label: string
+  /** What its × button is called. */
+  removeLabel: string
+  /** The filters without this one. */
+  remove: (filters: ContextFilters) => ContextFilters
+}
+
+/** The filters in force, in the order kind, areas, search, entry: a blank
+ * search is none. `entries` gives the title of the filtered entry (its file
+ * name when it is gone). */
+export function activeFilters(filters: ContextFilters, entries: ContextEntry[]): ActiveFilter[] {
+  const active: ActiveFilter[] = []
+  if (filters.kind !== null) {
+    active.push({
+      id: 'kind',
+      label: `Kind: ${filters.kind}`,
+      removeLabel: 'Remove the kind filter',
+      remove: (current) => ({ ...current, kind: null }),
+    })
+  }
+  for (const area of filters.areas) {
+    active.push({
+      id: `area:${area}`,
+      label: `Area: ${area}`,
+      removeLabel: `Remove the area ${area}`,
+      remove: (current) => ({ ...current, areas: current.areas.filter((name) => name !== area) }),
+    })
+  }
+  if (filters.search.trim() !== '') {
+    active.push({
+      id: 'search',
+      label: `Search: "${filters.search.trim()}"`,
+      removeLabel: 'Clear the search',
+      remove: (current) => ({ ...current, search: '' }),
+    })
+  }
+  if (filters.file !== null) {
+    const title = entries.find((entry) => entry.file_name === filters.file)?.title
+    active.push({
+      id: 'file',
+      label: `Entry: ${title ?? filters.file}`,
+      removeLabel: 'Clear the entry filter',
+      remove: (current) => ({ ...current, file: null }),
+    })
+  }
+  return active
+}
+
 /** The entries that pass every filter, in their given order (newest first). */
 export function filterEntries(entries: ContextEntry[], filters: ContextFilters): ContextEntry[] {
   const needle = filters.search.trim().toLowerCase()

@@ -82,15 +82,65 @@ describe('the Project context tab', () => {
     expect(listed()[0]).toContain('Read only API')
   })
 
-  it('combines the areas filter with AND', () => {
+  it('combines the areas filter with AND, through the Areas dropdown', () => {
     renderTab(CONTEXT)
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
 
-    fireEvent.click(screen.getByRole('button', { name: 'core' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Areas' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'core' }))
     expect(listed()).toHaveLength(1)
-    fireEvent.click(screen.getByRole('button', { name: 'api' }))
+    expect(screen.getByRole('button', { name: 'Areas (1)' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'api' }))
     expect(screen.getByText('No entry matches these filters.')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'core' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'core' }))
     expect(listed()[0]).toContain('Read only API')
+  })
+
+  describe('the filter badges', () => {
+    it('show no row without a filter', () => {
+      renderTab(CONTEXT)
+
+      expect(screen.queryByRole('button', { name: /^(Remove|Clear)/ })).toBeNull()
+    })
+
+    it('appear for each filter and their × removes just that one', () => {
+      renderTab(CONTEXT)
+      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'change' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Areas' }))
+      fireEvent.click(screen.getByRole('checkbox', { name: 'core' }))
+      fireEvent.click(screen.getByRole('checkbox', { name: 'web' }))
+      fireEvent.change(screen.getByLabelText('Search entries'), { target: { value: 'parser' } })
+
+      expect(screen.getByText('Kind: change')).toBeTruthy()
+      expect(screen.getByText('Area: core')).toBeTruthy()
+      expect(screen.getByText('Area: web')).toBeTruthy()
+      expect(screen.getByText('Search: "parser"')).toBeTruthy()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Remove the area core' }))
+      expect(screen.queryByText('Area: core')).toBeNull()
+      expect(screen.getByText('Area: web')).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Remove the kind filter' }))
+      expect(screen.queryByText('Kind: change')).toBeNull()
+      expect((screen.getByLabelText('Kind') as HTMLSelectElement).value).toBe('')
+      fireEvent.click(screen.getByRole('button', { name: 'Clear the search' }))
+      expect((screen.getByLabelText('Search entries') as HTMLInputElement).value).toBe('')
+      expect(screen.getByText('Area: web')).toBeTruthy()
+    })
+
+    it('offer Clear all from two filters on, and it resets every filter', () => {
+      renderTab(CONTEXT)
+      fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'adr' } })
+      expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull()
+      fireEvent.change(screen.getByLabelText('Search entries'), { target: { value: 'writes' } })
+
+      fireEvent.click(screen.getByRole('button', { name: 'Clear all' }))
+
+      expect(listed()).toHaveLength(3)
+      expect((screen.getByLabelText('Kind') as HTMLSelectElement).value).toBe('')
+      expect((screen.getByLabelText('Search entries') as HTMLInputElement).value).toBe('')
+      expect(screen.queryByText('Kind: adr')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull()
+    })
   })
 
   it('searches the title and the body', () => {
@@ -163,7 +213,8 @@ describe('the Project context tab', () => {
     it('to an entry filters the list on it, opens it, and the chip clears the filter', () => {
       renderTab(withState('See [Read only API](entries/b.md) and [web](https://example.com/x).'))
       fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'change' } })
-      fireEvent.click(screen.getByRole('button', { name: 'core' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Areas' }))
+      fireEvent.click(screen.getByRole('checkbox', { name: 'core' }))
 
       fireEvent.click(screen.getByRole('link', { name: 'Read only API' }))
 

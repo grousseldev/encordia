@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ContextEntry } from '../bindings/ContextEntry'
-import { entryFileOfLink, filterEntries, freshnessLine, NO_FILTERS } from './projectContext'
+import { activeFilters, entryFileOfLink, filterEntries, freshnessLine, NO_FILTERS } from './projectContext'
 
 describe('freshnessLine', () => {
   const now = new Date('2026-12-09T12:00:00Z')
@@ -66,6 +66,55 @@ describe('filterEntries', () => {
 
   it('keeps every entry without a file', () => {
     expect(filterEntries(entries, NO_FILTERS)).toHaveLength(3)
+  })
+})
+
+describe('activeFilters', () => {
+  const entries = [{ file_name: 'a.md', title: 'Parser rewrite' } as ContextEntry]
+
+  it('is empty without a filter, and a blank search is none', () => {
+    expect(activeFilters(NO_FILTERS, entries)).toEqual([])
+    expect(activeFilters({ ...NO_FILTERS, search: '   ' }, entries)).toEqual([])
+  })
+
+  it('describes every filter in force, one badge per area', () => {
+    const active = activeFilters(
+      { kind: 'adr', areas: ['core', 'web'], search: ' parser ', file: 'a.md' },
+      entries,
+    )
+
+    expect(active.map((filter) => filter.label)).toEqual([
+      'Kind: adr',
+      'Area: core',
+      'Area: web',
+      'Search: "parser"',
+      'Entry: Parser rewrite',
+    ])
+    expect(active.map((filter) => filter.removeLabel)).toEqual([
+      'Remove the kind filter',
+      'Remove the area core',
+      'Remove the area web',
+      'Clear the search',
+      'Clear the entry filter',
+    ])
+    expect(new Set(active.map((filter) => filter.id)).size).toBe(5)
+  })
+
+  it('names the entry by its file when it is gone', () => {
+    const [filter] = activeFilters({ ...NO_FILTERS, file: 'zzz.md' }, entries)
+
+    expect(filter.label).toBe('Entry: zzz.md')
+  })
+
+  it('removes just its own filter', () => {
+    const all = { kind: 'adr', areas: ['core', 'web'], search: 'parser', file: 'a.md' }
+    const removed = activeFilters(all, entries).map((filter) => filter.remove(all))
+
+    expect(removed[0]).toEqual({ ...all, kind: null })
+    expect(removed[1]).toEqual({ ...all, areas: ['web'] })
+    expect(removed[2]).toEqual({ ...all, areas: ['core'] })
+    expect(removed[3]).toEqual({ ...all, search: '' })
+    expect(removed[4]).toEqual({ ...all, file: null })
   })
 })
 

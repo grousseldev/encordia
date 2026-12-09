@@ -3,11 +3,11 @@
 // on it and opens the panel) and `tools.md` in a collapsed section. Right, in
 // a resizable side panel a button hides or shows (the choice is kept in
 // `localStorage`, open by default on a wide screen): the entries (newest
-// first) with a kind filter, an areas filter (AND), a text search and each
-// entry opened as Markdown. Read only: the refresh is a Workflow run from the
-// Overview tab. The read belongs to the page around it
-// (`ProjectPage`); `null` is a first read not answered yet. The filtering is
-// `lib/projectContext`'s.
+// first) with a text search, a kind filter, an areas filter (AND, a
+// multi-select), a removable badge per filter in force and each entry opened
+// as Markdown. Read only: the refresh is a Workflow run from the Overview
+// tab. The read belongs to the page around it (`ProjectPage`); `null` is a
+// first read not answered yet. The filtering is `lib/projectContext`'s.
 
 import { useState } from 'react'
 import { Link } from 'react-router'
@@ -21,6 +21,7 @@ import {
   writeStoredOpen,
 } from '../lib/panelWidth'
 import {
+  activeFilters,
   distinctValues,
   entryFileOfLink,
   filterEntries,
@@ -29,6 +30,7 @@ import {
   type ContextFilters,
 } from '../lib/projectContext'
 import { MarkdownText } from './MarkdownText'
+import { MultiSelect } from './MultiSelect'
 import { ResizablePanel } from './ResizablePanel'
 
 const GUIDE_URL = 'https://github.com/grousseldev/encordia/blob/main/docs/guide.md#project-context'
@@ -76,14 +78,7 @@ export function ProjectContextTab({ projectId, context, error }: ProjectContextT
   const areas = distinctValues(context.entries, (entry) => entry.areas)
   const shown = filterEntries(context.entries, filters)
   const freshness = freshnessLine(context.freshness, new Date())
-  const filteredEntry = context.entries.find((entry) => entry.file_name === filters.file)
-  const toggleArea = (area: string) =>
-    setFilters((current) => ({
-      ...current,
-      areas: current.areas.includes(area)
-        ? current.areas.filter((name) => name !== area)
-        : [...current.areas, area],
-    }))
+  const badges = activeFilters(filters, context.entries)
   const togglePanel = () => {
     writeStoredOpen(browserStorage(), CONTEXT_ENTRIES_OPEN_KEY, !panelOpen)
     setPanelOpen(!panelOpen)
@@ -152,6 +147,14 @@ export function ProjectContextTab({ projectId, context, error }: ProjectContextT
             <p className="mt-2 text-muted">No entry yet.</p>
           ) : (
             <>
+              <input
+                type="search"
+                aria-label="Search entries"
+                placeholder="Search title and body"
+                value={filters.search}
+                onChange={(event) => setFilters({ ...filters, search: event.target.value })}
+                className="mt-2 w-full rounded border border-border bg-surface px-2 py-1 text-sm"
+              />
               <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
                 <label className="flex items-center gap-2">
                   Kind
@@ -170,48 +173,42 @@ export function ProjectContextTab({ projectId, context, error }: ProjectContextT
                     ))}
                   </select>
                 </label>
-                <input
-                  type="search"
-                  aria-label="Search entries"
-                  placeholder="Search title and body"
-                  value={filters.search}
-                  onChange={(event) => setFilters({ ...filters, search: event.target.value })}
-                  className="rounded border border-border bg-surface px-2 py-1"
-                />
+                {areas.length > 0 && (
+                  <MultiSelect
+                    label="Areas"
+                    options={areas}
+                    selected={filters.areas}
+                    onChange={(next) => setFilters({ ...filters, areas: next })}
+                  />
+                )}
               </div>
-              {areas.length > 0 && (
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-sm" role="group" aria-label="Areas">
-                  <span>Areas</span>
-                  {areas.map((area) => (
-                    <button
-                      key={area}
-                      type="button"
-                      aria-pressed={filters.areas.includes(area)}
-                      onClick={() => toggleArea(area)}
-                      className={`rounded border px-2 py-0.5 ${
-                        filters.areas.includes(area)
-                          ? 'border-accent-from bg-surface-2 text-text'
-                          : 'border-border text-muted hover:text-text'
-                      }`}
-                    >
-                      {area}
-                    </button>
-                  ))}
-                </div>
-              )}
-              {filters.file !== null && (
+              {badges.length > 0 && (
                 <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
-                  <span className="inline-flex items-center gap-1 rounded border border-accent-from bg-surface-2 px-2 py-0.5">
-                    Entry: {filteredEntry?.title ?? filters.file}
+                  {badges.map((badge) => (
+                    <span
+                      key={badge.id}
+                      className="inline-flex items-center gap-1 rounded border border-accent-from bg-surface-2 px-2 py-0.5"
+                    >
+                      {badge.label}
+                      <button
+                        type="button"
+                        aria-label={badge.removeLabel}
+                        onClick={() => setFilters(badge.remove(filters))}
+                        className="text-muted hover:text-text"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                  {badges.length >= 2 && (
                     <button
                       type="button"
-                      aria-label="Clear the entry filter"
-                      onClick={() => setFilters({ ...filters, file: null })}
-                      className="text-muted hover:text-text"
+                      onClick={() => setFilters(NO_FILTERS)}
+                      className="text-muted underline hover:text-text"
                     >
-                      ×
+                      Clear all
                     </button>
-                  </span>
+                  )}
                 </div>
               )}
               {shown.length === 0 ? (
