@@ -117,7 +117,8 @@ Run when asked to refresh, catch up or backfill, or by the
 3. Regenerate `$ctx/state.md` from the entries, the ADRs (titles and
    status) and the roadmap when the repository has one. Keep the front
    matter `generated: <now>` as an RFC 3339 UTC timestamp
-   (`date -u +%Y-%m-%dT%H:%M:%SZ`) and these sections, in this order:
+   (`date -u +%Y-%m-%dT%H:%M:%SZ`), then the `# Project state` title, then
+   directly these sections, in this order, with no text in between:
    - `## Focus`: the current goal or milestone, in 2 to 5 lines.
    - `## Recent changes`: the last 10 to 15 meaningful entries, one line
      each (`- 2026-12-08 [title](entries/<file>) ([PR#531](<base>/pull/531))`).
