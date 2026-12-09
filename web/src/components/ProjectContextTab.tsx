@@ -38,9 +38,9 @@ const GUIDE_URL = 'https://github.com/grousseldev/encordia/blob/main/docs/guide.
 const ENTRIES_ID = 'context-entries'
 
 // On a wide screen the main area and the entries panel scroll on their own.
-const MAIN = 'min-w-0 flex-1 lg:max-h-[calc(100vh-12rem)] lg:overflow-y-auto lg:pr-4'
+const MAIN = 'min-w-0 flex-1 lg:max-h-[calc(100vh-15rem)] lg:overflow-y-auto lg:pr-4'
 const PANEL =
-  'self-start overflow-y-auto border-l border-border p-4 text-sm max-h-[calc(100vh-12rem)] sticky top-4'
+  'self-start overflow-y-auto border-l border-border p-4 text-sm max-h-[calc(100vh-15rem)] sticky top-4'
 
 export interface ProjectContextTabProps {
   /** The project's id: where the refresh message leads (its Overview). */
@@ -93,7 +93,7 @@ export function ProjectContextTab({ projectId, context, error }: ProjectContextT
   }
 
   return (
-    <section className="mt-6 flex items-start gap-6">
+    <section className="mt-6 flex items-start">
       <div className={MAIN}>
         <div className="flex items-start justify-between gap-4">
           <div>
