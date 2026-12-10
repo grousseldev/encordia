@@ -140,7 +140,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `#92400e`, the 700 and 800 shades for the others) so each status stays
   readable on its tint (AA).
   The Workflow and Template pages (headers, Step panel, Gate and deliverable
-  areas) and the React Flow graph (its `colorMode` follows the applied Theme
+  areas) and the React Flow graph (its `forceColorMode` follows the applied Theme
   through `useTheme`; tokens for the canvas, edges and controls; a step node's
   border takes its status's tone, as its badge does) use the tokens of the
   applied Theme, with no change of text, route or field.
