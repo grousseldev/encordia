@@ -24,12 +24,10 @@ const TONES = {
   neutral: {
     row: 'bg-surface-2 hover:bg-border/40',
     divider: 'border-b border-border',
-    count: 'border-border',
   },
   warning: {
     row: 'bg-warning/10 hover:bg-warning/20',
     divider: 'border-b border-warning/30',
-    count: 'border-warning/30',
   },
 }
 
@@ -60,7 +58,7 @@ export function ProjectGroup({
           </Link>
           {count !== undefined && (
             <span
-              className={`inline-flex h-4 items-center rounded-full border px-1.5 text-xs leading-none font-normal tabular-nums text-muted ${classes.count}`}
+              className="inline-flex h-4 items-center rounded-full border border-text bg-surface px-1.5 text-xs leading-none font-normal tabular-nums text-text"
             >
               <span className="sr-only"> (</span>
               {count}
