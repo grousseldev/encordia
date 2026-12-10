@@ -90,6 +90,14 @@ export function summarizeArguments(
   return null
 }
 
+/** Whether `agent` is a subagent (it has a parent); `false` for the main
+ * agent and for an unknown one. */
+export function isSubagent<T extends Pick<Agent, 'parent_id'>>(
+  agent: T | undefined | null,
+): agent is T & { parent_id: string } {
+  return agent !== undefined && agent !== null && agent.parent_id !== null
+}
+
 /** Label of a Prompt bubble: `Prompt · user` for the main agent (or an
  * unknown one), `Prompt · from <parent>` for a subagent. A `parent` missing
  * from the session falls back to the parent id. */
@@ -97,7 +105,7 @@ export function promptLabel(
   agent: Pick<Agent, 'parent_id'> | undefined | null,
   parent?: Pick<Agent, 'id' | 'description' | 'agent_type'> | null,
 ): string {
-  if (!agent || agent.parent_id === null) return 'Prompt · user'
+  if (!isSubagent(agent)) return 'Prompt · user'
   return `Prompt · from ${agentLabel(parent ?? { id: agent.parent_id, description: null, agent_type: null })}`
 }
 
@@ -105,7 +113,7 @@ export function promptLabel(
 export function replyLabel(
   agent: Pick<Agent, 'id' | 'description' | 'agent_type' | 'parent_id'>,
 ): string {
-  return agent.parent_id === null ? 'Reply · main agent' : `Reply · ${agentLabel(agent)}`
+  return isSubagent(agent) ? `Reply · ${agentLabel(agent)}` : 'Reply · main agent'
 }
 
 /** A Tool call's `arguments` as 2-space indented JSON, `"null"` when

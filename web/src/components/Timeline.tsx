@@ -17,6 +17,7 @@ import {
   TOOL_LIMITS,
   cutForDisplay,
   formatArguments,
+  isSubagent,
   promptLabel,
   replyLabel,
   spawnedSubagents,
@@ -80,7 +81,7 @@ function TimelineEntryView({
 }) {
   const agent = session.agents.find((candidate) => candidate.id === agentId)
   const parent = agent?.parent_id ? (session.agents.find((candidate) => candidate.id === agent.parent_id) ?? null) : null
-  const isSubagent = agent !== undefined && agent.parent_id !== null
+  const subagent = isSubagent(agent)
 
   switch (entry.kind) {
     case 'prompt':
@@ -90,7 +91,7 @@ function TimelineEntryView({
           label={promptLabel(agent, parent)}
           timestamp={entry.timestamp}
           text={entry.text}
-          tone={isSubagent ? 'bg-info/10' : 'bg-accent/10'}
+          tone={subagent ? 'bg-info/10' : 'bg-accent/10'}
         />
       )
     case 'reply':
@@ -100,7 +101,7 @@ function TimelineEntryView({
           label={agent ? replyLabel(agent) : 'Reply'}
           timestamp={entry.timestamp}
           text={entry.text}
-          tone={isSubagent ? 'bg-surface-2 border-l-2 border-info' : 'bg-surface-2'}
+          tone={subagent ? 'bg-surface-2 border-l-2 border-info' : 'bg-surface-2'}
         />
       )
     case 'thinking':
