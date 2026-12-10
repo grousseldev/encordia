@@ -195,8 +195,19 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `web/src/lib/groupByProject.ts`, which keeps the first-appearance order of
   the projects and the given order inside a group; each group has a tinted
   subtitle, always shown even with one project, holding the project name as a
-  link to the project page, plus the project's Workflow count `(N)` in the
-  "Workflows in progress" block only; the Workflow rows carry no project link.
+  link to the project page (no arrow), plus the project's Workflow count `(N)`
+  in the "Workflows in progress" block only; the Workflow rows carry no
+  project link. The card clips the subtitle's tint to its rounded corners.
+  Each group folds and unfolds (`ProjectGroup`, added during the review of
+  #581, which listed collapsing as out of scope): a click anywhere on the
+  subtitle line toggles it, except on the project name, which opens the
+  project page, and a chevron at the end of the line does the same for the
+  keyboard. The "Workflows in progress" groups are open by default and, when
+  folded, show a summary of their Workflows' statuses as coloured dots with
+  counts (`statusSummary` of `web/src/lib/homeWorkflows.ts`: `running`,
+  `waiting`, `stopped`, absent statuses left out); the two Trigger blocks'
+  groups are folded by default. The state is local to the page: it is not kept
+  across reloads.
   The Home's routes (milestone 4a, ADRs 0034 and 0035, spec #344, read only,
   no table, no event, same token, `Origin` and `Host` guard as every `/api`
   route): `GET /api/workflows[?status=<list>]` (`InProgressWorkflowRow[]`:
