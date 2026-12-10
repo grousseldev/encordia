@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { inProgressWorkflowRow } from '../test-data'
-import { workflowActivity } from './homeWorkflows'
+import { statusSummary, workflowActivity } from './homeWorkflows'
 
 describe('workflowActivity', () => {
   it('says which Gate a waiting Workflow waits for, on which step, and for which Item', () => {
@@ -78,5 +78,41 @@ describe('workflowActivity', () => {
         inProgressWorkflowRow({ status: 'stopped', stopped: { reason: 'serve', at } }),
       ),
     ).toBe(`Stopped when serve stopped, on ${when}`)
+  })
+})
+
+describe('statusSummary', () => {
+  it('counts the statuses present, running then waiting then stopped', () => {
+    const rows = [
+      inProgressWorkflowRow({ status: 'stopped' }),
+      inProgressWorkflowRow({ status: 'waiting' }),
+      inProgressWorkflowRow({ status: 'running' }),
+      inProgressWorkflowRow({ status: 'waiting' }),
+    ]
+
+    expect(statusSummary(rows)).toEqual([
+      { status: 'running', count: 1 },
+      { status: 'waiting', count: 2 },
+      { status: 'stopped', count: 1 },
+    ])
+  })
+
+  it('leaves out the absent statuses and puts any other status last, in first-appearance order', () => {
+    const rows = [
+      { status: 'failed' as const },
+      { status: 'done' as const },
+      { status: 'stopped' as const },
+      { status: 'failed' as const },
+    ]
+
+    expect(statusSummary(rows)).toEqual([
+      { status: 'stopped', count: 1 },
+      { status: 'failed', count: 2 },
+      { status: 'done', count: 1 },
+    ])
+  })
+
+  it('is empty for no Workflow', () => {
+    expect(statusSummary([])).toEqual([])
   })
 })

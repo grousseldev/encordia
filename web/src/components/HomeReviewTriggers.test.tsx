@@ -49,7 +49,7 @@ describe('HomeReviewTriggers', () => {
     )
     expect(markup.match(/href="\/projects\/12"/g)).toHaveLength(2)
     expect(markup).not.toContain('/triggers/')
-    expect(markup).not.toContain('<button')
+    expect(markup).not.toMatch(/<button(?![^>]*aria-controls)/)
     expect(markup).not.toContain('Next ')
   })
 
@@ -60,6 +60,13 @@ describe('HomeReviewTriggers', () => {
     ])
 
     expect(markup.indexOf('first-one')).toBeLessThan(markup.indexOf('second-one'))
+  })
+
+  it('folds the groups at first, the rows being there under a hidden container', () => {
+    const markup = render([row])
+
+    expect(markup).toMatch(/aria-expanded="false"/)
+    expect(markup).toMatch(/<div id="[^"]*" hidden="">\s*<ul[^>]*>.*nightly/)
   })
 
   it('carries the amber classes of the needs review badge', () => {
