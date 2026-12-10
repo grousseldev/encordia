@@ -106,7 +106,7 @@ describe('HomeUpcomingTriggers', () => {
     ])
 
     expect(markup.indexOf('first-one')).toBeLessThan(markup.indexOf('second-one'))
-    expect(markup).not.toContain('<button')
+    expect(markup).not.toMatch(/<button(?![^>]*aria-controls)/)
     expect(markup).not.toContain('No upcoming trigger.')
   })
 
@@ -134,6 +134,15 @@ describe('HomeUpcomingTriggers', () => {
 
     expect(markup.match(/href="\/projects\/1"/g)).toHaveLength(1)
     expect(markup).toMatch(/href="\/projects\/1"[^>]*>one/)
+  })
+
+  it('folds the groups at first, the rows being there under a hidden container', () => {
+    const markup = render([
+      { project: { id: 1, name: 'one' }, trigger: triggerRow({ name: 'a', state: 'armed', next_due: 'at_once' }) },
+    ])
+
+    expect(markup).toMatch(/aria-expanded="false"/)
+    expect(markup).toMatch(/<div id="[^"]*" hidden="">\s*<ul[^>]*>.*\/triggers\/a/)
   })
 
   it('says there is no upcoming trigger when the list is empty', () => {

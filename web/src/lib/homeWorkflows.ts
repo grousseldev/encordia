@@ -4,6 +4,7 @@
 
 import type { InProgressWorkflowRow } from '../bindings/InProgressWorkflowRow'
 import { formatTimestamp } from './format'
+import type { Status } from './statusTone'
 
 /** `step spec`, or `step build, item t2` for an item of a repeated step. */
 function unitLabel(unit: { step_id: string; item_id: string | null }): string {
@@ -41,4 +42,21 @@ export function workflowActivity(row: InProgressWorkflowRow): string {
       : `Stopped when serve stopped, on ${when}`
   }
   return ''
+}
+
+const SUMMARY_ORDER: Status[] = ['running', 'waiting', 'stopped']
+
+/** How many Workflows have each status: `running`, `waiting` and `stopped`
+ * first, in that order, then any other status in first-appearance order;
+ * statuses with none are left out. */
+export function statusSummary(workflows: { status: Status }[]): { status: Status; count: number }[] {
+  const counts = new Map<Status, number>()
+  for (const { status } of workflows) counts.set(status, (counts.get(status) ?? 0) + 1)
+  const rank = (status: Status) => {
+    const index = SUMMARY_ORDER.indexOf(status)
+    return index === -1 ? SUMMARY_ORDER.length : index
+  }
+  return [...counts]
+    .map(([status, count]) => ({ status, count }))
+    .sort((a, b) => rank(a.status) - rank(b.status))
 }

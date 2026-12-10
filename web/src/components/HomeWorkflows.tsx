@@ -2,20 +2,23 @@
 // every `running`, `waiting` or `stopped` Workflow of the projects that are
 // not hidden, in the order the server gives, with no pagination and no
 // action: the Workflow's page is where one acts. Rows are grouped by project
-// under a subtitle: the project's link and its Workflow count. A row has its
-// status, its name (a link to the Workflow) and its template, a second line
-// saying what is happening, and on the right its Elapsed time and Step cost,
-// the figures of the Workflow page's header.
+// under a subtitle: the project's link and its Workflow count. A group folds,
+// open by default; folded, its subtitle sums up the statuses of its Workflows
+// as coloured dots with counts. A row has its status, its name (a link to the
+// Workflow) and its template, a second line saying what is happening, and on
+// the right its Elapsed time and Step cost, the figures of the Workflow page's
+// header.
 
 import { Link } from 'react-router'
 import type { InProgressWorkflowRow } from '../bindings/InProgressWorkflowRow'
 import { formatDurationMs, workflowPath } from '../lib/format'
 import { groupByProject } from '../lib/groupByProject'
-import { workflowActivity } from '../lib/homeWorkflows'
+import { statusSummary, workflowActivity } from '../lib/homeWorkflows'
 import { CostText } from './CostText'
 import { EmptyState } from './EmptyState'
-import { ProjectGroupHeading } from './ProjectGroupHeading'
+import { ProjectGroup } from './ProjectGroup'
 import { StatusBadge } from './StatusBadge'
+import { StatusDot } from './StatusDot'
 
 export function HomeWorkflows({ workflows }: { workflows: InProgressWorkflowRow[] }) {
   return (
@@ -26,8 +29,22 @@ export function HomeWorkflows({ workflows }: { workflows: InProgressWorkflowRow[
       ) : (
         <div className="mt-2 divide-y divide-border overflow-hidden card">
           {groupByProject(workflows, (workflow) => workflow.project).map((group) => (
-            <div key={group.project.id}>
-              <ProjectGroupHeading project={group.project} count={group.rows.length} />
+            <ProjectGroup
+              key={group.project.id}
+              project={group.project}
+              defaultOpen
+              count={group.rows.length}
+              summary={
+                <span className="flex items-center gap-2 text-muted">
+                  {statusSummary(group.rows).map(({ status, count }) => (
+                    <span key={status} className="flex items-center gap-1">
+                      <StatusDot status={status} />
+                      {count}
+                    </span>
+                  ))}
+                </span>
+              }
+            >
               <ul className="divide-y divide-border">
                 {group.rows.map((workflow) => (
                   <li
@@ -53,7 +70,7 @@ export function HomeWorkflows({ workflows }: { workflows: InProgressWorkflowRow[
                   </li>
                 ))}
               </ul>
-            </div>
+            </ProjectGroup>
           ))}
         </div>
       )}

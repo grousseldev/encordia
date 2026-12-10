@@ -2,14 +2,15 @@
 // texts changed since they were armed, in the order `triggersNeedingReview`
 // gives, with no pagination and no action: the Re-arm is on the project page,
 // which the name and the project subtitle link to; rows are grouped by
-// project. The block is not there when the list is empty.
+// project, each group folds and starts folded. The block is not there when
+// the list is empty.
 
 import { Link } from 'react-router'
 import { projectPath } from '../lib/format'
 import { groupByProject } from '../lib/groupByProject'
 import { TRIGGER_KINDS, triggerBadge } from '../lib/triggerState'
 import type { UpcomingTrigger } from '../lib/upcomingTriggers'
-import { ProjectGroupHeading } from './ProjectGroupHeading'
+import { ProjectGroup } from './ProjectGroup'
 
 export interface HomeReviewTriggersProps {
   rows: UpcomingTrigger[]
@@ -24,8 +25,7 @@ export function HomeReviewTriggers({ rows }: HomeReviewTriggersProps) {
         className={`mt-2 divide-y divide-warning/30 overflow-hidden rounded-lg border border-warning/30 ${triggerBadge('needs_review').style}`}
       >
         {groupByProject(rows, (row) => row.project).map((group) => (
-          <div key={group.project.id}>
-            <ProjectGroupHeading project={group.project} />
+          <ProjectGroup key={group.project.id} project={group.project} defaultOpen={false}>
             <ul className="divide-y divide-warning/30">
               {group.rows.map(({ project, trigger }) => (
                 <li
@@ -42,7 +42,7 @@ export function HomeReviewTriggers({ rows }: HomeReviewTriggersProps) {
                 </li>
               ))}
             </ul>
-          </div>
+          </ProjectGroup>
         ))}
       </div>
     </section>

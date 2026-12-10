@@ -2,13 +2,13 @@
 // Triggers of every project that have a Next due time, in the order
 // `upcomingTriggers` gives, with no pagination and no action: the Trigger's
 // page is where one acts. Rows are grouped by project under a subtitle (a link
-// to the project). A row has its name (a link to the Trigger), its kind, its
-// template and the Next due line, whose `title` is the relative time. The
-// block is always there: during the Trigger pause it says since when,
-// otherwise an empty list says there is no upcoming Trigger. A project whose
-// Triggers could not be read is counted in a discreet line, and the others are
-// listed all the same; a pause that could not be read is said too, and then an
-// empty list is not called empty.
+// to the project); a group folds, and starts folded. A row has its name (a
+// link to the Trigger), its kind, its template and the Next due line, whose
+// `title` is the relative time. The block is always there: during the Trigger
+// pause it says since when, otherwise an empty list says there is no upcoming
+// Trigger. A project whose Triggers could not be read is counted in a discreet
+// line, and the others are listed all the same; a pause that could not be read
+// is said too, and then an empty list is not called empty.
 
 import { Link } from 'react-router'
 import type { TriggerPause } from '../bindings/TriggerPause'
@@ -18,7 +18,7 @@ import { nextDueLine } from '../lib/triggerChecks'
 import { TRIGGER_KINDS } from '../lib/triggerState'
 import type { UpcomingTrigger } from '../lib/upcomingTriggers'
 import { EmptyState } from './EmptyState'
-import { ProjectGroupHeading } from './ProjectGroupHeading'
+import { ProjectGroup } from './ProjectGroup'
 
 export interface HomeUpcomingTriggersProps {
   rows: UpcomingTrigger[]
@@ -58,8 +58,7 @@ export function HomeUpcomingTriggers({
       {rows.length > 0 && (
         <div className="mt-2 divide-y divide-border overflow-hidden card">
           {groupByProject(rows, (row) => row.project).map((group) => (
-            <div key={group.project.id}>
-              <ProjectGroupHeading project={group.project} />
+            <ProjectGroup key={group.project.id} project={group.project} defaultOpen={false}>
               <ul className="divide-y divide-border">
                 {group.rows.map(({ project, trigger }) => {
                   const next = nextDueLine(trigger, now)
@@ -89,7 +88,7 @@ export function HomeUpcomingTriggers({
                   )
                 })}
               </ul>
-            </div>
+            </ProjectGroup>
           ))}
         </div>
       )}

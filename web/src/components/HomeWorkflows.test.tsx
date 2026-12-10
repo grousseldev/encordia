@@ -87,6 +87,15 @@ describe('HomeWorkflows', () => {
     expect(markup).toContain('(2)')
   })
 
+  it('opens the groups at first, with no summary of the statuses', () => {
+    const markup = render([inProgressWorkflowRow({ id: 7, name: 'ship it' })])
+
+    expect(markup).toMatch(/aria-expanded="true"/)
+    expect(markup).toMatch(/<div id="[^"]*"><ul[^>]*>.*ship it/)
+    expect(markup).not.toContain('hidden=""')
+    expect(markup).not.toContain('role="img"')
+  })
+
   it('marks an estimated cost with ~ and unknown calls with +?', () => {
     const markup = render([
       inProgressWorkflowRow({ cost: { kind: 'estimated', usd: 0.5, unknown_calls: 2 } }),
@@ -109,6 +118,6 @@ describe('HomeWorkflows', () => {
 
     expect(markup.indexOf('second one')).toBeLessThan(markup.indexOf('first one'))
     expect(markup.indexOf('first one')).toBeLessThan(markup.indexOf('third one'))
-    expect(markup).not.toContain('<button')
+    expect(markup).not.toMatch(/<button(?![^>]*aria-controls)/)
   })
 })
