@@ -16471,10 +16471,15 @@ async fn an_interactive_item_switches_between_running_and_waiting_without_moving
     );
     assert_eq!(setup.states(id, "implement/t2"), ["queue"]);
 
-    // Ending t1 is what frees its place.
+    // Ending t1 is what frees its place; its agent hands back first, and
+    // the end waits for that last `user` to be recorded.
+    setup.type_line(&terminal, "reply_marked the work of t1");
+    setup.session_file_holds("the work of t1").await;
     setup
-        .say_and_end(id, "t1", &terminal, "the work of t1")
+        .history_is(id, "implement/t1", &["running", "user", "running", "user"])
         .await;
+    let (status, body) = setup.done_item(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let detail = setup
         .wait_for(id, "t2 to be in its Terminal", |detail| {
             maybe_item(detail, "implement", "t2")["terminal"].is_object()
@@ -16482,10 +16487,6 @@ async fn an_interactive_item_switches_between_running_and_waiting_without_moving
         .await;
     let terminal = item_terminal_id(&detail, "implement", "t2");
     setup.item_is(id, "t2", "waiting").await;
-    assert_eq!(
-        setup.states(id, "implement/t1"),
-        ["running", "user", "running", "user"]
-    );
     setup
         .say_and_end(id, "t2", &terminal, "the work of t2")
         .await;
