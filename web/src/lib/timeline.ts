@@ -90,10 +90,15 @@ export function summarizeArguments(
   return null
 }
 
-/** Label of a Prompt bubble: `Prompt · user` for the main agent,
- * `Prompt · from <parent>` for a subagent. */
-export function promptLabel(parent: Pick<Agent, 'id' | 'description' | 'agent_type'> | null): string {
-  return parent ? `Prompt · from ${agentLabel(parent)}` : 'Prompt · user'
+/** Label of a Prompt bubble: `Prompt · user` for the main agent (or an
+ * unknown one), `Prompt · from <parent>` for a subagent. A `parent` missing
+ * from the session falls back to the parent id. */
+export function promptLabel(
+  agent: Pick<Agent, 'parent_id'> | undefined | null,
+  parent?: Pick<Agent, 'id' | 'description' | 'agent_type'> | null,
+): string {
+  if (!agent || agent.parent_id === null) return 'Prompt · user'
+  return `Prompt · from ${agentLabel(parent ?? { id: agent.parent_id, description: null, agent_type: null })}`
 }
 
 /** Label of a Reply bubble: `Reply · main agent` or `Reply · <agent>`. */

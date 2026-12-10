@@ -196,12 +196,18 @@ describe('labels', () => {
   const sub = agent({ id: 'sub', parent_id: 'main', description: 'Explore auth' })
 
   it('labels the main agent', () => {
-    expect(promptLabel(null)).toBe('Prompt · user')
+    expect(promptLabel(main)).toBe('Prompt · user')
+    expect(promptLabel(undefined)).toBe('Prompt · user')
     expect(replyLabel(main)).toBe('Reply · main agent')
   })
 
   it('labels a subagent with its parent and itself', () => {
-    expect(promptLabel(agent({ id: 'main', description: 'Lead' }))).toBe('Prompt · from Lead')
+    expect(promptLabel(sub, agent({ id: 'main', description: 'Lead' }))).toBe('Prompt · from Lead')
     expect(replyLabel(sub)).toBe('Reply · Explore auth')
+  })
+
+  it('falls back to the parent id when the parent is not in the session', () => {
+    expect(promptLabel(sub, undefined)).toBe('Prompt · from main')
+    expect(promptLabel(sub, null)).toBe('Prompt · from main')
   })
 })

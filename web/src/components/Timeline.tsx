@@ -87,7 +87,7 @@ function TimelineEntryView({
       return (
         <Bubble
           side="right"
-          label={isSubagent ? promptLabel(parent ?? { id: agent.parent_id ?? '', description: null, agent_type: null }) : promptLabel(null)}
+          label={promptLabel(agent, parent)}
           timestamp={entry.timestamp}
           text={entry.text}
           tone={isSubagent ? 'bg-info/10' : 'bg-accent/10'}
