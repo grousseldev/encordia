@@ -129,6 +129,14 @@ function TimelineEntryView({
   }
 }
 
+/** Side-dependent classes of a bubble: its alignment, the flattened corner
+ * and a small triangle tail (`bg-inherit` copies the bubble's background). */
+const BUBBLE_SIDE = {
+  right:
+    "ml-auto mr-2 rounded-br-none after:absolute after:bottom-0 after:-right-2 after:h-3 after:w-2 after:bg-inherit after:content-[''] after:[clip-path:polygon(0_0,0_100%,100%_100%)]",
+  left: "mr-auto ml-2 rounded-bl-none after:absolute after:bottom-0 after:-left-2 after:h-3 after:w-2 after:bg-inherit after:content-[''] after:[clip-path:polygon(100%_0,0_100%,100%_100%)]",
+} as const
+
 function Bubble({
   side,
   label,
@@ -143,7 +151,7 @@ function Bubble({
   tone: string
 }) {
   return (
-    <div className={`w-[92%] rounded-xl px-3 py-2 ${tone} ${side === 'right' ? 'ml-auto' : 'mr-auto'}`}>
+    <div className={`relative w-[92%] rounded-xl px-3 py-2 ${tone} ${BUBBLE_SIDE[side]}`}>
       <div className="text-xs text-muted">
         {label} · {formatTimestamp(timestamp)}
       </div>

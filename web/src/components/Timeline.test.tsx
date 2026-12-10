@@ -50,6 +50,7 @@ describe('Timeline', () => {
 
     expect(markup).toContain('Prompt · user')
     expect(markup).toContain('bg-accent/20')
+    expect(markup).toContain('rounded-br-none')
     expect(markup).toContain('Fix the flaky test')
   })
 
@@ -89,6 +90,7 @@ describe('Timeline', () => {
 
     expect(markup).toContain('Reply · main agent')
     expect(markup).toContain('Done.')
+    expect(markup).toContain('rounded-bl-none')
   })
 
   it('renders thinking with its label, visible without a click', () => {
