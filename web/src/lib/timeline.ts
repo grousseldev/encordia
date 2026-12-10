@@ -8,14 +8,13 @@ import type { JsonValue } from '../bindings/serde_json/JsonValue'
 import { agentLabel } from './format'
 import { compareStartedDesc } from './graph'
 
-/** A text longer than this many lines, or than `MAX_TIMELINE_CHARS`
- * characters, is cut for display (`cutForDisplay`). */
+/** Line limit of `TOOL_LIMITS` (`cutForDisplay`'s default): a text longer
+ * than this many lines, or than `MAX_TIMELINE_CHARS` characters, is cut. */
 export const MAX_TIMELINE_LINES = 20
 
-/** A text longer than this many characters, or than `MAX_TIMELINE_LINES`
- * lines, is cut for display (`cutForDisplay`); covers a single very long
- * line (minified JSON, a base64 blob) that the line limit alone would
- * miss. */
+/** Character limit of `TOOL_LIMITS` (`cutForDisplay`'s default); covers a
+ * single very long line (minified JSON, a base64 blob) that the line
+ * limit alone would miss. */
 export const MAX_TIMELINE_CHARS = 2000
 
 export interface CutText {
@@ -31,7 +30,7 @@ export interface CutLimits {
   maxChars: number
 }
 
-/** Tool arguments and results, as before the chat view. */
+/** Tool call arguments and results. */
 export const TOOL_LIMITS: CutLimits = { maxLines: MAX_TIMELINE_LINES, maxChars: MAX_TIMELINE_CHARS }
 
 /** Prompt and Reply bubbles. */
