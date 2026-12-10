@@ -105,7 +105,7 @@ describe('ProjectGroup', () => {
 
   it('shows the count as a pill next to the project name, only when given', () => {
     group(true, undefined, undefined, 3)
-    expect(screen.getByRole('heading').textContent).toBe('my-app3')
+    expect(screen.getByRole('heading').textContent).toBe('my-app (3)')
     expect(screen.getByText('3').className).toContain('rounded-full')
     cleanup()
 
