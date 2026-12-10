@@ -8,6 +8,7 @@ import {
   SHORT_LIMITS,
   cutForDisplay,
   formatArguments,
+  isSubagent,
   promptLabel,
   replyLabel,
   summarizeArguments,
@@ -194,6 +195,13 @@ describe('summarizeArguments', () => {
 describe('labels', () => {
   const main = agent({ id: 'main' })
   const sub = agent({ id: 'sub', parent_id: 'main', description: 'Explore auth' })
+
+  it('tells a subagent from the main agent and from an unknown one', () => {
+    expect(isSubagent(sub)).toBe(true)
+    expect(isSubagent(main)).toBe(false)
+    expect(isSubagent(undefined)).toBe(false)
+    expect(isSubagent(null)).toBe(false)
+  })
 
   it('labels the main agent', () => {
     expect(promptLabel(main)).toBe('Prompt · user')
