@@ -56,7 +56,7 @@ export function HomeUpcomingTriggers({
         <EmptyState className="mt-2">No upcoming trigger.</EmptyState>
       )}
       {rows.length > 0 && (
-        <div className="mt-2 divide-y divide-border card">
+        <div className="mt-2 divide-y divide-border overflow-hidden card">
           {groupByProject(rows, (row) => row.project).map((group) => (
             <div key={group.project.id}>
               <ProjectGroupHeading project={group.project} />

@@ -24,7 +24,7 @@ export function HomeWorkflows({ workflows }: { workflows: InProgressWorkflowRow[
       {workflows.length === 0 ? (
         <EmptyState className="mt-2">No workflow in progress</EmptyState>
       ) : (
-        <div className="mt-2 divide-y divide-border card">
+        <div className="mt-2 divide-y divide-border overflow-hidden card">
           {groupByProject(workflows, (workflow) => workflow.project).map((group) => (
             <div key={group.project.id}>
               <ProjectGroupHeading project={group.project} count={group.rows.length} />
