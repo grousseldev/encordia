@@ -481,7 +481,7 @@ fn this_repository_s_templates_branch_from_head_and_clean_up_inside_a_linked_wor
     let skill_file =
         |path: &str| fs::read_to_string(repo.join(".agents/skills").join(path)).unwrap();
 
-    for template in ["feature-impl", "improvement", "bugfix"] {
+    for template in ["feature-impl", "bugfix"] {
         let skills = step_skills(template, "branch");
         assert!(
             skills.contains(&"start-branch".to_string()),
@@ -499,7 +499,6 @@ fn this_repository_s_templates_branch_from_head_and_clean_up_inside_a_linked_wor
     );
 
     for (template, step) in [
-        ("improvement", "cleanup"),
         ("bugfix", "cleanup"),
         ("feature-impl", "wrap-up"),
     ] {

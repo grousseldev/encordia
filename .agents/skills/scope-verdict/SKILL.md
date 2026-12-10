@@ -1,6 +1,6 @@
 ---
 name: scope-verdict
-description: "Decide whether a bug or a small improvement fits a light encordia workflow (bugfix, improvement) or must go through feature-spec, with fixed criteria. Used by the diagnose and grill steps of those workflows."
+description: "Decide whether a bug fits the light encordia workflow (bugfix) or must go through feature-spec, with fixed criteria. Used by the diagnose and grill steps of those workflows."
 disable-model-invocation: true
 ---
 

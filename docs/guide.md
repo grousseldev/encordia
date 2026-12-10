@@ -409,9 +409,8 @@ lives in your repository, next to the code it is reviewed with:
 `.encordia/workflows/<name>.yaml` at the repository root. The file name
 without `.yaml` is the template's name; only `*.yaml` files directly in that
 directory count. This repository's own templates are the reference cases:
-`feature-spec.yaml` (idea to spec issue), `feature-impl.yaml` (spec to PR),
-`improvement.yaml` (a lighter loop for small changes) and `bugfix.yaml` (a bug
-report to a PR).
+`feature-spec.yaml` (idea to spec issue), `feature-impl.yaml` (spec to PR)
+and `bugfix.yaml` (a bug report to a PR).
 
 A template is written by the team that runs it, so it is validated strictly
 (ADR 0007): a typo, a missing key or a forbidden combination is an error

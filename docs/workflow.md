@@ -20,8 +20,8 @@ feature-impl  (issue de spec → PR)
   wrap-up     cleanup-after-merge, interactif         Haiku / low
 ```
 
-Les petites améliorations et les bugs ont leurs propres templates
-(`improvement`, `bugfix`, voir « Hors feature »).
+Les bugs ont leur propre template (`bugfix`, voir « Hors feature »).
+Toute amélioration, même petite, passe par `feature-spec` puis `feature-impl`.
 
 ## Règles communes aux templates
 
@@ -177,13 +177,6 @@ Pour la refaire (changer de tracker par exemple), réinstaller temporairement `s
 
 - Nouvelle idée pour plus tard : `/roadmap-idea <idée>` (ou « ajoute cette idée aux jalons »), qui propose une formulation et une place dans `docs/roadmap.md`.
 - Bug ou idée à trier : `/triage`.
-- Petite amélioration (nouveau template, retouche visuelle) : le template
-  `improvement` (`.encordia/workflows/improvement.yaml`), lancé depuis
-  encordia. Preflight, grill rapide (deux tours de questions au plus, avec
-  un verdict : amélioration, ou feature à passer par `feature-spec`), spec
-  courte en issue GitHub (validation), branche, implémentation en une seule
-  étape (validation), review, PR, puis nettoyage après le merge (retour sur
-  `main` à jour, branche supprimée).
 - Bug : le template `bugfix` (`.encordia/workflows/bugfix.yaml`), lancé
   depuis Encordia avec le bug (une description ou un numéro d'issue).
   Preflight, diagnostic interactif (reproduction avec le mainteneur, cause
@@ -195,8 +188,7 @@ Pour la refaire (changer de tracker par exemple), réinstaller temporairement `s
   vu en échec avant le correctif (seule exception : un bug qu'aucun test ne
   peut figer, avec une vérification manuelle à la place), review avec une
   checklist de test manuel qui rejoue la reproduction, PR, puis nettoyage
-  après le merge. Les templates `improvement` et `bugfix` tournent tous les
-  deux sur OpenCode : `opencode` doit être dans le `PATH` de `serve`, et
+  après le merge. Le template `bugfix` tourne sur OpenCode : `opencode` doit être dans le `PATH` de `serve`, et
   `serve` doit indexer OpenCode (c'est le cas par défaut ; avec
   `--source omp` ou `--source claude-code`, le lancement répond `422`).
 - Petite correction évidente : pas besoin de workflow, une branche + PR suffit.
