@@ -54,6 +54,9 @@ export function Timeline({ entries, session, agentId, onSelectAgent }: TimelineP
     return <p className="mt-2 text-muted">No timeline entry.</p>
   }
 
+  const agent = session.agents.find((candidate) => candidate.id === agentId)
+  const parent = agent?.parent_id ? session.agents.find((candidate) => candidate.id === agent.parent_id) : undefined
+
   return (
     <ul className="mt-2 flex flex-col gap-2">
       {entries.map((entry, index) => (
@@ -61,7 +64,14 @@ export function Timeline({ entries, session, agentId, onSelectAgent }: TimelineP
         // carries one): the list itself never reorders or is filtered,
         // so the index is a safe key.
         <li key={index}>
-          <TimelineEntryView entry={entry} session={session} agentId={agentId} onSelectAgent={onSelectAgent} />
+          <TimelineEntryView
+            entry={entry}
+            session={session}
+            agentId={agentId}
+            agent={agent}
+            parent={parent}
+            onSelectAgent={onSelectAgent}
+          />
         </li>
       ))}
     </ul>
@@ -72,15 +82,19 @@ function TimelineEntryView({
   entry,
   session,
   agentId,
+  agent,
+  parent,
   onSelectAgent,
 }: {
   entry: TimelineEntry
   session: Session
   agentId: string
+  /** The agent this Timeline belongs to, `undefined` when not in `session`. */
+  agent: Agent | undefined
+  /** Its parent, `undefined` for the main agent or a parent not in `session`. */
+  parent: Agent | undefined
   onSelectAgent: (agentId: string) => void
 }) {
-  const agent = session.agents.find((candidate) => candidate.id === agentId)
-  const parent = agent?.parent_id ? (session.agents.find((candidate) => candidate.id === agent.parent_id) ?? null) : null
   const subagent = isSubagent(agent)
 
   switch (entry.kind) {
