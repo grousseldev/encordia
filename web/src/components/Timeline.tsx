@@ -11,7 +11,18 @@ import type { Session } from '../bindings/Session'
 import type { TimelineEntry } from '../bindings/TimelineEntry'
 import type { AgentTimelineResult } from '../lib/api'
 import { agentLabel, formatTimestamp } from '../lib/format'
-import { cutForDisplay, formatArguments, spawnedSubagents } from '../lib/timeline'
+import {
+  BUBBLE_LIMITS,
+  SHORT_LIMITS,
+  TOOL_LIMITS,
+  cutForDisplay,
+  formatArguments,
+  promptLabel,
+  replyLabel,
+  spawnedSubagents,
+  summarizeArguments,
+  type CutLimits,
+} from '../lib/timeline'
 import { MarkdownText } from './MarkdownText'
 
 /** The subset of a `useQuery(fetchAgentTimeline(...))` result `DetailPanel`
@@ -67,11 +78,31 @@ function TimelineEntryView({
   agentId: string
   onSelectAgent: (agentId: string) => void
 }) {
+  const agent = session.agents.find((candidate) => candidate.id === agentId)
+  const parent = agent?.parent_id ? (session.agents.find((candidate) => candidate.id === agent.parent_id) ?? null) : null
+  const isSubagent = agent !== undefined && agent.parent_id !== null
+
   switch (entry.kind) {
     case 'prompt':
-      return <TextEntry label="Prompt" timestamp={entry.timestamp} text={entry.text} />
+      return (
+        <Bubble
+          side="right"
+          label={isSubagent ? promptLabel(parent ?? { id: agent.parent_id ?? '', description: null, agent_type: null }) : promptLabel(null)}
+          timestamp={entry.timestamp}
+          text={entry.text}
+          tone={isSubagent ? 'bg-info/10' : 'bg-accent/10'}
+        />
+      )
     case 'reply':
-      return <TextEntry label="Reply" timestamp={entry.timestamp} text={entry.text} />
+      return (
+        <Bubble
+          side="left"
+          label={agent ? replyLabel(agent) : 'Reply'}
+          timestamp={entry.timestamp}
+          text={entry.text}
+          tone={isSubagent ? 'bg-surface-2 border-l-2 border-info' : 'bg-surface-2'}
+        />
+      )
     case 'thinking':
       return <ThinkingEntry timestamp={entry.timestamp} text={entry.text} />
     case 'tool_call':
@@ -83,51 +114,47 @@ function TimelineEntryView({
   }
 }
 
-function EntryHeader({ label, timestamp }: { label: string; timestamp: string | null }) {
-  return (
-    <div className="flex items-baseline justify-between gap-2 text-xs">
-      <span className="font-medium text-text">{label}</span>
-      <span className="shrink-0 text-muted">{formatTimestamp(timestamp)}</span>
-    </div>
-  )
-}
-
-function TextEntry({
+function Bubble({
+  side,
   label,
   timestamp,
   text,
+  tone,
 }: {
+  side: 'left' | 'right'
   label: string
   timestamp: string | null
   text: string
+  tone: string
 }) {
   return (
-    <div className="border-b border-border py-2">
-      <EntryHeader label={label} timestamp={timestamp} />
-      <Cuttable text={text} markdown />
+    <div className={`w-[92%] rounded p-2 ${tone} ${side === 'right' ? 'ml-auto' : 'mr-auto'}`}>
+      <div className="text-xs text-muted">
+        {label} · {formatTimestamp(timestamp)}
+      </div>
+      <Cuttable text={text} markdown limits={BUBBLE_LIMITS} />
     </div>
   )
 }
 
 function ThinkingEntry({ timestamp, text }: { timestamp: string | null; text: string }) {
   return (
-    <details className="border-b border-border py-2">
-      <summary className="flex cursor-pointer items-baseline justify-between gap-2 text-xs">
-        <span className="font-medium text-text">Thinking</span>
-        <span className="shrink-0 text-muted">{formatTimestamp(timestamp)}</span>
-      </summary>
-      <div className="mt-1">
-        <Cuttable text={text} />
-      </div>
-    </details>
+    <div className="border-l border-border pl-2 text-xs font-light italic text-muted">
+      <div>Thinking · {formatTimestamp(timestamp)}</div>
+      <Cuttable text={text} limits={SHORT_LIMITS} />
+    </div>
   )
 }
 
 function CompactionEntry({ timestamp, text }: { timestamp: string | null; text: string }) {
   return (
-    <div className="rounded border border-warning bg-warning/10 p-2">
-      <EntryHeader label="Compaction summary" timestamp={timestamp} />
-      <Cuttable text={text} />
+    <div>
+      <div className="text-center text-xs text-muted">
+        ── Compaction summary · {formatTimestamp(timestamp)} ──
+      </div>
+      <div className="mt-1 rounded border border-warning bg-warning/10 p-2 text-sm">
+        <Cuttable text={text} limits={SHORT_LIMITS} />
+      </div>
     </div>
   )
 }
@@ -144,18 +171,23 @@ function ToolCallEntry({
   onSelectAgent: (agentId: string) => void
 }) {
   const subagents = spawnedSubagents(session, agentId, entry.id)
+  const summary = summarizeArguments(entry.arguments)
 
   return (
-    <div className="border-b border-border py-2">
+    <div className="py-1">
       <details>
-        <summary className="flex cursor-pointer items-baseline justify-between gap-2 text-xs">
-          <span className="truncate font-medium text-text" title={entry.name}>
-            {entry.name}
-          </span>
-          <span className="flex shrink-0 items-center gap-2">
+        <summary className="flex cursor-pointer items-baseline gap-2 font-mono text-xs">
+          <span className="shrink-0 font-medium text-text">{entry.name}</span>
+          {summary && (
+            <span className="min-w-0 flex-1 truncate text-muted" title={summary.full}>
+              {summary.text}
+            </span>
+          )}
+          <span className="ml-auto flex shrink-0 items-center gap-2">
             {entry.result?.is_error && (
               <span className="rounded bg-error/15 px-1.5 py-0.5 text-error">error</span>
             )}
+            {entry.result && !entry.result.is_error && <span className="text-muted">✓</span>}
             {entry.result === null && (
               <span className="rounded bg-surface-2 px-1.5 py-0.5 text-muted">no result</span>
             )}
@@ -212,12 +244,22 @@ function SubagentLink({
 }
 
 /** `white-space: pre-wrap` plain text, or rendered Markdown with
- * `markdown` (a Prompt or a Reply), cut past `cutForDisplay`'s limits
- * with a "show all" button that reveals the rest in place (local state,
+ * `markdown`, cut past `limits` with a "Show all" button that reveals the
+ * rest in place and a "Show less" button that cuts it again (local state,
  * no refetch: the API already returned the full text). */
-function Cuttable({ text, mono, markdown }: { text: string; mono?: boolean; markdown?: boolean }) {
+function Cuttable({
+  text,
+  mono,
+  markdown,
+  limits = TOOL_LIMITS,
+}: {
+  text: string
+  mono?: boolean
+  markdown?: boolean
+  limits?: CutLimits
+}) {
   const [expanded, setExpanded] = useState(false)
-  const { text: cutText, cut } = cutForDisplay(text)
+  const { text: cutText, cut } = cutForDisplay(text, limits)
   const showCut = cut && !expanded
   const shown = showCut ? cutText : text
 
@@ -230,13 +272,13 @@ function Cuttable({ text, mono, markdown }: { text: string; mono?: boolean; mark
           {shown}
         </pre>
       )}
-      {showCut && (
+      {cut && (
         <button
           type="button"
           className="mt-1 text-xs text-info underline"
-          onClick={() => setExpanded(true)}
+          onClick={() => setExpanded(!expanded)}
         >
-          Show all
+          {expanded ? 'Show less' : 'Show all'}
         </button>
       )}
     </>
