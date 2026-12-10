@@ -120,8 +120,8 @@ describe('HomeUpcomingTriggers', () => {
 
     expect(markup.match(/href="\/projects\/1"/g)).toHaveLength(1)
     expect(markup).toMatch(/href="\/projects\/2"[^>]*>two/)
-    expect(markup).toMatch(/href="\/projects\/1"[^>]*>one<\/a><span[^>]*>\(2\)<\/span>/)
-    expect(markup).toMatch(/href="\/projects\/2"[^>]*>two<\/a><span[^>]*>\(1\)<\/span>/)
+    expect(markup).toMatch(/href="\/projects\/1"[^>]*>one<\/a><span[^>]*>2<\/span>/)
+    expect(markup).toMatch(/href="\/projects\/2"[^>]*>two<\/a><span[^>]*>1<\/span>/)
     expect(markup.indexOf('/triggers/a')).toBeLessThan(markup.indexOf('/triggers/c'))
     expect(markup.indexOf('/triggers/c')).toBeLessThan(markup.indexOf('/triggers/b'))
   })

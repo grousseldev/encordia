@@ -30,6 +30,7 @@ export function HomeReviewTriggers({ rows }: HomeReviewTriggersProps) {
             project={group.project}
             defaultOpen={false}
             count={group.rows.length}
+            tone="warning"
           >
             <ul className="divide-y divide-warning/30">
               {group.rows.map(({ project, trigger }) => (

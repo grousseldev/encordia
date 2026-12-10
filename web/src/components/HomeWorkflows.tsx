@@ -2,8 +2,8 @@
 // every `running`, `waiting` or `stopped` Workflow of the projects that are
 // not hidden, in the order the server gives, with no pagination and no
 // action: the Workflow's page is where one acts. Rows are grouped by project
-// under a subtitle: the project's link and its Workflow count. A group folds,
-// open by default; folded, its subtitle sums up the statuses of its Workflows
+// under a heading: the project's link and its Workflow count. A group folds,
+// open by default; folded, its heading sums up the statuses of its Workflows
 // as coloured dots with counts. A row has its status, its name (a link to the
 // Workflow) and its template, a second line saying what is happening, and on
 // the right its Elapsed time and Step cost, the figures of the Workflow page's
@@ -35,7 +35,7 @@ export function HomeWorkflows({ workflows }: { workflows: InProgressWorkflowRow[
               defaultOpen
               count={group.rows.length}
               summary={
-                <span className="flex items-center gap-2 text-muted">
+                <span className="flex items-center gap-2 text-xs tabular-nums text-muted">
                   {statusSummary(group.rows).map(({ status, count }) => (
                     <span key={status} className="flex items-center gap-1">
                       <StatusDot status={status} />
