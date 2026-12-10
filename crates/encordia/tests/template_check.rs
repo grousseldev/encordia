@@ -498,10 +498,7 @@ fn this_repository_s_templates_branch_from_head_and_clean_up_inside_a_linked_wor
         "{start_branch}"
     );
 
-    for (template, step) in [
-        ("bugfix", "cleanup"),
-        ("feature-impl", "wrap-up"),
-    ] {
+    for (template, step) in [("bugfix", "cleanup"), ("feature-impl", "wrap-up")] {
         let skills = step_skills(template, step);
         assert!(
             skills.contains(&"cleanup-after-merge".to_string()),
