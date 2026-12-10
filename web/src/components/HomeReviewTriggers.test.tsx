@@ -37,8 +37,8 @@ describe('HomeReviewTriggers', () => {
     expect(markup.match(/>my-app/g)).toHaveLength(1)
     expect(markup.indexOf('nightly')).toBeLessThan(markup.indexOf('c-one'))
     expect(markup.indexOf('c-one')).toBeLessThan(markup.indexOf('b-one'))
-    expect(markup).toMatch(/href="\/projects\/12"[^>]*>my-app<\/a><span[^>]*>\(2\)<\/span>/)
-    expect(markup).toMatch(/href="\/projects\/2"[^>]*>two<\/a><span[^>]*>\(1\)<\/span>/)
+    expect(markup).toMatch(/href="\/projects\/12"[^>]*>my-app<\/a><span[^>]*>2<\/span>/)
+    expect(markup).toMatch(/href="\/projects\/2"[^>]*>two<\/a><span[^>]*>1<\/span>/)
   })
 
   it('links the name and the project to the project page, never to a Trigger page', () => {
@@ -72,6 +72,10 @@ describe('HomeReviewTriggers', () => {
 
   it('carries the amber classes of the needs review badge', () => {
     expect(render([row])).toMatch(/class="[^"]*bg-warning\/15[^"]*text-warning[^"]*"/)
+  })
+
+  it('tints the group headings amber', () => {
+    expect(render([row])).toMatch(/class="[^"]*bg-warning\/10[^"]*"/)
   })
 
   it('renders nothing when the list is empty', () => {

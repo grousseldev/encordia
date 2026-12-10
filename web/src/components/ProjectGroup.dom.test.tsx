@@ -5,10 +5,21 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ProjectGroup } from './ProjectGroup'
 
-function group(defaultOpen: boolean, summary?: ReactNode) {
+function group(
+  defaultOpen: boolean,
+  summary?: ReactNode,
+  tone?: 'neutral' | 'warning',
+  count?: number,
+) {
   render(
     <MemoryRouter>
-      <ProjectGroup project={{ id: 12, name: 'my-app' }} defaultOpen={defaultOpen} summary={summary}>
+      <ProjectGroup
+        project={{ id: 12, name: 'my-app' }}
+        defaultOpen={defaultOpen}
+        summary={summary}
+        tone={tone}
+        count={count}
+      >
         <ul>
           <li>a row</li>
         </ul>
@@ -28,7 +39,6 @@ describe('ProjectGroup', () => {
 
     expect(chevron().getAttribute('aria-expanded')).toBe('true')
     expect(chevron().getAttribute('aria-label')).toBe('Fold my-app')
-    expect(chevron().textContent).toBe('▾')
     expect(content().hidden).toBe(false)
     expect(chevron().getAttribute('aria-controls')).toBe(content().id)
   })
@@ -38,7 +48,6 @@ describe('ProjectGroup', () => {
 
     expect(chevron().getAttribute('aria-expanded')).toBe('false')
     expect(chevron().getAttribute('aria-label')).toBe('Unfold my-app')
-    expect(chevron().textContent).toBe('▸')
     expect(content().hidden).toBe(true)
   })
 
@@ -73,6 +82,35 @@ describe('ProjectGroup', () => {
 
     expect(chevron().getAttribute('aria-expanded')).toBe('false')
     expect(content().hidden).toBe(true)
+  })
+
+  it('tints the heading line by tone, neutral by default', () => {
+    group(true)
+    expect(chevron().parentElement?.className).toContain('bg-surface-2')
+    expect(chevron().parentElement?.className).not.toContain('bg-warning/10')
+    cleanup()
+
+    group(true, undefined, 'warning')
+    expect(chevron().parentElement?.className).toContain('bg-warning/10')
+    expect(chevron().parentElement?.className).not.toContain('bg-surface-2')
+  })
+
+  it('draws the heading line separator only while open', () => {
+    group(true)
+    expect(chevron().parentElement?.className).toContain('border-b')
+
+    fireEvent.click(chevron())
+    expect(chevron().parentElement?.className).not.toContain('border-b')
+  })
+
+  it('shows the count as a pill next to the project name, only when given', () => {
+    group(true, undefined, undefined, 3)
+    expect(screen.getByRole('heading').textContent).toBe('my-app3')
+    expect(screen.getByText('3').className).toContain('rounded-full')
+    cleanup()
+
+    group(true)
+    expect(screen.getByRole('heading').textContent).toBe('my-app')
   })
 
   it('shows the summary only while folded', () => {
