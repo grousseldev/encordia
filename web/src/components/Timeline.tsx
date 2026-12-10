@@ -167,7 +167,7 @@ function CompactionEntry({ timestamp, text }: { timestamp: string | null; text: 
       <div className="text-center text-xs text-muted">
         ── Compaction summary · {formatTimestamp(timestamp)} ──
       </div>
-      <div className="mt-1 rounded border border-warning bg-warning/10 p-2 text-sm">
+      <div className="mt-1 rounded bg-warning/10 p-2 text-sm">
         <Cuttable text={text} limits={SHORT_LIMITS} />
       </div>
     </div>
