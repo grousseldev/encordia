@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { Agent } from '../bindings/Agent'
 import type { Session } from '../bindings/Session'
 import {
-  MAX_TIMELINE_CHARS,
   BUBBLE_LIMITS,
+  MAX_TIMELINE_CHARS,
   MAX_TIMELINE_LINES,
   SHORT_LIMITS,
   cutForDisplay,
@@ -11,8 +11,8 @@ import {
   isSubagent,
   promptLabel,
   replyLabel,
-  summarizeArguments,
   spawnedSubagents,
+  summarizeArguments,
 } from './timeline'
 
 function agent(overrides: Partial<Agent> & Pick<Agent, 'id'>): Agent {
@@ -42,6 +42,8 @@ function session(agents: Agent[]): Session {
 }
 
 describe('cutForDisplay', () => {
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => `l${i}`).join('\n')
+
   it('keeps a text at exactly the line limit uncut', () => {
     const text = Array.from({ length: MAX_TIMELINE_LINES }, (_, i) => `line ${i}`).join('\n')
 
@@ -81,6 +83,21 @@ describe('cutForDisplay', () => {
 
     expect(result.cut).toBe(true)
     expect(result.text).toBe(text.slice(0, MAX_TIMELINE_CHARS))
+  })
+
+  it('cuts bubbles past 8 lines', () => {
+    expect(cutForDisplay(lines(8), BUBBLE_LIMITS).cut).toBe(false)
+    expect(cutForDisplay(lines(9), BUBBLE_LIMITS)).toEqual({ text: lines(8), cut: true })
+  })
+
+  it('cuts bubbles past 800 characters', () => {
+    expect(cutForDisplay('a'.repeat(800), BUBBLE_LIMITS).cut).toBe(false)
+    expect(cutForDisplay('a'.repeat(801), BUBBLE_LIMITS)).toEqual({ text: 'a'.repeat(800), cut: true })
+  })
+
+  it('cuts short texts past 3 lines', () => {
+    expect(cutForDisplay(lines(3), SHORT_LIMITS).cut).toBe(false)
+    expect(cutForDisplay(lines(4), SHORT_LIMITS)).toEqual({ text: lines(3), cut: true })
   })
 })
 
@@ -150,25 +167,6 @@ describe('spawnedSubagents', () => {
     const sub = agent({ id: 'sub', parent_id: 'other', spawned_by_tool_call: 'call-1' })
 
     expect(spawnedSubagents(session([main, otherParent, sub]), 'main', 'call-1')).toEqual([])
-  })
-})
-
-describe('cutForDisplay thresholds', () => {
-  const lines = (n: number) => Array.from({ length: n }, (_, i) => `l${i}`).join('\n')
-
-  it('cuts bubbles past 8 lines', () => {
-    expect(cutForDisplay(lines(8), BUBBLE_LIMITS).cut).toBe(false)
-    expect(cutForDisplay(lines(9), BUBBLE_LIMITS)).toEqual({ text: lines(8), cut: true })
-  })
-
-  it('cuts bubbles past 800 characters', () => {
-    expect(cutForDisplay('a'.repeat(800), BUBBLE_LIMITS).cut).toBe(false)
-    expect(cutForDisplay('a'.repeat(801), BUBBLE_LIMITS)).toEqual({ text: 'a'.repeat(800), cut: true })
-  })
-
-  it('cuts short texts past 3 lines', () => {
-    expect(cutForDisplay(lines(3), SHORT_LIMITS).cut).toBe(false)
-    expect(cutForDisplay(lines(4), SHORT_LIMITS)).toEqual({ text: lines(3), cut: true })
   })
 })
 
