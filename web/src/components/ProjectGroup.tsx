@@ -62,7 +62,9 @@ export function ProjectGroup({
             <span
               className={`ml-2 rounded-full border px-1.5 align-middle text-xs font-normal tabular-nums text-muted ${classes.count}`}
             >
+              <span className="sr-only"> (</span>
               {count}
+              <span className="sr-only">)</span>
             </span>
           )}
         </h3>
