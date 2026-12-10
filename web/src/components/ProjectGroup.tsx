@@ -50,7 +50,7 @@ export function ProjectGroup({
         className={`flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm ${classes.row} ${open ? classes.divider : ''}`}
         onClick={() => setOpen(!open)}
       >
-        <h3 className="font-display font-semibold text-text">
+        <h3 className="flex items-center gap-2 font-display leading-5 font-semibold text-text">
           <Link
             to={projectPath(project.id)}
             className="hover:underline"
@@ -60,7 +60,7 @@ export function ProjectGroup({
           </Link>
           {count !== undefined && (
             <span
-              className={`ml-2 rounded-full border px-1.5 align-middle text-xs font-normal tabular-nums text-muted ${classes.count}`}
+              className={`inline-flex h-4 items-center rounded-full border px-1.5 text-xs leading-none font-normal tabular-nums text-muted ${classes.count}`}
             >
               <span className="sr-only"> (</span>
               {count}
@@ -74,7 +74,7 @@ export function ProjectGroup({
           aria-expanded={open}
           aria-controls={contentId}
           aria-label={`${open ? 'Fold' : 'Unfold'} ${project.name}`}
-          className="ml-auto rounded p-0.5 text-muted hover:text-text"
+          className="ml-auto flex items-center rounded p-0.5 text-muted hover:text-text"
         >
           <svg
             viewBox="0 0 24 24"
