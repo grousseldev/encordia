@@ -3,9 +3,8 @@
 // `upcomingTriggers` gives, with no pagination and no action: the Trigger's
 // page is where one acts. Rows are grouped by project under a heading (a link
 // to the project, with the group's Trigger count); a group folds, and starts
-// folded. A row has its name (a
-// link to the Trigger), its kind, its template and the Next due line, whose
-// `title` is the relative time. The block is always there: during the Trigger
+// folded. A row has its name (a link to the Trigger), its kind, its template
+// and the Next due line, whose `title` is the relative time. The block is always there: during the Trigger
 // pause it says since when, otherwise an empty list says there is no upcoming
 // Trigger. A project whose Triggers could not be read is counted in a discreet
 // line, and the others are listed all the same; a pause that could not be read
