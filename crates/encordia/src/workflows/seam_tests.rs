@@ -380,7 +380,13 @@ impl Setup {
     /// Stops `serve` and starts it again on the same directory: the
     /// repository, the Archive and the fake Sources stay, every thread
     /// starts over. All three Sources are fake programs.
-    async fn restarted(mut self) -> Setup {
+    async fn restarted(self) -> Setup {
+        self.restarted_with(|_, _| {}).await
+    }
+
+    /// [`Self::restarted`], with `seed` writing in the Archive while `serve`
+    /// is off: nothing of the stopped `serve` can react to what it writes.
+    async fn restarted_with(mut self, seed: impl FnOnce(&mut rusqlite::Connection, i64)) -> Setup {
         self.shutdown.send(true).unwrap();
         tokio::time::timeout(Duration::from_secs(10), &mut self.serving)
             .await
@@ -392,7 +398,7 @@ impl Setup {
             temp,
             (true, true, true),
             Source::value_variants(),
-            |_, _| {},
+            seed,
             (
                 Duration::from_millis(300),
                 false,
@@ -20132,17 +20138,30 @@ async fn a_refused_launch_of_pending_occurrences_keeps_nothing_pending_whether_r
 async fn a_pending_occurrence_left_when_serve_stopped_is_retried_when_it_starts_again() {
     let setup = Setup::faked().await;
     let (_, hold, _) = setup.armed_spec_to_impl().await;
-    setup.seed_pending(
-        "spec-to-impl",
-        "late",
-        "77",
-        &[("workflow-name", "late"), ("deliverable-spec", "issue-43")],
-    );
-    // Nothing happens in the project: the pending Occurrence waits.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(setup.workflows_of("impl", 0).await.len(), 0);
-
-    let setup = setup.restarted().await;
+    // The Occurrence is left pending while `serve` is off, so the one that
+    // was arming the trigger cannot launch it before the stop.
+    let project_id = setup.project_id;
+    let setup = setup
+        .restarted_with(|conn, id| {
+            assert_eq!(id, project_id);
+            crate::trigger_store::update_pending(
+                conn,
+                id,
+                "spec-to-impl",
+                &[crate::trigger_store::Occurrence {
+                    key: "late".to_string(),
+                    subject: Some("77".to_string()),
+                    values: [("workflow-name", "late"), ("deliverable-spec", "issue-43")]
+                        .into_iter()
+                        .map(|(name, value)| (name.to_string(), value.to_string()))
+                        .collect(),
+                }],
+                &[],
+                chrono::Utc::now(),
+            )
+            .unwrap();
+        })
+        .await;
 
     let launched = setup.workflows_of("impl", 1).await;
     let detail = setup.detail(launched[0]["id"].as_i64().unwrap()).await;
