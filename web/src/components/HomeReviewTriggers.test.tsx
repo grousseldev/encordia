@@ -29,7 +29,7 @@ describe('HomeReviewTriggers', () => {
     expect(markup).toContain('deps')
   })
 
-  it('groups the rows by project, in first-appearance order, with no count', () => {
+  it('groups the rows by project, in first-appearance order, with their count', () => {
     const other = { project: { id: 2, name: 'two' }, trigger: triggerRow({ name: 'b-one' }) }
     const same = { project: { id: 12, name: 'my-app' }, trigger: triggerRow({ name: 'c-one' }) }
     const markup = render([row, other, same])
@@ -37,7 +37,8 @@ describe('HomeReviewTriggers', () => {
     expect(markup.match(/>my-app/g)).toHaveLength(1)
     expect(markup.indexOf('nightly')).toBeLessThan(markup.indexOf('c-one'))
     expect(markup.indexOf('c-one')).toBeLessThan(markup.indexOf('b-one'))
-    expect(markup).not.toContain('(2)')
+    expect(markup).toMatch(/href="\/projects\/12"[^>]*>my-app<\/a><span[^>]*>\(2\)<\/span>/)
+    expect(markup).toMatch(/href="\/projects\/2"[^>]*>two<\/a><span[^>]*>\(1\)<\/span>/)
   })
 
   it('links the name and the project to the project page, never to a Trigger page', () => {

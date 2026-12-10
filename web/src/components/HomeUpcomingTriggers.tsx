@@ -1,8 +1,9 @@
 // The Home's "Upcoming triggers" block (spec #433): the armed
 // Triggers of every project that have a Next due time, in the order
 // `upcomingTriggers` gives, with no pagination and no action: the Trigger's
-// page is where one acts. Rows are grouped by project under a subtitle (a link
-// to the project); a group folds, and starts folded. A row has its name (a
+// page is where one acts. Rows are grouped by project under a heading (a link
+// to the project, with the group's Trigger count); a group folds, and starts
+// folded. A row has its name (a
 // link to the Trigger), its kind, its template and the Next due line, whose
 // `title` is the relative time. The block is always there: during the Trigger
 // pause it says since when, otherwise an empty list says there is no upcoming
@@ -58,7 +59,12 @@ export function HomeUpcomingTriggers({
       {rows.length > 0 && (
         <div className="mt-2 divide-y divide-border overflow-hidden card">
           {groupByProject(rows, (row) => row.project).map((group) => (
-            <ProjectGroup key={group.project.id} project={group.project} defaultOpen={false}>
+            <ProjectGroup
+              key={group.project.id}
+              project={group.project}
+              defaultOpen={false}
+              count={group.rows.length}
+            >
               <ul className="divide-y divide-border">
                 {group.rows.map(({ project, trigger }) => {
                   const next = nextDueLine(trigger, now)
