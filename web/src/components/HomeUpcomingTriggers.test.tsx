@@ -110,7 +110,7 @@ describe('HomeUpcomingTriggers', () => {
     expect(markup).not.toContain('No upcoming trigger.')
   })
 
-  it('groups the rows by project under one subtitle linking to the project, with no count', () => {
+  it('groups the rows by project under one heading linking to the project, with its count', () => {
     const t = (name: string) => triggerRow({ name, state: 'armed', next_due: 'at_once' })
     const markup = render([
       { project: { id: 1, name: 'one' }, trigger: t('a') },
@@ -120,7 +120,8 @@ describe('HomeUpcomingTriggers', () => {
 
     expect(markup.match(/href="\/projects\/1"/g)).toHaveLength(1)
     expect(markup).toMatch(/href="\/projects\/2"[^>]*>two/)
-    expect(markup).not.toContain('(2)')
+    expect(markup).toMatch(/href="\/projects\/1"[^>]*>one<\/a><span[^>]*>\(2\)<\/span>/)
+    expect(markup).toMatch(/href="\/projects\/2"[^>]*>two<\/a><span[^>]*>\(1\)<\/span>/)
     expect(markup.indexOf('/triggers/a')).toBeLessThan(markup.indexOf('/triggers/c'))
     expect(markup.indexOf('/triggers/c')).toBeLessThan(markup.indexOf('/triggers/b'))
   })

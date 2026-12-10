@@ -1,9 +1,9 @@
 // The Home's "Triggers needing review" block (issue #443): the Triggers whose
 // texts changed since they were armed, in the order `triggersNeedingReview`
 // gives, with no pagination and no action: the Re-arm is on the project page,
-// which the name and the project subtitle link to; rows are grouped by
-// project, each group folds and starts folded. The block is not there when
-// the list is empty.
+// which the name and the project heading link to; rows are grouped by
+// project (the heading shows the group's Trigger count), each group folds and
+// starts folded. The block is not there when the list is empty.
 
 import { Link } from 'react-router'
 import { projectPath } from '../lib/format'
@@ -25,7 +25,12 @@ export function HomeReviewTriggers({ rows }: HomeReviewTriggersProps) {
         className={`mt-2 divide-y divide-warning/30 overflow-hidden rounded-lg border border-warning/30 ${triggerBadge('needs_review').style}`}
       >
         {groupByProject(rows, (row) => row.project).map((group) => (
-          <ProjectGroup key={group.project.id} project={group.project} defaultOpen={false}>
+          <ProjectGroup
+            key={group.project.id}
+            project={group.project}
+            defaultOpen={false}
+            count={group.rows.length}
+          >
             <ul className="divide-y divide-warning/30">
               {group.rows.map(({ project, trigger }) => (
                 <li
