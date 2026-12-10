@@ -125,7 +125,7 @@ jobs:
           fi
           git diff > release.patch
           cat release.patch
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-patch
           path: release.patch
@@ -190,7 +190,7 @@ jobs:
           tar -czf "dist/$name.tar.gz" -C dist "$name"
           rm -rf "dist/$name"
           (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256" && shasum -a 256 -c "$name.tar.gz.sha256")
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: encordia-${{ matrix.target }}
           path: dist/*
