@@ -1,5 +1,7 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render as renderDom, screen } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { Agent } from '../bindings/Agent'
 import type { Session } from '../bindings/Session'
 import type { TimelineEntry } from '../bindings/TimelineEntry'
@@ -37,6 +39,8 @@ function render(entries: TimelineEntry[], sessionAgents: Agent[] = [agent({ id: 
     <Timeline entries={entries} session={session(sessionAgents)} agentId="main" onSelectAgent={() => {}} />,
   )
 }
+
+afterEach(cleanup)
 
 describe('Timeline', () => {
   it('shows the empty state when there is no entry', () => {
@@ -237,5 +241,30 @@ describe('Timeline', () => {
     expect(markup).toContain('Show all')
     expect(markup).not.toContain(`line ${BUBBLE_LIMITS.maxLines + 4}`)
     expect(markup).toContain('line 0')
+  })
+
+  it('reveals the rest of a cut text with "Show all" and cuts it again with "Show less"', () => {
+    const count = BUBBLE_LIMITS.maxLines + 5
+    const lastLine = `line ${count - 1}`
+    const longText = Array.from({ length: count }, (_, i) => `line ${i}`).join('\n')
+    renderDom(
+      <Timeline
+        entries={[{ kind: 'reply', timestamp: null, text: longText }]}
+        session={session([agent({ id: 'main' })])}
+        agentId="main"
+        onSelectAgent={() => {}}
+      />,
+    )
+    expect(document.body.textContent).not.toContain(lastLine)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }))
+
+    expect(document.body.textContent).toContain(lastLine)
+    expect(screen.queryByRole('button', { name: 'Show all' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show less' }))
+
+    expect(document.body.textContent).not.toContain(lastLine)
+    expect(screen.getByRole('button', { name: 'Show all' })).toBeTruthy()
   })
 })
