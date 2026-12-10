@@ -45,7 +45,7 @@ describe('HomeReviewTriggers', () => {
 
     expect(markup).toMatch(/<a [^>]*href="\/projects\/12"[^>]*>nightly<\/a>/)
     expect(markup).toMatch(
-      /<a [^>]*href="\/projects\/12"[^>]*>my-app[^<]*<span[^>]*>[^<]*<\/span><\/a>/,
+      /<a [^>]*href="\/projects\/12"[^>]*>my-app<\/a>/,
     )
     expect(markup.match(/href="\/projects\/12"/g)).toHaveLength(2)
     expect(markup).not.toContain('/triggers/')

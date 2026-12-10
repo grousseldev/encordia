@@ -21,7 +21,7 @@ export function HomeReviewTriggers({ rows }: HomeReviewTriggersProps) {
     <section className="mt-6">
       <h2 className="font-display text-lg font-semibold">Triggers needing review</h2>
       <div
-        className={`mt-2 divide-y divide-warning/30 rounded-lg border border-warning/30 ${triggerBadge('needs_review').style}`}
+        className={`mt-2 divide-y divide-warning/30 overflow-hidden rounded-lg border border-warning/30 ${triggerBadge('needs_review').style}`}
       >
         {groupByProject(rows, (row) => row.project).map((group) => (
           <div key={group.project.id}>

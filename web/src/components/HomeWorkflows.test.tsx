@@ -66,10 +66,10 @@ describe('HomeWorkflows', () => {
     expect(markup.match(/href="\/projects\/12"/g)).toHaveLength(1)
     expect(markup.match(/href="\/projects\/13"/g)).toHaveLength(1)
     expect(markup).toMatch(
-      /href="\/projects\/12"[^>]*>my-app[^<]*<span[^>]*>[^<]*<\/span><\/a><span[^>]*>\(2\)<\/span>/,
+      /href="\/projects\/12"[^>]*>my-app<\/a><span[^>]*>\(2\)<\/span>/,
     )
     expect(markup).toMatch(
-      /href="\/projects\/13"[^>]*>my-lib[^<]*<span[^>]*>[^<]*<\/span><\/a><span[^>]*>\(1\)<\/span>/,
+      /href="\/projects\/13"[^>]*>my-lib<\/a><span[^>]*>\(1\)<\/span>/,
     )
     expect(markup.indexOf('ship it')).toBeLessThan(markup.indexOf('third'))
     expect(markup.indexOf('third')).toBeLessThan(markup.indexOf('other'))
@@ -83,7 +83,7 @@ describe('HomeWorkflows', () => {
     ])
 
     expect(markup.match(/href="\/projects\/12"/g)).toHaveLength(1)
-    expect(markup).toMatch(/href="\/projects\/12"[^>]*>my-app[^<]*<span[^>]*>[^<]*<\/span><\/a>/)
+    expect(markup).toMatch(/href="\/projects\/12"[^>]*>my-app<\/a>/)
     expect(markup).toContain('(2)')
   })
 
