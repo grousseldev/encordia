@@ -61,7 +61,7 @@ entries() {
 }
 
 mtime() {
-  stat -f %m "$1" 2>/dev/null || stat -c %Y "$1"
+  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"
 }
 
 if [ -z "$since" ]; then
