@@ -105,7 +105,7 @@ function TimelineEntryView({
           label={promptLabel(agent, parent)}
           timestamp={entry.timestamp}
           text={entry.text}
-          tone={subagent ? 'bg-info/10' : 'bg-accent/10'}
+          tone={subagent ? 'bg-info/20' : 'bg-accent/20'}
         />
       )
     case 'reply':
@@ -143,7 +143,7 @@ function Bubble({
   tone: string
 }) {
   return (
-    <div className={`w-[92%] rounded p-2 ${tone} ${side === 'right' ? 'ml-auto' : 'mr-auto'}`}>
+    <div className={`w-[92%] rounded-xl px-3 py-2 ${tone} ${side === 'right' ? 'ml-auto' : 'mr-auto'}`}>
       <div className="text-xs text-muted">
         {label} · {formatTimestamp(timestamp)}
       </div>
@@ -154,8 +154,8 @@ function Bubble({
 
 function ThinkingEntry({ timestamp, text }: { timestamp: string | null; text: string }) {
   return (
-    <div className="border-l border-border pl-2 text-xs font-light italic text-muted">
-      <div>Thinking · {formatTimestamp(timestamp)}</div>
+    <div className="border-l-2 border-info/60 pl-2 text-sm italic text-text/80">
+      <div className="text-xs not-italic text-muted">Thinking · {formatTimestamp(timestamp)}</div>
       <Cuttable text={text} limits={SHORT_LIMITS} />
     </div>
   )
@@ -167,7 +167,7 @@ function CompactionEntry({ timestamp, text }: { timestamp: string | null; text: 
       <div className="text-center text-xs text-muted">
         ── Compaction summary · {formatTimestamp(timestamp)} ──
       </div>
-      <div className="mt-1 rounded bg-warning/10 p-2 text-sm">
+      <div className="mt-1 rounded-xl bg-warning/20 p-2 text-sm">
         <Cuttable text={text} limits={SHORT_LIMITS} />
       </div>
     </div>

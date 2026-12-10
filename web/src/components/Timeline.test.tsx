@@ -49,7 +49,7 @@ describe('Timeline', () => {
     const markup = render([{ kind: 'prompt', timestamp: null, text: 'Fix the flaky test' }])
 
     expect(markup).toContain('Prompt · user')
-    expect(markup).toContain('bg-accent/10')
+    expect(markup).toContain('bg-accent/20')
     expect(markup).toContain('Fix the flaky test')
   })
 
@@ -69,7 +69,7 @@ describe('Timeline', () => {
     )
 
     expect(markup).toContain('Prompt · from Lead')
-    expect(markup).toContain('bg-info/10')
+    expect(markup).toContain('bg-info/20')
     expect(markup).toContain('Reply · Explore auth')
     expect(markup).toContain('border-info')
   })
@@ -107,7 +107,7 @@ describe('Timeline', () => {
     expect(markup).toContain('Compaction summary')
     expect(markup).toContain('Kept the last 10 messages.')
     expect(markup).toContain('── Compaction summary')
-    expect(markup).toContain('bg-warning/10')
+    expect(markup).toContain('bg-warning/20')
   })
 
   it('renders a tool call with its name, arguments and result in a closed details element', () => {
