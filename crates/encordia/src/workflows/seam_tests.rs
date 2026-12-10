@@ -22975,8 +22975,19 @@ async fn a_manual_check_cut_by_a_restart_of_serve_leaves_a_manual_only_trigger_a
     // again, so the check in progress ends with the restart.
     let setup = setup.restarted().await;
     std::fs::write(&files.release, "").unwrap();
-    let row = setup.trigger("prs-behind").await;
-    assert_eq!(row["checking_since"], Value::Null, "{row:#}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let row = setup.trigger("prs-behind").await;
+        let manual = setup.manual_check_of("prs-behind").await;
+        if row["checking_since"] == Value::Null && manual["available"] == json!(true) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the cut check to end: {row:#} {manual:#}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     setup.click("prs-behind").await;
     setup.runs(&files, 2).await;
 }
