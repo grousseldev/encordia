@@ -35,7 +35,7 @@ export function HomeWorkflows({ workflows }: { workflows: InProgressWorkflowRow[
               defaultOpen
               count={group.rows.length}
               summary={
-                <span className="flex items-center gap-2 text-xs tabular-nums text-muted">
+                <span className="flex items-center gap-2 text-xs leading-none tabular-nums text-muted">
                   {statusSummary(group.rows).map(({ status, count }) => (
                     <span key={status} className="flex items-center gap-1">
                       <StatusDot status={status} />
