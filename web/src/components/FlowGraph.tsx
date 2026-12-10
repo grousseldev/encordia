@@ -104,7 +104,7 @@ export function FlowGraph({ graphKey, nodes, edges, selectedId, onSelect }: Flow
   return (
     <ReactFlow
       key={graphKey}
-      colorMode={theme}
+      forceColorMode={theme}
       nodes={flowNodes}
       edges={edges}
       nodeTypes={nodeTypes}
