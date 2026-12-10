@@ -9,15 +9,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import type { WorkflowRow } from '../bindings/WorkflowRow'
 import { workflowPath } from '../lib/format'
-import { statusTone, type Tone } from '../lib/statusTone'
-
-const DOT_COLORS: Record<Tone, string> = {
-  info: 'bg-info',
-  success: 'bg-success',
-  warning: 'bg-warning',
-  error: 'bg-error',
-  muted: 'bg-muted',
-}
+import { StatusDot } from './StatusDot'
 
 /** The panel's rows: one per Workflow, in the order given, a status dot
  * (its colour, `title` and `aria-label` tell the status) and the name linking
@@ -27,12 +19,7 @@ export function InProgressPanel({ workflows }: { workflows: WorkflowRow[] }) {
     <ul className="absolute right-0 z-10 mt-1 w-max max-w-xs rounded border border-border bg-surface-2 py-1 shadow-md">
       {workflows.map((workflow) => (
         <li key={workflow.id} className="flex items-center gap-2 px-3 py-1">
-          <span
-            role="img"
-            title={workflow.status}
-            aria-label={workflow.status}
-            className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${DOT_COLORS[statusTone(workflow.status).tone]}`}
-          />
+          <StatusDot status={workflow.status} />
           <Link to={workflowPath(workflow.id)} className="underline">
             {workflow.name}
           </Link>
