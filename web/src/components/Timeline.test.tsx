@@ -246,6 +246,19 @@ describe('Timeline', () => {
     expect(markup).toContain('line 0')
   })
 
+  it.each(['thinking', 'compaction_summary'] as const)(
+    'cuts a long %s entry and shows a "show all" button',
+    (kind) => {
+      const text = Array.from({ length: 5 }, (_, i) => `line ${i}`).join('\n')
+
+      const markup = render([{ kind, timestamp: null, text }])
+
+      expect(markup).toContain('Show all')
+      expect(markup).toContain('line 0')
+      expect(markup).not.toContain('line 3')
+    },
+  )
+
   it('reveals the rest of a cut text with "Show all" and cuts it again with "Show less"', () => {
     const count = BUBBLE_LIMITS.maxLines + 5
     const lastLine = `line ${count - 1}`
