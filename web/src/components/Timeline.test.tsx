@@ -84,6 +84,7 @@ describe('Timeline', () => {
     ])
 
     expect(markup).toContain('title="ls -la"')
+    expect(markup).toContain('>ls -la<')
     expect(markup).toContain('✓')
   })
 
@@ -126,6 +127,8 @@ describe('Timeline', () => {
     ])
 
     expect(markup).toContain('Read')
+    expect(markup).toContain('>Arguments<')
+    expect(markup).toContain('>Result<')
     expect(markup).toContain('&quot;path&quot;: &quot;src/main.rs&quot;')
     expect(markup).toContain('fn main() {}')
     expect(markup).not.toContain(' open=""')
