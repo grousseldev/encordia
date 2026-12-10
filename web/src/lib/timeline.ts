@@ -5,6 +5,7 @@
 import type { Agent } from '../bindings/Agent'
 import type { Session } from '../bindings/Session'
 import type { JsonValue } from '../bindings/serde_json/JsonValue'
+import { agentLabel } from './format'
 import { compareStartedDesc } from './graph'
 
 /** A text longer than this many lines, or than `MAX_TIMELINE_CHARS`
@@ -25,20 +26,81 @@ export interface CutText {
   cut: boolean
 }
 
+export interface CutLimits {
+  maxLines: number
+  maxChars: number
+}
+
+/** Tool arguments and results, as before the chat view. */
+export const TOOL_LIMITS: CutLimits = { maxLines: MAX_TIMELINE_LINES, maxChars: MAX_TIMELINE_CHARS }
+
+/** Prompt and Reply bubbles. */
+export const BUBBLE_LIMITS: CutLimits = { maxLines: 8, maxChars: 800 }
+
+/** Thinking and compaction summary. */
+export const SHORT_LIMITS: CutLimits = { maxLines: 3, maxChars: 800 }
+
 /**
- * Cuts `text` to whichever of `MAX_TIMELINE_LINES` lines or
- * `MAX_TIMELINE_CHARS` characters is reached first: the line cut is
- * applied first, then the character limit is applied on top of what is
- * left, so a text whose first 20 lines already exceed 2 000 characters
- * (or a single very long line) still ends up cut at the character limit.
+ * Cuts `text` to whichever of `maxLines` lines or `maxChars` characters
+ * is reached first: the line cut is applied first, then the character
+ * limit on top of what is left, so a single very long line is still cut.
  */
-export function cutForDisplay(text: string): CutText {
+export function cutForDisplay(text: string, limits: CutLimits = TOOL_LIMITS): CutText {
   const lines = text.split('\n')
-  const cutByLines = lines.length > MAX_TIMELINE_LINES
-  const byLines = cutByLines ? lines.slice(0, MAX_TIMELINE_LINES).join('\n') : text
-  const cutByChars = byLines.length > MAX_TIMELINE_CHARS
-  const result = cutByChars ? byLines.slice(0, MAX_TIMELINE_CHARS) : byLines
+  const cutByLines = lines.length > limits.maxLines
+  const byLines = cutByLines ? lines.slice(0, limits.maxLines).join('\n') : text
+  const cutByChars = byLines.length > limits.maxChars
+  const result = cutByChars ? byLines.slice(0, limits.maxChars) : byLines
   return { text: result, cut: cutByLines || cutByChars }
+}
+
+const KEY_ARGUMENT_NAMES = [
+  'command',
+  'file_path',
+  'filePath',
+  'path',
+  'pattern',
+  'url',
+  'query',
+  'description',
+]
+
+/** Maximum length of a Tool call's key argument summary. */
+export const MAX_SUMMARY_CHARS = 80
+
+/**
+ * One line describing a Tool call's arguments: the value of the first
+ * key present among `KEY_ARGUMENT_NAMES`, on one line, cut with `…` past
+ * `maxChars`. `full` is the untruncated one-line text (for a `title`).
+ * `null` when no known key holds a string.
+ */
+export function summarizeArguments(
+  value: JsonValue,
+  maxChars: number = MAX_SUMMARY_CHARS,
+): { text: string; full: string } | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  for (const key of KEY_ARGUMENT_NAMES) {
+    const found = value[key]
+    if (typeof found === 'string') {
+      const full = found.replace(/\s+/g, ' ').trim()
+      const text = full.length > maxChars ? `${full.slice(0, maxChars - 1)}…` : full
+      return { text, full }
+    }
+  }
+  return null
+}
+
+/** Label of a Prompt bubble: `Prompt · user` for the main agent,
+ * `Prompt · from <parent>` for a subagent. */
+export function promptLabel(parent: Pick<Agent, 'id' | 'description' | 'agent_type'> | null): string {
+  return parent ? `Prompt · from ${agentLabel(parent)}` : 'Prompt · user'
+}
+
+/** Label of a Reply bubble: `Reply · main agent` or `Reply · <agent>`. */
+export function replyLabel(
+  agent: Pick<Agent, 'id' | 'description' | 'agent_type' | 'parent_id'>,
+): string {
+  return agent.parent_id === null ? 'Reply · main agent' : `Reply · ${agentLabel(agent)}`
 }
 
 /** A Tool call's `arguments` as 2-space indented JSON, `"null"` when

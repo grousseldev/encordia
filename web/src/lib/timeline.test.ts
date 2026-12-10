@@ -3,9 +3,14 @@ import type { Agent } from '../bindings/Agent'
 import type { Session } from '../bindings/Session'
 import {
   MAX_TIMELINE_CHARS,
+  BUBBLE_LIMITS,
   MAX_TIMELINE_LINES,
+  SHORT_LIMITS,
   cutForDisplay,
   formatArguments,
+  promptLabel,
+  replyLabel,
+  summarizeArguments,
   spawnedSubagents,
 } from './timeline'
 
@@ -144,5 +149,59 @@ describe('spawnedSubagents', () => {
     const sub = agent({ id: 'sub', parent_id: 'other', spawned_by_tool_call: 'call-1' })
 
     expect(spawnedSubagents(session([main, otherParent, sub]), 'main', 'call-1')).toEqual([])
+  })
+})
+
+describe('cutForDisplay thresholds', () => {
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => `l${i}`).join('\n')
+
+  it('cuts bubbles past 8 lines', () => {
+    expect(cutForDisplay(lines(8), BUBBLE_LIMITS).cut).toBe(false)
+    expect(cutForDisplay(lines(9), BUBBLE_LIMITS)).toEqual({ text: lines(8), cut: true })
+  })
+
+  it('cuts bubbles past 800 characters', () => {
+    expect(cutForDisplay('a'.repeat(800), BUBBLE_LIMITS).cut).toBe(false)
+    expect(cutForDisplay('a'.repeat(801), BUBBLE_LIMITS)).toEqual({ text: 'a'.repeat(800), cut: true })
+  })
+
+  it('cuts short texts past 3 lines', () => {
+    expect(cutForDisplay(lines(3), SHORT_LIMITS).cut).toBe(false)
+    expect(cutForDisplay(lines(4), SHORT_LIMITS)).toEqual({ text: lines(3), cut: true })
+  })
+})
+
+describe('summarizeArguments', () => {
+  it('takes the first known key in the fixed order', () => {
+    expect(summarizeArguments({ path: 'a.rs', command: 'ls' })?.text).toBe('ls')
+    expect(summarizeArguments({ query: 'q', filePath: 'f.rs' })?.text).toBe('f.rs')
+    expect(summarizeArguments({ description: 'd', url: 'http://x' })?.text).toBe('http://x')
+  })
+
+  it('returns null with no known key or non-object arguments', () => {
+    expect(summarizeArguments({ foo: 'bar' })).toBeNull()
+    expect(summarizeArguments({ command: 3 })).toBeNull()
+    expect(summarizeArguments(null)).toBeNull()
+  })
+
+  it('puts the value on one line and truncates with an ellipsis, keeping the full text', () => {
+    const result = summarizeArguments({ command: 'echo\n' + 'a'.repeat(20) }, 10)
+
+    expect(result).toEqual({ text: 'echo aaaa…', full: 'echo ' + 'a'.repeat(20) })
+  })
+})
+
+describe('labels', () => {
+  const main = agent({ id: 'main' })
+  const sub = agent({ id: 'sub', parent_id: 'main', description: 'Explore auth' })
+
+  it('labels the main agent', () => {
+    expect(promptLabel(null)).toBe('Prompt · user')
+    expect(replyLabel(main)).toBe('Reply · main agent')
+  })
+
+  it('labels a subagent with its parent and itself', () => {
+    expect(promptLabel(agent({ id: 'main', description: 'Lead' }))).toBe('Prompt · from Lead')
+    expect(replyLabel(sub)).toBe('Reply · Explore auth')
   })
 })

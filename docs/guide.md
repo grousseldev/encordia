@@ -1585,8 +1585,13 @@ neither tabs, Repository, Terminals, Templates nor Workflows. `/sessions` is the
 session. A session page shows the Agent graph and a detail panel with the
 selected agent's model, tokens, cost, and its Timeline — every Prompt,
 Reply, thinking block, Tool call (with arguments and result) and
-compaction summary, in session order, Prompts and Replies rendered as
-Markdown (GitHub flavour; raw HTML is shown as text) — links back to its
+compaction summary, in session order, laid out as a chat view: Prompts
+(right) and Replies (left) are bubbles rendered as Markdown (GitHub
+flavour; raw HTML is shown as text), labelled by main agent or Subagent and
+cut at 8 lines or 800 characters with "Show all" / "Show less"; thinking is
+shown open in a lighter style; a Tool call is one line with a key argument
+summary, expanded on click to its arguments and result; a compaction
+summary sits under a separator — links back to its
 project, and a "Resume" button. Its **Diff** tab shows the changes of the
 session's whole git working tree as they are now, against the Default
 branch or `HEAD`: the tracked files first (the header counts these only),
