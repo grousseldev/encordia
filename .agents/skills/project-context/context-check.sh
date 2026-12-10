@@ -49,7 +49,7 @@ for f in "$ENTRIES_DIR"/*.md; do
         if (k !~ /^(change|decision|adr|release|incident|milestone)$/) print file ":" NR ": kind must be change, decision, adr, release, incident or milestone" }
       else if ($0 ~ /^refs:/) { r = $0; sub(/^refs:[ ]*/, "", r); hasrefs = 1
         if (r !~ /^\[.*[^ ].*\]$/) print file ":" NR ": refs must be a non-empty [list]" }
-      else if ($0 ~ /^(areas|milestone):/) { }
+      else if ($0 ~ /^(areas|milestone|author):/) { }
       else if ($0 ~ /^[a-z_]+:/) { kk = $0; sub(/:.*/, "", kk); print file ":" NR ": unknown front matter key " kk }
       next
     }

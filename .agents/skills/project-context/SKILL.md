@@ -85,13 +85,32 @@ Rules:
   Never edit `state.md` when writing an entry: it is regenerated.
 - Front matter: `date`, `kind`, `refs` (non-empty list: `PR#123`, `issue#45`,
   `ADR-0007`, `v1.2.0`, a commit `abc1234`), optional `areas` (a few stable
-  words: module or domain names, reused from earlier entries) and
-  `milestone`. When the PR number is not known yet, ref the issue the PR
+  words: module or domain names, reused from earlier entries), `milestone`
+  and `author` (see below). When the PR number is not known yet, ref the issue the PR
   closes: `context-pending.sh` counts the PR as covered.
-- Body: a first line saying what changed for a user or a developer, then
-  `**Why**:` (required for `change`, `decision`, `adr`, `incident`) and, when
-  there is one, `**Watch out**:` (a trap, a limit, a follow-up). Keep these
-  labels in English; the text follows the language given in
+- `author`: who made the change, only when the information is available;
+  omit the key otherwise, never guess. Take it from the source of the
+  event: the PR or MR author (`gh pr view <n> --json author --jq .author.login`,
+  `glab mr view <n>`), the issue author for a decision, the tagger or
+  releaser for a release, `git log -1 --format=%an <commit>` for a commit,
+  `git config user.name` for work done now on this machine. Write the
+  login or name as the tracker shows it (`@login` on GitHub or GitLab,
+  otherwise the git name). Several authors: a list (`author: [@alice, @bob]`).
+  A bot (dependabot, a release bot) is an author too when it is the only
+  one. Never put an email address.
+- Body, in this order, separated by blank lines (the UI shows the first line
+  as the entry's title and renders the rest as Markdown):
+  1. A title line: very short (about 8 words or fewer), no final period, no
+     `#`, saying what changed. It is the first non-empty line, alone on it,
+     and holds no ref (no PR, issue, ADR or commit, linked or not): refs go
+     in the rest of the body.
+  2. A description paragraph: the change in full, for a user or a developer.
+  3. `**Why**:` on its own paragraph (required for `change`, `decision`,
+     `adr`, `incident`).
+  4. When there is one, `**Watch out**:` on its own paragraph (a trap, a
+     limit, a follow-up).
+
+  Keep the two labels in English; the text follows the language given in
   `$ctx/README.md`.
 - Under 40 lines, usually under 10. Link, never copy: the diff, the ADR and
   the issue hold the detail.
@@ -110,14 +129,14 @@ Run when asked to refresh, catch up or backfill, or by the
    merged PRs with no entry (with `gh` or `glab`; with no CLI, or when the
    CLI fails, it says they are unavailable, and you read `git log` and the
    tracker by hand) and says whether `state.md` is behind.
-2. For each missing PR: `gh pr view <n> --json title,body,mergedAt,closingIssuesReferences,files`
+2. For each missing PR: `gh pr view <n> --json title,body,author,mergedAt,closingIssuesReferences,files`
    (with `glab`: `glab mr view <n> --output json` and
    `glab api "projects/:id/merge_requests/<n>/closes_issues"`) and its
    linked issue when the body is thin. Write one entry (dated the
    merge day, `refs` with `PR#<n>` and its issues; `PR#<n>` for a merge
-   request too), or, when it is trivial, a line in `$ctx/skipped.md`
-   (never an empty entry). Several small PRs of one piece of work can
-   share one entry listing all of them.
+   request too; `author` from the PR's `author` field), or, when it is
+   trivial, a line in `$ctx/skipped.md` (never an empty entry). Several
+   small PRs of one piece of work can share one entry listing all of them.
 3. Regenerate `$ctx/state.md` from the entries, the ADRs (titles and
    status) and the roadmap when the repository has one. Keep the front
    matter `generated: <now>` as an RFC 3339 UTC timestamp
@@ -125,7 +144,8 @@ Run when asked to refresh, catch up or backfill, or by the
    directly these sections, in this order, with no text in between:
    - `## Focus`: the current goal or milestone, in 2 to 5 lines.
    - `## Recent changes`: the last 10 to 15 meaningful entries, one line
-     each (`- 2026-12-08 [title](entries/<file>) ([PR#531](<base>/pull/531))`).
+     each (`- 2026-12-08 [title](entries/<file>) ([PR#531](<base>/pull/531)) @alice`),
+      the author at the end when the entry has one.
    - `## Decisions in force`: the decisions and ADRs that shape current work,
      one line each with their ref. Drop the superseded ones.
    - `## Watch out`: the `**Watch out**` lines still true today (check the

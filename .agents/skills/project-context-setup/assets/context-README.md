@@ -26,12 +26,21 @@ kind: change          # change | decision | adr | release | incident | milestone
 refs: [PR#531, issue#522, ADR-0056]
 areas: [terminals, copilot]   # optional
 milestone: 12b                # optional
+author: "@alice"              # optional: omitted when unknown, never guessed
 ---
-Copilot CLI sessions can be launched and resumed from a Terminal.
+Launch and resume Copilot CLI from a Terminal
+
+A Copilot CLI session can now be started and resumed from a Terminal tab, like
+the other Sources, and shows up in the project's session list.
 
 **Why**: Copilot has no runtime state file, so the session id is chosen up front.
+
 **Watch out**: a session opened by `/new`, `/fork` or `/resume` is not followed.
 ```
 
+- The body has four parts, each separated by a blank line: a very short title
+  line (first non-empty line, no `#`, no final period, no ref: the UI shows it as the
+  entry's title), a fuller description, `**Why**:` and `**Watch out**:`, each
+  on its own paragraph.
 - `**Why**:` is required for `change`, `decision`, `adr` and `incident`.
 - Under 40 lines, usually under 10.
