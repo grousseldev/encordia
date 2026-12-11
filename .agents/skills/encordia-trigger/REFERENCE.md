@@ -55,7 +55,7 @@ NEVER:
 | Kind | Markers added |
 |---|---|
 | `cron` | `{{scheduled-at}}` (`YYYY-MM-DD HH:MM`, local time) |
-| `workflow_end` | `{{workflow-id}}`, `{{workflow-name}}`, `{{workflow-status}}`, `{{deliverable-<step>}}` for each step of the watched template (empty text when the step has no deliverable; a blank input is refused at launch) |
+| `workflow_end` | `{{workflow-id}}`, `{{workflow-name}}`, `{{workflow-status}}`, `{{deliverable-<step>}}` for each step of the watched template (empty text when the step has no deliverable or is not `done`; a blank input is refused at launch) |
 | `command`, edge mode | `{{stdout}}`, `{{exit-code}}` |
 | `command`, structured mode | each id of `values` |
 | `agent` | each id of `values` |

@@ -2377,7 +2377,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (the Workflow is of the watched template, its status is listed and it ended
   strictly after the Arming: the Baseline of this kind; key and Subject are
   its id; values `workflow-id`, `workflow-name`, `workflow-status` and
-  `deliverable-<step>` of each step, `""` for a step with none);
+  `deliverable-<step>` of each step, `""` for a step with none or that is not
+  `done`, as `triggers::ended_workflow` hands on only the deliverables of `done`
+  steps);
   `firing::unconsumed` drops the keys already consumed (so a Workflow that
   fails, is retried and ends `done` has one key); and `firing::decide` (ticket
   #395, ADR 0043) takes those remaining Occurrences, the trigger's pending
@@ -2408,7 +2410,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   the next refusal is recorded again); for a `cron` or `workflow_end` trigger
   the Firing has `lapsed` set, "lost", as its sensor never gives that
   Occurrence again, for a `command` or `agent` one it does not (a blank input,
-  such as `{{deliverable-<step>}}` of a step with no deliverable, is a
+  such as `{{deliverable-<step>}}` of a step with no deliverable or that is not `done`, is a
   refusal). `Triggers::start` takes the writer's sender. While the Trigger
   pause is on, or the trigger needs review, a check launches nothing and the
   pending Occurrences stay pending (ticket #397): the Workflow end that would

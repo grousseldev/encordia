@@ -203,7 +203,7 @@ inputs:
   spec-issue: "{{deliverable-spec}}"  # livrable de l'étape « spec » : numéro et lien de l'issue
 ```
 
-Valeurs fournies par le genre `workflow_end` : `{{key}}` (l'id du Workflow terminé), `{{workflow-id}}`, `{{workflow-name}}`, `{{workflow-status}}` et `{{deliverable-<étape>}}` pour chaque étape du template observé. La validation vérifie que `<étape>` existe dans `feature-spec`, et refuse tout cycle template → template, `feature-impl` → `feature-spec` compris.
+Valeurs fournies par le genre `workflow_end` : `{{key}}` (l'id du Workflow terminé), `{{workflow-id}}`, `{{workflow-name}}`, `{{workflow-status}}` et `{{deliverable-<étape>}}` pour chaque étape du template observé (vide pour une étape sans livrable ou qui n'est pas `done` : le livrable d'une étape échouée n'est jamais transmis). La validation vérifie que `<étape>` existe dans `feature-spec`, et refuse tout cycle template → template, `feature-impl` → `feature-spec` compris.
 
 ### Séquence
 
