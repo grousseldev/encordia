@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 
+use regex::Regex;
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_saphyr::{MessageFormatter, Spanned, UserMessageFormatter};
@@ -71,10 +72,38 @@ pub struct Step {
     pub input: Option<String>,
     pub prompt: String,
     pub deliverable: Option<String>,
+    /// A regular expression the whole deliverable must match (`^` anchors
+    /// it on the start), `null` when the step states none.
+    pub deliverable_format: Option<String>,
     pub permissions: Permissions,
     /// The steps whose deliverables this step receives: the listed ones,
     /// or the direct `needs` when the template says nothing.
     pub deliverables_from: Vec<String>,
+}
+
+impl Step {
+    /// `Err` with the failure reason when the step states a
+    /// `deliverable_format` that `deliverable` does not match: it names the
+    /// rule and the start of the deliverable.
+    pub fn check_deliverable_format(&self, deliverable: &str) -> Result<(), String> {
+        let Some(pattern) = &self.deliverable_format else {
+            return Ok(());
+        };
+        // The template was validated, so the pattern compiles.
+        match Regex::new(pattern) {
+            Ok(rule) if !rule.is_match(deliverable) => {}
+            _ => return Ok(()),
+        }
+        let start: String = deliverable.chars().take(80).collect();
+        let ellipsis = if deliverable.chars().count() > 80 {
+            "…"
+        } else {
+            ""
+        };
+        Err(format!(
+            "deliverable does not match deliverable_format {pattern:?}: starts with {start:?}{ellipsis}"
+        ))
+    }
 }
 
 /// The Source a step runs on, named like the CLI's `--source`. Its own
@@ -171,7 +200,7 @@ pub struct TemplateWarning {
 
 const TOP_LEVEL_KEYS: [&str; 4] = ["version", "description", "inputs", "steps"];
 const INPUT_KEYS: [&str; 2] = ["id", "question"];
-const STEP_KEYS: [&str; 15] = [
+const STEP_KEYS: [&str; 16] = [
     "id",
     "source",
     "model",
@@ -185,6 +214,7 @@ const STEP_KEYS: [&str; 15] = [
     "for_each",
     "parallel",
     "deliverable",
+    "deliverable_format",
     "permissions",
     "deliverables_from",
 ];
@@ -869,6 +899,7 @@ impl Checker {
             );
         }
         let deliverable = self.optional_text(entries, "deliverable", &scope);
+        let deliverable_format = self.deliverable_format(entries, &scope);
         let permissions = self.choice(
             entries,
             "permissions",
@@ -935,6 +966,7 @@ impl Checker {
             input,
             prompt,
             deliverable,
+            deliverable_format,
             permissions,
             deliverables_from,
         ) {
@@ -952,6 +984,7 @@ impl Checker {
                 Some(input),
                 Some(prompt),
                 Some(deliverable),
+                Some(deliverable_format),
                 Some(permissions),
                 Some(deliverables_from),
             ) => {
@@ -984,6 +1017,7 @@ impl Checker {
                     input,
                     prompt,
                     deliverable,
+                    deliverable_format,
                     permissions,
                 };
                 let refs = Refs {
@@ -1088,6 +1122,31 @@ impl Checker {
                         "{}: {key:?} must be a string, found {}",
                         scope.label,
                         describe_as_text(&entry.value.value)
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    /// The `deliverable_format` key: a text that compiles as a regular
+    /// expression. `Some(None)` when absent.
+    fn deliverable_format(&mut self, entries: &[Entry], scope: &Scope) -> Option<Option<String>> {
+        let format = self.optional_text(entries, "deliverable_format", scope)?;
+        let Some(pattern) = &format else {
+            return Some(None);
+        };
+        match Regex::new(pattern) {
+            Ok(_) => Some(format),
+            Err(err) => {
+                let line =
+                    find(entries, "deliverable_format").and_then(|e| line_of(&e.value.referenced));
+                let reason = err.to_string().replace('\n', " ");
+                self.error(
+                    line,
+                    format!(
+                        "{}: \"deliverable_format\" is not a valid regular expression: {reason}",
+                        scope.label
                     ),
                 );
                 None
@@ -1561,6 +1620,40 @@ mod tests {
     }
 
     #[test]
+    fn a_deliverable_format_that_is_not_a_regular_expression_is_rejected_naming_the_step() {
+        let text = template_of(&[step("a", "deliverable_format: '^Statut (OK'")]);
+
+        let errors = messages(&errors_of(&text));
+
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0]
+                .contains("step \"a\": \"deliverable_format\" is not a valid regular expression"),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn a_valid_deliverable_format_is_kept_and_checks_the_start_of_the_deliverable() {
+        let text = template_of(&[step("a", "deliverable_format: '^Statut : OK'")]);
+        let template = check(&text, &HashSet::new()).unwrap();
+        let step = &template.steps[0];
+
+        assert_eq!(step.deliverable_format.as_deref(), Some("^Statut : OK"));
+        assert_eq!(
+            step.check_deliverable_format("Statut : OK — done\n## Rest"),
+            Ok(())
+        );
+        let reason = step
+            .check_deliverable_format("Statut : BLOQUÉ — no")
+            .unwrap_err();
+        assert!(
+            reason.contains("^Statut : OK") && reason.contains("Statut : BLOQUÉ"),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn several_cycles_are_reported_separately_each_at_its_first_step_in_template_order() {
         // b -> c -> b, then a -> a (a needs itself), then d -> e -> f -> d.
         let text = template_of(&[
@@ -1732,6 +1825,7 @@ steps:
                 input: None,
                 prompt: "Do it.".to_string(),
                 deliverable: None,
+                deliverable_format: None,
                 permissions: Permissions::Default,
                 deliverables_from: Vec::new(),
             }]

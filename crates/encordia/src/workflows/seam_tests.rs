@@ -2965,6 +2965,42 @@ async fn a_refused_gate_whose_resume_fails_fails_the_step_and_leaves_its_depende
 }
 
 #[tokio::test]
+async fn a_deliverable_that_matches_its_format_is_handed_on_and_one_that_does_not_fails_the_step() {
+    for source in ["omp", "claude-code", "opencode"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with("good", source, "do good", "deliverable_format: '^args:'"),
+                step_with("after-good", "omp", "do it", "needs: [good]"),
+                step_with(
+                    "bad",
+                    source,
+                    "do bad",
+                    "deliverable_format: '^Statut : OK'",
+                ),
+                step_with("after-bad", "omp", "do it", "needs: [bad]"),
+            ])
+            .await;
+
+        let detail = setup.finished(id).await;
+
+        assert_eq!(detail["status"], "failed", "{source}: {detail:#}");
+        assert_eq!(row(&detail, "good")["status"], "done", "{source}");
+        assert!(deliverable(&detail, "good").starts_with("args:"));
+        assert_eq!(row(&detail, "after-good")["status"], "done", "{source}");
+        let bad = row(&detail, "bad");
+        assert_eq!(bad["status"], "failed", "{source}");
+        let reason = bad["failure"].as_str().unwrap();
+        assert!(
+            reason.contains("^Statut : OK") && reason.contains("args:"),
+            "{source}: {reason}"
+        );
+        assert_eq!(bad["deliverable"], Value::Null, "{source}");
+        assert_eq!(row(&detail, "after-bad")["status"], "pending", "{source}");
+    }
+}
+
+#[tokio::test]
 async fn a_refused_gate_whose_resume_adds_no_marked_reply_fails_the_step_instead_of_asking_again() {
     for source in ["omp", "claude-code", "opencode"] {
         // No Reply at all, or a Reply that gives no deliverable.

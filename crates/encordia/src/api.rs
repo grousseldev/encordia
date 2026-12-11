@@ -9362,6 +9362,7 @@ mod tests {
                         "id": "one", "source": "omp", "model": "m1", "effort": "low",
                         "interactive": false, "gate": true, "skills": [], "needs": [],
                         "for_each": null, "parallel": false, "input": null, "prompt": "Do it.", "deliverable": null,
+            "deliverable_format": null,
                         "permissions": "default", "deliverables_from": [],
                     },
                     {
@@ -9369,7 +9370,8 @@ mod tests {
                         "interactive": true, "gate": false, "skills": ["grilling"],
                         "needs": ["one"], "for_each": "one", "parallel": false, "input": "The thing to do",
                         "prompt": "Do more.",
-                        "deliverable": "Done.", "permissions": "all",
+                        "deliverable": "Done.",
+            "deliverable_format": null, "permissions": "all",
                         "deliverables_from": [],
                     },
                 ],
@@ -9431,7 +9433,7 @@ mod tests {
                     "id": "last", "source": "omp", "model": "m", "effort": "low",
                     "interactive": false, "gate": false, "skills": [], "needs": [],
                     "for_each": null, "parallel": false, "input": null, "prompt": "Last.",
-                    "deliverable": null, "permissions": "default", "deliverables_from": [],
+                    "deliverable": null, "deliverable_format": null, "permissions": "default", "deliverables_from": [],
                 }],
             })
         );

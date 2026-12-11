@@ -1474,6 +1474,7 @@ fn step(source: StepSource, permissions: Permissions) -> Step {
         input: None,
         prompt: "unused: the prompt is a launch argument".to_string(),
         deliverable: None,
+        deliverable_format: None,
         permissions,
         deliverables_from: Vec::new(),
     }

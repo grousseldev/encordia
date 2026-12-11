@@ -174,6 +174,7 @@ impl Trigger {
             input: None,
             prompt: prompt.clone(),
             deliverable: None,
+            deliverable_format: None,
             permissions: *permissions,
             deliverables_from: Vec::new(),
         })

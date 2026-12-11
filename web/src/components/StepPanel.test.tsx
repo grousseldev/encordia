@@ -17,6 +17,7 @@ const step: Step = {
   input: null,
   prompt: 'Line one\n<script>alert("prompt")</script>',
   deliverable: '<b>bold</b> list',
+  deliverable_format: null,
   permissions: 'default',
   deliverables_from: ['tickets', 'branch'],
 }
