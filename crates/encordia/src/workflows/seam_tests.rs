@@ -15262,6 +15262,27 @@ impl Setup {
 }
 
 #[tokio::test]
+async fn the_format_of_a_repeated_step_applies_to_each_item_and_a_mismatching_item_fails() {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+
+    let id = setup
+        .run_items_only("omp", &block, "deliverable_format: '## Item t1'")
+        .await;
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    assert_eq!(item_row(&detail, "implement", "t1")["status"], "done");
+    let t2 = item_row(&detail, "implement", "t2");
+    assert_eq!(t2["status"], "failed", "{detail:#}");
+    let reason = t2["failure"].as_str().unwrap();
+    assert!(
+        reason.contains("deliverable_format") && reason.contains("## Item t1"),
+        "{reason}"
+    );
+}
+
+#[tokio::test]
 async fn each_item_of_a_repeated_step_has_a_live_then_frozen_diff_on_its_own_base() {
     let setup = Setup::faked().await;
     setup.git_init();
@@ -23859,25 +23880,4 @@ impl Setup {
             .trim()
             .to_string()
     }
-}
-
-#[tokio::test]
-async fn the_format_of_a_repeated_step_applies_to_each_item_and_a_mismatching_item_fails() {
-    let setup = Setup::faked().await;
-    let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
-
-    let id = setup
-        .run_items_only("omp", &block, "deliverable_format: '## Item t1'")
-        .await;
-    let detail = setup.finished(id).await;
-
-    assert_eq!(detail["status"], "failed", "{detail:#}");
-    assert_eq!(item_row(&detail, "implement", "t1")["status"], "done");
-    let t2 = item_row(&detail, "implement", "t2");
-    assert_eq!(t2["status"], "failed", "{detail:#}");
-    let reason = t2["failure"].as_str().unwrap();
-    assert!(
-        reason.contains("deliverable_format") && reason.contains("## Item t1"),
-        "{reason}"
-    );
 }
