@@ -15263,23 +15263,65 @@ impl Setup {
 
 #[tokio::test]
 async fn the_format_of_a_repeated_step_applies_to_each_item_and_a_mismatching_item_fails() {
-    let setup = Setup::faked().await;
-    let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+    for source in ["omp", "claude-code", "opencode"] {
+        let setup = Setup::faked().await;
+        let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
 
-    let id = setup
-        .run_items_only("omp", &block, "deliverable_format: '## Item t1'")
-        .await;
-    let detail = setup.finished(id).await;
+        let id = setup
+            .run_items_only(source, &block, "deliverable_format: '## Item t1'")
+            .await;
+        let detail = setup.finished(id).await;
 
-    assert_eq!(detail["status"], "failed", "{detail:#}");
-    assert_eq!(item_row(&detail, "implement", "t1")["status"], "done");
-    let t2 = item_row(&detail, "implement", "t2");
-    assert_eq!(t2["status"], "failed", "{detail:#}");
-    let reason = t2["failure"].as_str().unwrap();
-    assert!(
-        reason.contains("deliverable_format") && reason.contains("## Item t1"),
-        "{reason}"
-    );
+        assert_eq!(detail["status"], "failed", "{source}: {detail:#}");
+        assert_eq!(item_row(&detail, "implement", "t1")["status"], "done");
+        let t2 = item_row(&detail, "implement", "t2");
+        assert_eq!(t2["status"], "failed", "{source}: {detail:#}");
+        let reason = t2["failure"].as_str().unwrap();
+        assert!(
+            reason.contains("deliverable_format") && reason.contains("## Item t1"),
+            "{source}: {reason}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn step_done_on_an_interactive_item_whose_deliverable_does_not_match_the_format_answers_409_and_ends_with_a_matching_one()
+ {
+    for source in ["omp", "claude-code", "opencode"] {
+        let setup = Setup::faked().await;
+        let block = items_block(&[("t1", &[], "do t1")]);
+        let id = setup
+            .run_interactive_items(source, &block, "deliverable_format: '^Statut : OK'")
+            .await;
+        let detail = setup.waiting_on_item(id, "t1").await;
+        let terminal_id = item_terminal_id(&detail, "implement", "t1");
+
+        setup.type_line(&terminal_id, "reply_marked just chatting");
+        setup.session_file_holds("just chatting").await;
+        let (status, body) = setup.done_item(id, "implement", "t1").await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{source}: {body}");
+        assert!(
+            body.contains("^Statut : OK") && body.contains("just chatting"),
+            "{source}: {body}"
+        );
+        let still = setup.detail(id).await;
+        let t1 = item_row(&still, "implement", "t1");
+        assert_eq!(t1["status"], "waiting", "{source}: {still:#}");
+        assert_eq!(t1["terminal"]["id"], terminal_id.as_str(), "{source}");
+        assert_eq!(row(&still, "review")["status"], "pending", "{source}");
+
+        setup
+            .say_and_end(id, "t1", &terminal_id, "Statut : OK — t1")
+            .await;
+        let detail = setup.finished(id).await;
+        assert_eq!(detail["status"], "done", "{source}: {detail:#}");
+        assert_eq!(
+            item_row(&detail, "implement", "t1")["deliverable"],
+            "Statut : OK — t1",
+            "{source}"
+        );
+    }
 }
 
 #[tokio::test]
