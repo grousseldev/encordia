@@ -65,8 +65,9 @@ pub struct TriggerFile {
     /// The validation's errors; empty for a valid trigger.
     pub errors: Vec<TemplateError>,
     /// In order: the trigger file, the launched template, then the
-    /// `SKILL.md` of each skill of its steps (once each), each with its path
-    /// relative to the repository. A text that cannot be read is left out
+    /// `SKILL.md` of each skill of its steps (once each) followed by the other
+    /// text files of its directory in path order (`skill-file`), each with its
+    /// path relative to the repository. A text that cannot be read is left out
     /// and is an error.
     pub texts: Vec<ArmingText>,
 }
@@ -175,6 +176,67 @@ fn script_texts(repo: &Path, run: &[String]) -> Vec<ArmingText> {
     texts
 }
 
+/// The other text files found recursively under the skill directory `dir`
+/// (relative to the repository), in path order, as `skill-file` texts. A file
+/// or link resolving outside the repository and a file that is not text are
+/// left out, like for `script_texts`; the `SKILL.md` is read apart.
+fn skill_file_texts(repo: &Path, dir: &Path) -> Vec<ArmingText> {
+    let Ok(root) = fs::canonicalize(repo) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut visited: Vec<PathBuf> = Vec::new();
+    collect_files(&root, &repo.join(dir), &mut visited, &mut files);
+    let mut texts: Vec<ArmingText> = Vec::new();
+    let skill_md = fs::canonicalize(repo.join(dir).join("SKILL.md")).ok();
+    for real in files {
+        if skill_md.as_ref() == Some(&real) {
+            continue;
+        }
+        let Ok(relative) = real.strip_prefix(&root) else {
+            continue;
+        };
+        let Ok(text) = fs::read_to_string(&real) else {
+            continue;
+        };
+        texts.push(ArmingText {
+            role: "skill-file".to_string(),
+            path: relative.to_string_lossy().into_owned(),
+            text,
+        });
+    }
+    texts.sort_by(|a, b| a.path.cmp(&b.path));
+    texts.dedup_by(|a, b| a.path == b.path);
+    texts
+}
+
+/// The canonical paths of the files under `dir` that stay inside `root`.
+fn collect_files(root: &Path, dir: &Path, visited: &mut Vec<PathBuf>, files: &mut Vec<PathBuf>) {
+    let Ok(real_dir) = fs::canonicalize(dir) else {
+        return;
+    };
+    if !real_dir.starts_with(root) || visited.contains(&real_dir) {
+        return;
+    }
+    visited.push(real_dir.clone());
+    let Ok(entries) = fs::read_dir(&real_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(real) = fs::canonicalize(entry.path()) else {
+            continue;
+        };
+        if !real.starts_with(root) {
+            continue;
+        }
+        if real.is_dir() {
+            collect_files(root, &real, visited, files);
+        } else if real.is_file() {
+            files.push(real);
+        }
+    }
+}
+
 /// The texts of the template `name` and of the skills of its steps, as the
 /// Arming of a trigger that launches it accepts them, and one error for each
 /// `SKILL.md` that is there and cannot be read. Nothing for a template that
@@ -226,11 +288,20 @@ fn read_skill(
         return;
     }
     match fs::read_to_string(repo.join(path)) {
-        Ok(text) => texts.push(ArmingText {
-            role: "skill".to_string(),
-            path: path.to_string(),
-            text,
-        }),
+        Ok(text) => {
+            texts.push(ArmingText {
+                role: "skill".to_string(),
+                path: path.to_string(),
+                text,
+            });
+            if let Some(dir) = Path::new(path).parent() {
+                for file in skill_file_texts(repo, dir) {
+                    if !texts.iter().any(|known| known.path == file.path) {
+                        texts.push(file);
+                    }
+                }
+            }
+        }
         Err(err) => unreadable.push(TemplateError {
             line: None,
             message: format!("cannot read {path}: {err}"),
