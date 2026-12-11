@@ -22422,11 +22422,15 @@ async fn a_command_check_that_finds_nothing_is_the_last_check_at_the_clocks_date
     assert!(!arming.check_in_progress);
 
     // The next one announces its start and its end.
-    let mut changes = setup.state.trigger_changes.subscribe();
+    let mut changes = setup.quiet_trigger_changes().await;
     let second = advance_clock(&seconds, 1);
     next_change_of(&mut changes, "tests-red").await;
     next_change_of(&mut changes, "tests-red").await;
-    let arming = setup.arming_of("tests-red");
+    let arming = setup
+        .arming_when("tests-red", "the second check to end", |arming| {
+            arming.last_check == Some(found_check(second, 0))
+        })
+        .await;
     assert_eq!(arming.last_check, Some(found_check(second, 0)));
     assert!(!arming.check_in_progress);
     assert_eq!(setup.runs(&files, 2).await, 2);
