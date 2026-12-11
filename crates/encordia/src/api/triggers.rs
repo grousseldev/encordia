@@ -9,7 +9,7 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Local, Utc};
@@ -191,6 +191,21 @@ struct TriggerText {
     current: Option<String>,
     armed: Option<String>,
     diff: Option<FileDiff>,
+    /// The text is only referred to (`current`, `armed` and `diff` are
+    /// `None`) because the Arming texts passed [`TEXTS_SIZE_LIMIT`]; its
+    /// content comes from `GET .../triggers/{name}/text?path=`.
+    content_omitted: bool,
+}
+
+/// What the texts of an Arming may total in a [`TriggerDetail`] (ADR 0042
+/// counts on under 100 KB). Past it, the `skill-file` texts are only referred
+/// to; the fingerprint still covers their whole content.
+const TEXTS_SIZE_LIMIT: usize = 100_000;
+
+/// Query of `GET /api/projects/{project_id}/triggers/{name}/text`.
+#[derive(Debug, Deserialize)]
+pub(super) struct TextQuery {
+    path: String,
 }
 
 /// A Workflow end the trigger produced no Occurrence for, because the Trigger
@@ -461,7 +476,8 @@ impl Entry {
         self.file.as_ref().map_or(&[], |file| file.texts.as_slice())
     }
 
-    fn detail(&self, checks: CheckSessions) -> TriggerDetail {
+    /// Every text with its content and diff, the size limit not applied.
+    fn full_texts(&self) -> Vec<TriggerText> {
         let current = self.current_texts();
         let armed = self
             .live_arming()
@@ -480,6 +496,7 @@ impl Entry {
                     before.map(|old| old.text.as_str()),
                     Some(&text.text),
                 ),
+                content_omitted: false,
             });
         }
         for old in armed
@@ -492,8 +509,43 @@ impl Entry {
                 current: None,
                 armed: Some(old.text.clone()),
                 diff: line_diff(&old.path, Some(&old.text), None),
+                content_omitted: false,
             });
         }
+        texts
+    }
+
+    /// The texts of the dialog: in order, a `skill-file` text that would
+    /// take the total past [`TEXTS_SIZE_LIMIT`] is only referred to.
+    fn limited_texts(&self) -> Vec<TriggerText> {
+        let mut total = 0;
+        let mut texts = Vec::new();
+        for text in self.full_texts() {
+            let size = text
+                .current
+                .as_ref()
+                .or(text.armed.as_ref())
+                .map_or(0, String::len);
+            if text.role == "skill-file" && total + size > TEXTS_SIZE_LIMIT {
+                texts.push(TriggerText {
+                    role: text.role,
+                    path: text.path,
+                    current: None,
+                    armed: None,
+                    diff: None,
+                    content_omitted: true,
+                });
+            } else {
+                total += size;
+                texts.push(text);
+            }
+        }
+        texts
+    }
+
+    fn detail(&self, checks: CheckSessions) -> TriggerDetail {
+        let current = self.current_texts();
+        let texts = self.limited_texts();
         TriggerDetail {
             row: self.row(),
             texts,
@@ -711,6 +763,31 @@ pub(super) async fn trigger_detail(
             Err(response) => *response,
         },
         None => *not_found("unknown trigger"),
+    }
+}
+
+/// `GET /api/projects/{project_id}/triggers/{name}/text?path=<path>`: the
+/// [`TriggerText`] of one text of the trigger with its content, even one the
+/// detail only refers to; `404` for an unknown project, trigger or path. The
+/// path is only compared to the listed paths, never joined to a path.
+pub(super) async fn trigger_text(
+    State(state): State<AppState>,
+    Path((project_segment, name)): Path<(String, String)>,
+    Query(query): Query<TextQuery>,
+) -> Response {
+    let view = match read_view(&state, &project_segment).await {
+        Ok(view) => view,
+        Err(response) => return *response,
+    };
+    let text = view.entry(&name).and_then(|entry| {
+        entry
+            .full_texts()
+            .into_iter()
+            .find(|t| t.path == query.path)
+    });
+    match text {
+        Some(text) => Json(text).into_response(),
+        None => *not_found("unknown text"),
     }
 }
 

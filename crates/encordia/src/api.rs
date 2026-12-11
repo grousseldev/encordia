@@ -170,6 +170,10 @@ pub fn router(state: AppState) -> Router {
             get(triggers::trigger_detail),
         )
         .route(
+            "/api/projects/{project_id}/triggers/{name}/text",
+            get(triggers::trigger_text),
+        )
+        .route(
             "/api/projects/{project_id}/triggers/{name}/arm",
             post(triggers::arm_trigger),
         )
@@ -10171,6 +10175,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn skill_files_past_the_size_limit_are_sent_by_reference_and_loaded_one_by_one() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        let skill_dir = repo.join(".agents/skills/grilling");
+        let big = "x".repeat(60_000) + "\n";
+        std::fs::write(skill_dir.join("a.md"), &big).unwrap();
+        std::fs::write(skill_dir.join("b.sh"), &big).unwrap();
+        let uri = format!("/api/projects/{id}/triggers/nightly");
+        let text_of = |detail: &Value, path: &str| -> Value {
+            detail["texts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["path"] == path)
+                .unwrap()
+                .clone()
+        };
+
+        let (_, detail) = request(&router, &uri).await;
+        let a = text_of(&detail, ".agents/skills/grilling/a.md");
+        let b = text_of(&detail, ".agents/skills/grilling/b.sh");
+        assert_eq!(a["content_omitted"], false);
+        assert!(a["current"].is_string());
+        assert_eq!(b["role"], "skill-file");
+        assert_eq!(b["content_omitted"], true);
+        assert!(b["current"].is_null() && b["armed"].is_null() && b["diff"].is_null());
+        let essential = text_of(&detail, ".agents/skills/grilling/SKILL.md");
+        assert_eq!(essential["content_omitted"], false);
+
+        let (status, armed) = arm_at_root(&router, id, "nightly", &repo).await;
+        assert_eq!(status, StatusCode::OK, "{armed}");
+        let armed: Value = serde_json::from_str(&armed).unwrap();
+        let b = text_of(&armed, ".agents/skills/grilling/b.sh");
+        assert_eq!(b["content_omitted"], true);
+        assert_eq!(state_of(&router, id, "nightly").await, "armed");
+
+        std::fs::write(skill_dir.join("b.sh"), "x\n").unwrap();
+        assert_eq!(state_of(&router, id, "nightly").await, "needs_review");
+        std::fs::write(skill_dir.join("b.sh"), &big).unwrap();
+        assert_eq!(state_of(&router, id, "nightly").await, "armed");
+
+        let (status, loaded) = request(
+            &router,
+            &format!("{uri}/text?path=.agents/skills/grilling/b.sh"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{loaded}");
+        assert_eq!(loaded["current"], big);
+        assert_eq!(loaded["armed"], big);
+        assert_eq!(loaded["content_omitted"], false);
+        let (status, _) = request(&router, &format!("{uri}/text?path=nope.md")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
     async fn the_skill_files_of_an_agent_trigger_are_armed_once_even_when_a_step_shares_the_skill()
     {
         const WATCH: &str = "version: 1\ndescription: Watch\nwhen:\n  agent:\n    every: 30m\n    source: opencode\n    model: anthropic/m1\n    effort: low\n    skills: [tidy, grilling]\n    values: [pr]\n    prompt: List them.\ntemplate: deps\n";
@@ -15875,7 +15934,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 46] = [
+    const API_ROUTES: [(&str, &str); 47] = [
         ("GET", "/api/subscriptions"),
         // An unknown Source: the request ends at the `404`, it writes nothing.
         ("PUT", "/api/subscriptions/some-source"),
@@ -15922,6 +15981,10 @@ mod tests {
         ("POST", "/api/workflows/1/resume"),
         ("GET", "/api/projects/1/triggers"),
         ("GET", "/api/projects/1/triggers/some-trigger"),
+        (
+            "GET",
+            "/api/projects/1/triggers/some-trigger/text?path=some-file",
+        ),
         // An unknown project: the request ends at the `404` (or the `422` of
         // the body), it arms nothing.
         ("POST", "/api/projects/1/triggers/some-trigger/arm"),

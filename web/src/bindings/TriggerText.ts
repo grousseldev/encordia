@@ -6,4 +6,10 @@ import type { FileDiff } from "./FileDiff";
  * the text now, the text armed, and their line diff (`None` when they are
  * equal; a first Arming shows every file as added).
  */
-export type TriggerText = { role: string, path: string, current: string | null, armed: string | null, diff: FileDiff | null, };
+export type TriggerText = { role: string, path: string, current: string | null, armed: string | null, diff: FileDiff | null, 
+/**
+ * The text is only referred to (`current`, `armed` and `diff` are
+ * `None`) because the Arming texts passed [`TEXTS_SIZE_LIMIT`]; its
+ * content comes from `GET .../triggers/{name}/text?path=`.
+ */
+content_omitted: boolean, };
