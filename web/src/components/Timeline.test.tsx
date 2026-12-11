@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { Agent } from '../bindings/Agent'
 import type { Session } from '../bindings/Session'
 import type { TimelineEntry } from '../bindings/TimelineEntry'
-import { MAX_TIMELINE_LINES } from '../lib/timeline'
+import { BUBBLE_LIMITS } from '../lib/timeline'
 import { Timeline } from './Timeline'
 
 function agent(overrides: Partial<Agent> & Pick<Agent, 'id'>): Agent {
@@ -48,24 +48,57 @@ describe('Timeline', () => {
   it('renders a prompt with its label', () => {
     const markup = render([{ kind: 'prompt', timestamp: null, text: 'Fix the flaky test' }])
 
-    expect(markup).toContain('Prompt')
+    expect(markup).toContain('Prompt · user')
+    expect(markup).toContain('bg-accent/20')
+    expect(markup).toContain('rounded-br-none')
     expect(markup).toContain('Fix the flaky test')
+  })
+
+  it('labels a subagent prompt and reply with its parent and itself', () => {
+    const main = agent({ id: 'main', description: 'Lead' })
+    const sub = agent({ id: 'sub', parent_id: 'main', description: 'Explore auth' })
+    const markup = renderToStaticMarkup(
+      <Timeline
+        entries={[
+          { kind: 'prompt', timestamp: null, text: 'Look' },
+          { kind: 'reply', timestamp: null, text: 'Found' },
+        ]}
+        session={session([main, sub])}
+        agentId="sub"
+        onSelectAgent={() => {}}
+      />,
+    )
+
+    expect(markup).toContain('Prompt · from Lead')
+    expect(markup).toContain('bg-info/20')
+    expect(markup).toContain('Reply · Explore auth')
+    expect(markup).toContain('border-info')
+  })
+
+  it('shows the key argument summary on the tool call line', () => {
+    const markup = render([
+      { kind: 'tool_call', timestamp: null, id: 'c', name: 'Bash', arguments: { command: 'ls -la' }, result: { content: 'ok', is_error: false } },
+    ])
+
+    expect(markup).toContain('title="ls -la"')
+    expect(markup).toContain('>ls -la<')
+    expect(markup).toContain('✓')
   })
 
   it('renders a reply with its label', () => {
     const markup = render([{ kind: 'reply', timestamp: null, text: 'Done.' }])
 
-    expect(markup).toContain('Reply')
+    expect(markup).toContain('Reply · main agent')
     expect(markup).toContain('Done.')
+    expect(markup).toContain('rounded-bl-none')
   })
 
-  it('renders thinking with its label, closed by default', () => {
+  it('renders thinking with its label, visible without a click', () => {
     const markup = render([{ kind: 'thinking', timestamp: null, text: 'Let me check the file first.' }])
 
     expect(markup).toContain('Thinking')
     expect(markup).toContain('Let me check the file first.')
-    expect(markup).toContain('<details')
-    expect(markup).not.toContain(' open=""')
+    expect(markup).not.toContain('<details')
   })
 
   it('renders a compaction summary as a distinct entry with its label', () => {
@@ -75,7 +108,8 @@ describe('Timeline', () => {
 
     expect(markup).toContain('Compaction summary')
     expect(markup).toContain('Kept the last 10 messages.')
-    expect(markup).toContain('border-warning')
+    expect(markup).toContain('── Compaction summary')
+    expect(markup).toContain('bg-warning/20')
   })
 
   it('renders a tool call with its name, arguments and result in a closed details element', () => {
@@ -91,6 +125,8 @@ describe('Timeline', () => {
     ])
 
     expect(markup).toContain('Read')
+    expect(markup).toContain('>Arguments<')
+    expect(markup).toContain('>Result<')
     expect(markup).toContain('&quot;path&quot;: &quot;src/main.rs&quot;')
     expect(markup).toContain('fn main() {}')
     expect(markup).not.toContain(' open=""')
@@ -199,12 +235,25 @@ describe('Timeline', () => {
   })
 
   it('cuts a long text and shows a "show all" button', () => {
-    const longText = Array.from({ length: MAX_TIMELINE_LINES + 5 }, (_, i) => `line ${i}`).join('\n')
+    const longText = Array.from({ length: BUBBLE_LIMITS.maxLines + 5 }, (_, i) => `line ${i}`).join('\n')
 
     const markup = render([{ kind: 'reply', timestamp: null, text: longText }])
 
     expect(markup).toContain('Show all')
-    expect(markup).not.toContain(`line ${MAX_TIMELINE_LINES + 4}`)
+    expect(markup).not.toContain(`line ${BUBBLE_LIMITS.maxLines + 4}`)
     expect(markup).toContain('line 0')
   })
+
+  it.each(['thinking', 'compaction_summary'] as const)(
+    'cuts a long %s entry and shows a "show all" button',
+    (kind) => {
+      const text = Array.from({ length: 5 }, (_, i) => `line ${i}`).join('\n')
+
+      const markup = render([{ kind, timestamp: null, text }])
+
+      expect(markup).toContain('Show all')
+      expect(markup).toContain('line 0')
+      expect(markup).not.toContain('line 3')
+    },
+  )
 })

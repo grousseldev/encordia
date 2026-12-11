@@ -308,7 +308,6 @@ This repository's own templates are working examples (the links work from a copy
 
 - [`feature-spec.yaml`](https://github.com/grousseldev/encordia/blob/main/.encordia/workflows/feature-spec.yaml): from a feature idea to a spec issue (a preflight, an interactive grill, a gated spec).
 - [`feature-impl.yaml`](https://github.com/grousseldev/encordia/blob/main/.encordia/workflows/feature-impl.yaml): from a spec issue to a PR, with a repeated, parallel `implement` step.
-- [`improvement.yaml`](https://github.com/grousseldev/encordia/blob/main/.encordia/workflows/improvement.yaml): a lighter loop for a small change, on `opencode`.
 - [`bugfix.yaml`](https://github.com/grousseldev/encordia/blob/main/.encordia/workflows/bugfix.yaml): from a bug report to a PR, with a mandatory regression test, on `opencode`.
 
 ## Valid but refused at launch
