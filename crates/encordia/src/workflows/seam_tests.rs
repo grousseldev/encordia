@@ -4899,6 +4899,55 @@ async fn step_done_hands_the_last_marked_reply_on_closes_the_terminal_and_the_wo
 }
 
 #[tokio::test]
+async fn step_done_on_a_deliverable_that_does_not_match_the_format_answers_409_and_ends_with_a_matching_one()
+ {
+    for source in ["omp", "claude-code", "opencode"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                tui_step(
+                    "talk",
+                    source,
+                    "Talk it over.",
+                    "deliverable_format: '^Statut : OK'",
+                ),
+                step_with("last", "omp", "Finish.", "needs: [talk]"),
+            ])
+            .await;
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+        let terminal_id = terminal_id(&detail, "talk");
+
+        setup.type_line(&terminal_id, "reply_marked just chatting");
+        setup.session_file_holds("just chatting").await;
+        let (status, body) = setup.done(id, "talk").await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{source}: {body}");
+        assert!(
+            body.contains("^Statut : OK") && body.contains("just chatting"),
+            "{source}: {body}"
+        );
+        let still = setup.detail(id).await;
+        let talk = row(&still, "talk");
+        assert_ne!(talk["status"], "done", "{source}");
+        assert_ne!(talk["status"], "failed", "{source}");
+        assert_eq!(talk["terminal"]["id"], terminal_id.as_str(), "{source}");
+        assert_eq!(row(&still, "last")["status"], "pending", "{source}");
+
+        setup.type_line(&terminal_id, "reply_marked Statut : OK — agreed");
+        setup.session_file_holds("Statut : OK — agreed").await;
+        let (status, body) = setup.done(id, "talk").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let detail = setup.finished(id).await;
+        assert_eq!(detail["status"], "done", "{source}: {detail:#}");
+        assert_eq!(
+            row(&detail, "talk")["deliverable"],
+            "Statut : OK — agreed",
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn step_done_without_a_marked_reply_answers_409_and_the_step_goes_on_waiting_then_ends_with_a_later_marked_reply()
  {
     for source in ["omp", "claude-code", "opencode"] {
@@ -23808,4 +23857,25 @@ impl Setup {
             .trim()
             .to_string()
     }
+}
+
+#[tokio::test]
+async fn the_format_of_a_repeated_step_applies_to_each_item_and_a_mismatching_item_fails() {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+
+    let id = setup
+        .run_items_only("omp", &block, "deliverable_format: '## Item t1'")
+        .await;
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    assert_eq!(item_row(&detail, "implement", "t1")["status"], "done");
+    let t2 = item_row(&detail, "implement", "t2");
+    assert_eq!(t2["status"], "failed", "{detail:#}");
+    let reason = t2["failure"].as_str().unwrap();
+    assert!(
+        reason.contains("deliverable_format") && reason.contains("## Item t1"),
+        "{reason}"
+    );
 }

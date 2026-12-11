@@ -300,6 +300,10 @@ pub enum DoneOutcome {
     /// message lists every error): it goes on waiting, the user asks its
     /// agent to fix the block.
     InvalidItems(String),
+    /// The deliverable does not match the step's `deliverable_format` (the
+    /// message gives the rule and the start of the deliverable): the step
+    /// goes on waiting, the user asks its agent for a matching one.
+    FormatMismatch(String),
     /// The item of a parallel step cannot be merged: why (uncommitted
     /// changes in its worktree or in the Workflow's directory, a conflict
     /// and its files, git's message). It goes on waiting in its Terminal:
@@ -3210,6 +3214,11 @@ impl Manager {
             .active
             .get_mut(&workflow_id)
             .expect("a step in its Step terminal has its Workflow");
+        if let Some(step) = active.step(unit)
+            && let Err(reason) = step.check_deliverable_format(&text)
+        {
+            return DoneOutcome::FormatMismatch(reason);
+        }
         // A step another repeats over cannot end on a list that cannot run:
         // it stays `waiting`, so the user asks its agent to fix the block.
         if unit.item_id.is_none()
