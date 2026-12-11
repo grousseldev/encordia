@@ -2995,8 +2995,10 @@ async fn a_deliverable_that_matches_its_format_is_handed_on_and_one_that_does_no
             reason.contains("^Statut : OK") && reason.contains("args:"),
             "{source}: {reason}"
         );
-        assert_eq!(bad["deliverable"], Value::Null, "{source}");
-        assert_eq!(row(&detail, "after-bad")["status"], "pending", "{source}");
+        assert!(deliverable(&detail, "bad").starts_with("args:"), "{source}");
+        let after = row(&detail, "after-bad");
+        assert_eq!(after["status"], "pending", "{source}");
+        assert_eq!(after["session"], Value::Null, "{source}");
     }
 }
 

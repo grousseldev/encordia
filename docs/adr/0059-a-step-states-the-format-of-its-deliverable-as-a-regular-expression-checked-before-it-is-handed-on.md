@@ -5,7 +5,7 @@ Spec #440. A step's `deliverable` key only describes what it hands over. Nothing
 ## Decision
 
 - A step may state `deliverable_format`: a regular expression (`regex` crate) that the whole Deliverable must match. `^` anchors on the start, so `^Statut : OK` checks the first line. `template check` rejects an expression that does not compile, on the key's line.
-- The rule is checked when the Deliverable is read, before its gate and before an `items` block is checked. An autonomous step that does not match fails, with the rule and the first 80 characters of the Deliverable as its reason.
+- The rule is checked when the Deliverable is read, before its gate and before an `items` block is checked. An autonomous step that does not match fails, with the rule and the first 80 characters of the Deliverable as its reason. The Deliverable is kept on the failed step, so the user sees it (as for an invalid `items` block), and is not handed on.
 - No automatic retry: Encordia never resumes the session on its own to ask for a matching Deliverable. The user uses Retry or Take over.
 - An interactive step, or one taken over, is checked at "Step done": it answers `409` with the same message, the step stays `waiting`, and the user asks the agent for a matching Deliverable in the same session.
 - A repeated step has one rule, checked on each item's Deliverable.

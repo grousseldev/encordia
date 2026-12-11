@@ -2954,7 +2954,10 @@ impl Manager {
     }
 
     /// The session of an exited step or item was read. Its deliverable is
-    /// kept; a step another repeats over must hold a valid items block
+    /// kept; one that does not match the step's `deliverable_format`
+    /// `failed` it, before any gate, with the deliverable kept so that the
+    /// user sees what the failure is about, and not handed on; a step
+    /// another repeats over must hold a valid items block
     /// ([`workflow::check_items`]), else it `failed` with every error,
     /// before any gate, its deliverable kept so that the user sees the
     /// block the errors are about; a gated one then `waiting` for the
@@ -2979,14 +2982,17 @@ impl Manager {
         let Some(active) = self.active.get_mut(&workflow_id) else {
             return;
         };
-        if let Some(step) = active.step(unit)
-            && let Err(reason) = step.check_deliverable_format(&text)
-        {
-            return self.fail(workflow_id, unit, &reason.to_string());
+        let mismatch = active
+            .step(unit)
+            .and_then(|step| step.check_deliverable_format(&text).err());
+        if let Some(mismatch) = mismatch {
+            active.marked_replies.insert(unit.clone(), marked_replies);
+            let change = Change {
+                deliverable: Some(text),
+                ..Change::default()
+            };
+            return self.fail_with(workflow_id, unit, &mismatch.to_string(), change);
         }
-        let Some(active) = self.active.get_mut(&workflow_id) else {
-            return;
-        };
         let gated = active.step(unit).is_some_and(|step| step.gate);
         let invalid_items = if unit.item_id.is_none() && active.is_upstream(&unit.step_id) {
             workflow::check_items(&text).err()
