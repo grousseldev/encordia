@@ -2982,7 +2982,7 @@ impl Manager {
         if let Some(step) = active.step(unit)
             && let Err(reason) = step.check_deliverable_format(&text)
         {
-            return self.fail(workflow_id, unit, &reason);
+            return self.fail(workflow_id, unit, &reason.to_string());
         }
         let Some(active) = self.active.get_mut(&workflow_id) else {
             return;
@@ -3217,7 +3217,7 @@ impl Manager {
         if let Some(step) = active.step(unit)
             && let Err(reason) = step.check_deliverable_format(&text)
         {
-            return DoneOutcome::FormatMismatch(reason);
+            return DoneOutcome::FormatMismatch(reason.to_string());
         }
         // A step another repeats over cannot end on a list that cannot run:
         // it stays `waiting`, so the user asks its agent to fix the block.
