@@ -19874,19 +19874,27 @@ impl Setup {
             .send(crate::writer::WriterRequest::UpdateTriggerPending {
                 project_id: self.project_id,
                 name: name.to_string(),
-                add: vec![crate::trigger_store::Occurrence {
-                    key: key.to_string(),
-                    subject: Some(subject.to_string()),
-                    values: values
-                        .iter()
-                        .map(|(name, value)| (name.to_string(), value.to_string()))
-                        .collect(),
-                }],
+                add: vec![occurrence(key, subject, values)],
                 drop: Vec::new(),
                 reply,
             })
             .unwrap();
         answer.recv().unwrap().unwrap();
+    }
+}
+
+fn occurrence(
+    key: &str,
+    subject: &str,
+    values: &[(&str, &str)],
+) -> crate::trigger_store::Occurrence {
+    crate::trigger_store::Occurrence {
+        key: key.to_string(),
+        subject: Some(subject.to_string()),
+        values: values
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
     }
 }
 
@@ -20149,14 +20157,11 @@ async fn a_pending_occurrence_left_when_serve_stopped_is_retried_when_it_starts_
                 conn,
                 id,
                 "spec-to-impl",
-                &[crate::trigger_store::Occurrence {
-                    key: "late".to_string(),
-                    subject: Some("77".to_string()),
-                    values: [("workflow-name", "late"), ("deliverable-spec", "issue-43")]
-                        .into_iter()
-                        .map(|(name, value)| (name.to_string(), value.to_string()))
-                        .collect(),
-                }],
+                &[occurrence(
+                    "late",
+                    "77",
+                    &[("workflow-name", "late"), ("deliverable-spec", "issue-43")],
+                )],
                 &[],
                 chrono::Utc::now(),
             )
