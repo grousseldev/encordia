@@ -22231,11 +22231,23 @@ async fn an_agent_check_session_is_linked_to_its_trigger_and_counted_out_of_work
     assert_eq!(status, StatusCode::OK);
     assert_eq!(detail["trigger_check"], link);
     // The Stats count its calls out of workflow, and it makes no Workflow.
-    let (_, stats) = setup
-        .get(&format!("/api/projects/{}/stats", setup.project_id))
-        .await;
+    // The session is linked when its check starts but archived when it ends:
+    // wait for its calls to reach the Stats.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let stats = loop {
+        let (_, stats) = setup
+            .get(&format!("/api/projects/{}/stats", setup.project_id))
+            .await;
+        if stats["cost_points"]
+            .as_array()
+            .is_some_and(|points| !points.is_empty())
+        {
+            break stats;
+        }
+        assert!(Instant::now() < deadline, "no cost point: {stats:#}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     let points = stats["cost_points"].as_array().unwrap();
-    assert!(!points.is_empty(), "{stats:#}");
     assert!(points.iter().all(|point| point["in_workflow"] == false));
     assert_eq!(stats["templates"], json!([]));
     assert_eq!(setup.workflows().await, json!([]));
