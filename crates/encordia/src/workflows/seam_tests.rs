@@ -4599,9 +4599,10 @@ async fn a_session_change_of_the_terminal_moves_the_step_to_the_new_session() {
 
         let detail = setup
             .wait_for(id, "the step to follow the new session", |detail| {
-                row(detail, "talk")["session"]["session_id"]
-                    .as_str()
-                    .is_some_and(|session| session != first)
+                row(detail, "talk")["status"] == "waiting"
+                    && row(detail, "talk")["session"]["session_id"]
+                        .as_str()
+                        .is_some_and(|session| session != first)
             })
             .await;
         let second = session_id(&detail, "talk");
@@ -9419,7 +9420,6 @@ async fn resume_of_a_repeated_step_keeps_its_done_items_and_runs_the_stopped_one
         item_statuses(&stopped, "implement"),
         ["done", "stopped", "pending"]
     );
-    std::fs::write(&release, "").unwrap();
 
     let (status, body) = setup.resume(id).await;
 
@@ -9442,6 +9442,7 @@ async fn resume_of_a_repeated_step_keeps_its_done_items_and_runs_the_stopped_one
         [(killed.clone(), "resume".to_string(), None)]
     );
 
+    std::fs::write(&release, "").unwrap();
     let done = setup.finished(id).await;
     assert_eq!(done["status"], "done", "{done:#}");
     assert_eq!(item_statuses(&done, "implement"), ["done", "done", "done"]);
@@ -22715,8 +22716,14 @@ async fn an_end_already_looked_at_or_an_earlier_one_is_not_written_again() {
     setup.last_check_of_workflow("spec-to-impl", first).await;
     let latest = setup.run_flow("latest").await["id"].as_i64().unwrap();
     let before = setup.last_check_of_workflow("spec-to-impl", latest).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
     let mut changes = setup.state.trigger_changes.subscribe();
+    // The runs above may still announce changes on a slow machine: wait until
+    // the channel has been quiet for a while before looking at what the two
+    // ends add.
+    while tokio::time::timeout(Duration::from_millis(500), changes.recv())
+        .await
+        .is_ok()
+    {}
 
     for workflow_id in [latest, first] {
         setup
