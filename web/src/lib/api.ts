@@ -26,6 +26,7 @@ import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TemplateWorkflowRow } from '../bindings/TemplateWorkflowRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { TriggerDetail } from '../bindings/TriggerDetail'
+import type { TriggerText } from '../bindings/TriggerText'
 import type { TriggerPause } from '../bindings/TriggerPause'
 import type { TriggerRow } from '../bindings/TriggerRow'
 import type { WorkflowDetail } from '../bindings/WorkflowDetail'
@@ -358,6 +359,21 @@ export async function fetchTriggerDetail(
     throw new Error(`GET ${url} failed: ${response.status}`)
   }
   return (await response.json()) as TriggerDetail
+}
+
+/** `GET /api/projects/{project_id}/triggers/{name}/text?path=`: one text of
+ * the trigger with its content and diff, even one the detail only refers to. */
+export async function fetchTriggerText(
+  projectId: number,
+  name: string,
+  path: string,
+): Promise<TriggerText> {
+  const url = `/api/projects/${projectId}/triggers/${encodeURIComponent(name)}/text?path=${encodeURIComponent(path)}`
+  const response = await apiFetch(url)
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as TriggerText
 }
 
 /** What the arming dialog sends: the trigger, the fingerprint of the files

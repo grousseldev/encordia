@@ -1,6 +1,7 @@
 // The arming dialog (milestone 10, ADR 0042, spec #387, ticket #393), on the
 // `Dialog` shell: the per-file diff of what the user accepts (the trigger
-// file, the template, the `SKILL.md` of its steps), the file's errors (Arm
+// file, the template, the files of its steps' skill directories; a file only
+// referred to by the size limit has a "Load content" button), the file's errors (Arm
 // is off while there are any), where its Workflows run (the project root, a
 // worktree, or a new Workflow worktree from a Start point, the Default
 // branch by default, as the Run box offers) and the warning that teammates
@@ -10,6 +11,7 @@
 
 import { useState, type FormEvent } from 'react'
 import type { TriggerDetail } from '../bindings/TriggerDetail'
+import type { TriggerText } from '../bindings/TriggerText'
 import type { Worktree } from '../bindings/Worktree'
 import { plural } from '../lib/format'
 import {
@@ -39,6 +41,8 @@ export interface ArmTriggerDialogProps {
   target: ArmTarget
   /** The server's message for the last arm it refused, if any. */
   error: string | null
+  /** Fetches one text the detail only refers to (`content_omitted`). */
+  loadText: (path: string) => Promise<TriggerText>
   /** An arm request is on its way. */
   pending: boolean
   onSubmit: (request: {
@@ -80,6 +84,7 @@ function ArmForm({
   root,
   worktrees,
   worktreeReads,
+  loadText,
   error,
   pending,
   onSubmit,
@@ -92,8 +97,27 @@ function ArmForm({
   const choice = workflowWorktreeChoice(worktreeReads, chosenFrom)
   // A choice that became unavailable (a refetch) is no longer the one made.
   const place = cwd === NEW_WORKFLOW_WORKTREE && !choice.available ? root : cwd
-  const files = detail.texts.flatMap((text) => (text.diff === null ? [] : [text.diff]))
-  const unchanged = detail.texts.length - files.length
+  const [loaded, setLoaded] = useState<Record<string, TriggerText>>({})
+  const [loading, setLoading] = useState<string[]>([])
+  const [loadErrors, setLoadErrors] = useState<Record<string, string>>({})
+  const texts = detail.texts.map((text) => loaded[text.path] ?? text)
+  const omitted = texts.filter((text) => text.content_omitted)
+  const files = texts.flatMap((text) => (text.diff === null ? [] : [text.diff]))
+  const unchanged = texts.length - files.length - omitted.length
+
+  async function load(path: string) {
+    setLoading((paths) => [...paths, path])
+    setLoadErrors(({ [path]: _gone, ...others }) => others)
+    try {
+      const text = await loadText(path)
+      setLoaded((all) => ({ ...all, [path]: text }))
+    } catch (failure) {
+      const message = failure instanceof Error ? failure.message : String(failure)
+      setLoadErrors((all) => ({ ...all, [path]: message }))
+    } finally {
+      setLoading((paths) => paths.filter((one) => one !== path))
+    }
+  }
 
   function submit(event: FormEvent) {
     event.preventDefault()
@@ -136,7 +160,35 @@ function ArmForm({
         <h3 className="mt-3 text-sm font-semibold">Files you accept</h3>
       </div>
       <div className="max-h-[45vh] overflow-y-auto px-4 pb-3 text-sm">
-        <DiffFiles files={files} empty="Nothing changed since it was armed." />
+        <DiffFiles
+          files={files}
+          empty={omitted.length > 0 ? '' : 'Nothing changed since it was armed.'}
+        />
+        {omitted.length > 0 && (
+          <ul className="mt-2 flex flex-col gap-1">
+            {omitted.map((text) => (
+              <li
+                key={text.path}
+                className="flex flex-wrap items-center gap-3 rounded border border-border px-3 py-1"
+              >
+                <span className="font-mono text-xs">{text.path}</span>
+                <button
+                  type="button"
+                  disabled={loading.includes(text.path)}
+                  onClick={() => void load(text.path)}
+                  className="rounded border border-border px-2 py-0.5 text-xs hover:bg-surface-2 disabled:opacity-50"
+                >
+                  Load content
+                </button>
+                {loadErrors[text.path] !== undefined && (
+                  <span role="alert" className="text-xs text-error">
+                    {loadErrors[text.path]}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
       <div className="border-t border-border px-4 py-3">
         {unchanged > 0 && files.length > 0 && (

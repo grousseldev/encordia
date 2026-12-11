@@ -2261,7 +2261,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (`content_omitted: true`, `current`, `armed` and `diff` `null`) in the detail
   and in the `arm` answer; `GET .../triggers/{name}/text?path=<path>` answers
   the whole `TriggerText` of one listed path (`404` for any other, the path is
-  never joined to a file path). `fingerprint` still covers the full content.
+  never joined to a file path). The arming dialog lists a referred-to file by
+  its path with a "Load content" button that calls that route and then shows
+  its content diff. `fingerprint` still covers the full content.
   `fingerprint` is `encordia_core::arming::fingerprint` of the current
   texts: FNV-1a 64 as 16 hexadecimal digits over (role, path, text) in order,
   each field ended by byte `0xff`. `place` is `{"cwd": path}`, `{"new_worktree":
