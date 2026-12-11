@@ -2044,8 +2044,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   checked once a deliverable is read: an autonomous step, or the item of a
   repeated step, fails with `deliverable does not match deliverable_format
   "<rule>": starts with "<first 80 characters>"` before its gate and before
-  the `items` block is checked (Retry and Take over apply, no automatic
-  resume); "Step done" answers `409` with the same message
+  the `items` block is checked, the deliverable kept on the failed step (shown,
+  not handed on; `fail_with`) as for an invalid `items` block (Retry and Take
+  over apply, no automatic resume); "Step done" answers `409` with the same message
   (`DoneOutcome::FormatMismatch`) and the step stays `waiting`. One rule per
   step, applied to every item's deliverable. A step without the key is never
   checked, and no shipped template or skill uses it yet.
