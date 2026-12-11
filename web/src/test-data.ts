@@ -92,6 +92,7 @@ export function templateStep(overrides: Partial<Step> & Pick<Step, 'id'>): Step 
     input: null,
     prompt: 'Do the thing.',
     deliverable: null,
+    deliverable_format: null,
     permissions: 'default',
     deliverables_from: [],
     ...overrides,

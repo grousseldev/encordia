@@ -53,6 +53,7 @@ NEVER:
 | `parallel` | boolean | no | `false` | `true`, `false` | Only on a step with `for_each`. |
 | `deliverable` | string | no | none | any non-empty text | Describes what the step hands over. |
 | `permissions` | string | no | `default` | `default`, `edits`, `all` | `opencode`: `default` or `all`; interactive `opencode`: `default` only. |
+| `deliverable_format` | string | no | none | a valid regular expression | Checked against the whole deliverable when an autonomous step ends. `^` anchors on the start (`^Statut : OK` checks the first line). A mismatch fails the step, with no retry. |
 | `deliverables_from` | list of strings | no | the direct `needs` | ids of ancestor steps | `[]` means none. No duplicate; each must be an ancestor. |
 
 Any other key, at the top level or in a step, is an error: a typo is never ignored.
@@ -276,6 +277,7 @@ steps:                                       # required
       Fix the warnings of this group. Run the linter and the tests before you
       commit, and fix nothing else.
     deliverable: One line per warning fixed, with the commit.   # optional, default none
+    deliverable_format: '^- '                # optional, default none
 
   - id: review                               # required
     source: omp                              # required

@@ -2975,6 +2975,14 @@ impl Manager {
         let Some(active) = self.active.get_mut(&workflow_id) else {
             return;
         };
+        if let Some(step) = active.step(unit)
+            && let Err(reason) = step.check_deliverable_format(&text)
+        {
+            return self.fail(workflow_id, unit, &reason);
+        }
+        let Some(active) = self.active.get_mut(&workflow_id) else {
+            return;
+        };
         let gated = active.step(unit).is_some_and(|step| step.gate);
         let invalid_items = if unit.item_id.is_none() && active.is_upstream(&unit.step_id) {
             workflow::check_items(&text).err()

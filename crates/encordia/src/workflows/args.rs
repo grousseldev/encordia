@@ -417,6 +417,7 @@ mod tests {
             input: None,
             prompt: "unused: the prompt is an argument".to_string(),
             deliverable: None,
+            deliverable_format: None,
             permissions,
             deliverables_from: Vec::new(),
         }

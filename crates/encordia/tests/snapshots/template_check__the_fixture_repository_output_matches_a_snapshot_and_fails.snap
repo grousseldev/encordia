@@ -83,8 +83,8 @@ syntax-error (templates/.encordia/workflows/syntax-error.yaml)
   line 5: invalid YAML: illegal placement of ':' indicator
 unknown-keys (templates/.encordia/workflows/unknown-keys.yaml)
   line 2: unknown key "descripton" at the top level, expected version, description, inputs, steps
-  line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, parallel, deliverable, permissions, deliverables_from
-  line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, parallel, deliverable, permissions, deliverables_from
+  line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, parallel, deliverable, deliverable_format, permissions, deliverables_from
+  line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, parallel, deliverable, deliverable_format, permissions, deliverables_from
   line 12: step "second": missing required key "model"
   line 12: step "second": missing required key "interactive"
   line 16: step #3: missing required key "id"

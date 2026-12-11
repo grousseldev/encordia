@@ -20,7 +20,12 @@ parallel: boolean,
  * `input`; it reaches the prompt in place of `{{input}}` or in its own
  * `## Input` section.
  */
-input: string | null, prompt: string, deliverable: string | null, permissions: Permissions, 
+input: string | null, prompt: string, deliverable: string | null, 
+/**
+ * A regular expression the whole deliverable must match (`^` anchors
+ * it on the start), `null` when the step states none.
+ */
+deliverable_format: string | null, permissions: Permissions, 
 /**
  * The steps whose deliverables this step receives: the listed ones,
  * or the direct `needs` when the template says nothing.
