@@ -19868,6 +19868,22 @@ impl Setup {
             .collect()
     }
 
+    /// Subscribes to the trigger changes once the Workflows launched so far
+    /// may no longer announce one: they may still do so on a slow machine, so
+    /// it drains the channel until it has been quiet for a while.
+    async fn quiet_trigger_changes(
+        &self,
+    ) -> broadcast::Receiver<crate::trigger_store::TriggerChange> {
+        let mut changes = self.state.trigger_changes.subscribe();
+        loop {
+            match tokio::time::timeout(Duration::from_millis(500), changes.recv()).await {
+                Err(_) | Ok(Err(broadcast::error::RecvError::Closed)) => break,
+                Ok(Ok(_)) | Ok(Err(broadcast::error::RecvError::Lagged(_))) => {}
+            }
+        }
+        changes
+    }
+
     /// Puts an Occurrence among the trigger's pending ones, as a deferral
     /// leaves it in the Archive.
     fn seed_pending(&self, name: &str, key: &str, subject: &str, values: &[(&str, &str)]) {
@@ -22701,8 +22717,7 @@ async fn the_end_of_a_workflow_of_another_template_changes_nothing() {
     let ours = setup.run_flow("ours").await["id"].as_i64().unwrap();
     let before = setup.last_check_of_workflow("spec-to-impl", ours).await;
     setup.firings_of("spec-to-impl", 1).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let mut changes = setup.state.trigger_changes.subscribe();
+    let mut changes = setup.quiet_trigger_changes().await;
 
     let other = setup
         .launch_ok(json!({ "template": "other", "name": "theirs" }))
@@ -22724,14 +22739,7 @@ async fn an_end_already_looked_at_or_an_earlier_one_is_not_written_again() {
     setup.last_check_of_workflow("spec-to-impl", first).await;
     let latest = setup.run_flow("latest").await["id"].as_i64().unwrap();
     let before = setup.last_check_of_workflow("spec-to-impl", latest).await;
-    let mut changes = setup.state.trigger_changes.subscribe();
-    // The Workflows above may still announce changes on a slow machine: wait until
-    // the channel has been quiet for a while before looking at what the two
-    // ends add.
-    while tokio::time::timeout(Duration::from_millis(500), changes.recv())
-        .await
-        .is_ok()
-    {}
+    let mut changes = setup.quiet_trigger_changes().await;
 
     for workflow_id in [latest, first] {
         setup
