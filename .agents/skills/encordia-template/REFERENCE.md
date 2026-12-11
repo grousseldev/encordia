@@ -178,10 +178,10 @@ A non-empty string describing what the step must hand over to the steps after it
 Optional. A regular expression (Rust `regex` syntax) that the whole deliverable must match, to guarantee a shape a later step or a Trigger relies on. `template check` rejects one that does not compile. `^` anchors on the start, so `'^Statut : (OK|BLOQUÉ) — '` checks the first line; `^…$` checks the whole text (`$` is the end of the text unless you write `(?m)`).
 
 - Quote it in single quotes (`'^#[0-9]+ https://\S+$'`) so YAML keeps the backslashes.
-- An autonomous step whose deliverable does not match fails, with the rule and the start of the deliverable as its reason; the deliverable stays visible on the failed step and no step receives it. There is no automatic retry: the user retries or takes over.
+- An autonomous step whose deliverable does not match fails, with the regular expression and the start of the deliverable as its reason; the deliverable stays visible on the failed step and no step receives it. There is no automatic retry: the user retries or takes over.
 - "Step done" on an interactive step is refused with the same message and the step keeps waiting: the user asks the agent for a matching deliverable.
-- A repeated step (`for_each`) has one rule, checked on each item's deliverable.
-- Use it only where a wrong shape breaks something downstream; describe the content in `deliverable`, not the rule.
+- A repeated step (`for_each`) has one Deliverable format, checked on each item's deliverable.
+- Use it only where a wrong shape breaks something downstream; describe the content in `deliverable`, not the regular expression.
 
 ### `permissions`
 
