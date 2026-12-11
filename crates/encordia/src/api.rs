@@ -4891,6 +4891,7 @@ async fn end_unit(
         Ok(
             workflows::DoneOutcome::NoDeliverable(reason)
             | workflows::DoneOutcome::InvalidItems(reason)
+            | workflows::DoneOutcome::FormatMismatch(reason)
             | workflows::DoneOutcome::NotMerged(reason),
         ) => (StatusCode::CONFLICT, reason).into_response(),
         Ok(workflows::DoneOutcome::Failed(reason)) => internal_error(anyhow::anyhow!(reason)),
