@@ -22717,7 +22717,7 @@ async fn an_end_already_looked_at_or_an_earlier_one_is_not_written_again() {
     let latest = setup.run_flow("latest").await["id"].as_i64().unwrap();
     let before = setup.last_check_of_workflow("spec-to-impl", latest).await;
     let mut changes = setup.state.trigger_changes.subscribe();
-    // The runs above may still announce changes on a slow machine: wait until
+    // The Workflows above may still announce changes on a slow machine: wait until
     // the channel has been quiet for a while before looking at what the two
     // ends add.
     while tokio::time::timeout(Duration::from_millis(500), changes.recv())
