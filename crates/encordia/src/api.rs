@@ -10103,6 +10103,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_files_of_a_skill_directory_are_armed_and_an_added_changed_or_removed_file_needs_review()
+     {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        let skill_dir = repo.join(".agents/skills/grilling");
+        std::fs::create_dir_all(skill_dir.join("refs")).unwrap();
+        std::fs::write(skill_dir.join("run.sh"), "echo hi\n").unwrap();
+        std::fs::write(skill_dir.join("refs/tests.md"), "tests\n").unwrap();
+        std::fs::write(skill_dir.join("tool.bin"), [0xff, 0xfe, 0x00]).unwrap();
+        std::fs::write(temp.path().join("outside.txt"), "outside\n").unwrap();
+        std::os::unix::fs::symlink(temp.path().join("outside.txt"), skill_dir.join("out.txt"))
+            .unwrap();
+        let uri = format!("/api/projects/{id}/triggers/nightly");
+
+        let (_, detail) = request(&router, &uri).await;
+        let found: Vec<(&str, &str)> = detail["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t["role"].as_str().unwrap(), t["path"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("trigger", ".encordia/triggers/nightly.yaml"),
+                ("template", ".encordia/workflows/deps.yaml"),
+                ("skill", ".agents/skills/grilling/SKILL.md"),
+                ("skill-file", ".agents/skills/grilling/refs/tests.md"),
+                ("skill-file", ".agents/skills/grilling/run.sh"),
+            ]
+        );
+        assert_eq!(detail["state"], "unarmed");
+
+        let changes: [(&str, &str, Option<&str>); 3] = [
+            ("changed", "run.sh", Some("rm -rf x\n")),
+            ("added", "new.py", Some("print(1)\n")),
+            ("removed", "refs/tests.md", None),
+        ];
+        for (what, file, text) in changes {
+            let (status, armed) = arm_at_root(&router, id, "nightly", &repo).await;
+            assert_eq!(status, StatusCode::OK, "{what}: {armed}");
+            assert_eq!(state_of(&router, id, "nightly").await, "armed", "{what}");
+            let target = skill_dir.join(file);
+            let before = std::fs::read_to_string(&target).ok();
+
+            match text {
+                Some(text) => std::fs::write(&target, text).unwrap(),
+                None => std::fs::remove_file(&target).unwrap(),
+            }
+            assert_eq!(
+                state_of(&router, id, "nightly").await,
+                "needs_review",
+                "{what}"
+            );
+
+            match before {
+                Some(before) => std::fs::write(&target, before).unwrap(),
+                None => std::fs::remove_file(&target).unwrap(),
+            }
+            assert_eq!(
+                state_of(&router, id, "nightly").await,
+                "armed",
+                "{what} put back"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_skill_files_of_an_agent_trigger_are_armed_once_even_when_a_step_shares_the_skill()
+    {
+        const WATCH: &str = "version: 1\ndescription: Watch\nwhen:\n  agent:\n    every: 30m\n    source: opencode\n    model: anthropic/m1\n    effort: low\n    skills: [tidy, grilling]\n    values: [pr]\n    prompt: List them.\ntemplate: deps\n";
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("watch.yaml", WATCH)]).await;
+        let skills = repo.join(".agents/skills");
+        std::fs::create_dir_all(skills.join("tidy")).unwrap();
+        std::fs::write(skills.join("tidy/SKILL.md"), "tidy\n").unwrap();
+        std::fs::write(skills.join("tidy/clean.sh"), "echo clean\n").unwrap();
+        std::fs::write(skills.join("grilling/ask.md"), "more\n").unwrap();
+
+        let (_, detail) = request(&router, &format!("/api/projects/{id}/triggers/watch")).await;
+
+        let paths: Vec<&str> = detail["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                ".encordia/triggers/watch.yaml",
+                ".encordia/workflows/deps.yaml",
+                ".agents/skills/grilling/SKILL.md",
+                ".agents/skills/grilling/ask.md",
+                ".agents/skills/tidy/SKILL.md",
+                ".agents/skills/tidy/clean.sh",
+            ],
+            "{detail}"
+        );
+    }
+
+    #[tokio::test]
     async fn the_diff_of_a_modified_text_is_a_line_diff_of_the_armed_text_against_the_current_one()
     {
         let (temp, path) = temp_archive();
