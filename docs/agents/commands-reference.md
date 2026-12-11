@@ -1440,8 +1440,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `422 directory <path> does not exist` and recreate nothing. A launch in an
   existing directory behaves as before. The repository's templates
   (`.encordia/workflows/`) work in it: the `branch` step of `feature-impl`,
-  `improvement` and `bugfix` creates its branch from the current `HEAD`
-  (`git switch -c …`), and the cleanup step of `improvement` and `bugfix`
+  and `bugfix` creates its branch from the current `HEAD`
+  (`git switch -c …`), and the cleanup step of `bugfix`
   detaches then deletes the branch inside a linked worktree (`git rev-parse
   --git-dir` differs from `--git-common-dir`), never `git switch main`,
   which fails while `main` is checked out at the root; `feature-impl`'s
@@ -2034,7 +2034,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   Source with `sourceLabel` in the step panel and on the nodes of both graphs.
   `cargo test` checks every template of this repository's
   `.encordia/workflows/` (`feature-spec.yaml`, `feature-impl.yaml`,
-  `improvement.yaml`, `bugfix.yaml`).
+  `bugfix.yaml`).
   `template check` also validates Triggers (milestone 10, ADR 0044, spec #387,
   ticket #390): without `<file>` it checks every template, then every
   `.encordia/triggers/<name>.yaml` (directly in that directory, `.yaml` only)

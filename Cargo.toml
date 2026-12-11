@@ -30,7 +30,7 @@ portable-pty = "0.9"
 rusqlite = { version = "0.43", features = ["bundled"] }
 rust-embed = { version = "8", features = ["mime-guess"] }
 serde = { version = "1", features = ["derive"] }
-serde-saphyr = "2.2"
+serde-saphyr = "3.0"
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync"] }
@@ -45,7 +45,7 @@ futures-util = "0.3"
 http-body-util = "0.1"
 insta = { version = "1", features = ["yaml"] }
 tempfile = "3"
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 tower = { version = "0.5", default-features = false, features = ["util"] }
 
 [profile.dev.package]
