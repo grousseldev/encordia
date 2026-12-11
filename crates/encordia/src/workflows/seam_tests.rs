@@ -3003,6 +3003,37 @@ async fn a_deliverable_that_matches_its_format_is_handed_on_and_one_that_does_no
 }
 
 #[tokio::test]
+async fn a_gated_step_whose_deliverable_does_not_match_its_format_fails_and_never_waits_for_its_gate()
+ {
+    for source in ["omp", "claude-code", "opencode"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with(
+                    "draft",
+                    source,
+                    "Write.",
+                    "gate: true\ndeliverable_format: '^Statut : OK'",
+                ),
+                step_with("after", "omp", "Polish.", "needs: [draft]"),
+            ])
+            .await;
+
+        let detail = setup.finished(id).await;
+
+        assert_eq!(detail["status"], "failed", "{source}: {detail:#}");
+        let draft = row(&detail, "draft");
+        assert_eq!(draft["status"], "failed", "{source}");
+        assert_eq!(draft["waiting_for"], Value::Null, "{source}");
+        assert!(draft["failure"].as_str().unwrap().contains("^Statut : OK"));
+        assert_eq!(row(&detail, "after")["status"], "pending", "{source}");
+        assert_eq!(setup.states(id, "draft"), ["running"], "{source}");
+        let (status, _) = setup.approve(id, "draft").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{source}");
+    }
+}
+
+#[tokio::test]
 async fn a_refused_gate_whose_resume_adds_no_marked_reply_fails_the_step_instead_of_asking_again() {
     for source in ["omp", "claude-code", "opencode"] {
         // No Reply at all, or a Reply that gives no deliverable.
