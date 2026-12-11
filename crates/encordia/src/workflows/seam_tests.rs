@@ -19968,6 +19968,91 @@ async fn a_workflow_that_fails_is_retried_and_ends_done_has_one_key() {
 }
 
 #[tokio::test]
+async fn a_workflow_failed_by_a_format_mismatch_launches_nothing_for_a_workflow_end_trigger_watching_done()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    let reply = setup.repo.parent().unwrap().join("reply");
+    let hold = setup.release_path("impl");
+    std::fs::write(&reply, "Un paragraphe en français").unwrap();
+    setup.write_template(
+        "flow",
+        &template_of(&[step_with(
+            "spec",
+            "omp",
+            &format!("do spec FAKE_REPLY_FILE={}", reply.display()),
+            "deliverable_format: '^issue-'",
+        )]),
+    );
+    setup.write_template("impl", &impl_template(&hold));
+    setup.write_trigger("spec-to-impl", SPEC_TO_IMPL);
+    setup
+        .arm(
+            "spec-to-impl",
+            json!({ "new_worktree": { "from": "origin/main" } }),
+        )
+        .await;
+
+    let failed = setup.run_flow("drifting").await;
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    // The trigger saw that Workflow end: the next one to end is the first
+    // one it fires for.
+    std::fs::write(&reply, "issue-42").unwrap();
+    let next = setup.run_flow("steady").await["id"].as_i64().unwrap();
+
+    let launched = setup.workflows_of("impl", 1).await;
+    assert_eq!(launched.len(), 1, "{launched:?}");
+    let firings = setup.firings("spec-to-impl");
+    assert_eq!(firings.len(), 1, "{firings:?}");
+    assert_eq!(firings[0].occurrence.key, next.to_string());
+    std::fs::write(&hold, "").unwrap();
+}
+
+#[tokio::test]
+async fn a_workflow_end_trigger_watching_failed_launches_for_a_format_mismatch_with_the_failed_steps_stored_deliverable()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    let reply = setup.repo.parent().unwrap().join("reply");
+    let hold = setup.release_path("impl");
+    std::fs::write(&reply, "Un paragraphe en français").unwrap();
+    setup.write_template(
+        "flow",
+        &template_of(&[step_with(
+            "spec",
+            "omp",
+            &format!("do spec FAKE_REPLY_FILE={}", reply.display()),
+            "deliverable_format: '^issue-'",
+        )]),
+    );
+    setup.write_template("impl", &impl_template(&hold));
+    setup.write_trigger(
+        "spec-to-impl",
+        &SPEC_TO_IMPL.replace(
+            "    template: flow\n",
+            "    template: flow\n    status: [failed]\n",
+        ),
+    );
+    setup
+        .arm(
+            "spec-to-impl",
+            json!({ "new_worktree": { "from": "origin/main" } }),
+        )
+        .await;
+
+    let failed = setup.run_flow("drifting").await;
+
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    let launched = setup.workflows_of("impl", 1).await;
+    let detail = setup.detail(launched[0]["id"].as_i64().unwrap()).await;
+    assert_eq!(
+        detail["inputs"][0]["text"], "Un paragraphe en français",
+        "{detail:#}"
+    );
+    std::fs::write(&hold, "").unwrap();
+}
+
+#[tokio::test]
 async fn a_trigger_without_a_name_names_its_workflow_after_itself_and_the_launch_time_on_its_clock()
 {
     let at = chrono::DateTime::parse_from_rfc3339("2026-03-14T12:00:00Z")

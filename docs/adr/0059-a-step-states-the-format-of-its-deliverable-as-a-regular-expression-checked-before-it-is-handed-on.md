@@ -9,6 +9,7 @@ Spec #440. A step's `deliverable` key only describes what it hands over. Nothing
 - No automatic retry: Encordia never resumes the session on its own to ask for a matching Deliverable. The user uses Retry or Take over.
 - An interactive step, or one taken over, is checked at "Step done": it answers `409` with the same message, the step stays `waiting`, and the user asks the agent for a matching Deliverable in the same session.
 - A repeated step has one rule, checked on each item's Deliverable.
+- A Workflow ended by a mismatch is `failed`: a `workflow_end` Trigger with the default `status` (`done`) launches nothing for it. One that watches `failed` still launches, and `{{deliverable-<step>}}` of the failed step holds the Deliverable kept on it, because a Trigger reads each step's stored Deliverable whatever its status: no later step receives it, but that Trigger does.
 - A step without the key is never checked. The Archive does not change, and no shipped template or skill uses the key yet.
 
 ## Considered Options
