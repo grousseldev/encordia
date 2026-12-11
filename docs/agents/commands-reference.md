@@ -705,7 +705,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   or, for a step another repeats over, its marked deliverable holds no valid
   items block (the message lists every error and its line), or its
   deliverable does not match the step's `deliverable_format` (the message
-  gives the rule and the start of the deliverable)
+  gives the regular expression and the start of the deliverable)
   (the step stays `waiting`); `500` when the Archive cannot be indexed or
   read (the step stays `waiting`); `404` as for approve), `POST .../reopen`
   (resumes the session the step follows with the step's flags and no
@@ -2043,11 +2043,11 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (`^` anchors the start, so `^Statut : OK` checks the first line). It is
   checked once a deliverable is read: an autonomous step, or the item of a
   repeated step, fails with `deliverable does not match deliverable_format
-  "<rule>": starts with "<first 80 characters>"` before its gate and before
+  "<regular expression>": starts with "<first 80 characters>"` before its gate and before
   the `items` block is checked, the deliverable kept on the failed step (shown,
   not handed on; `fail_with`) as for an invalid `items` block (Retry and Take
   over apply, no automatic resume); "Step done" answers `409` with the same message
-  (`DoneOutcome::FormatMismatch`) and the step stays `waiting`. One rule per
+  (`DoneOutcome::FormatMismatch`) and the step stays `waiting`. One Deliverable format per
   step, applied to every item's deliverable. A step without the key is never
   checked, and no shipped template or skill uses it yet.
   `cargo test` checks every template of this repository's

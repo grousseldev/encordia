@@ -1352,13 +1352,13 @@ line, `^#[0-9]+ https://\S+$` a one-line value a Trigger passes on as an
 input). `template check` rejects an expression that does not compile, on the
 key's line. When an autonomous step's deliverable is read, before its gate and
 before an `items` block is checked, a mismatch fails the step with
-`deliverable does not match deliverable_format "<rule>": starts with "<start>"`
+`deliverable does not match deliverable_format "<regular expression>": starts with "<start>"`
 (Retry and Take over apply; the mismatching deliverable stays visible on the
 failed step and is handed to no other step); Encordia never resumes the session on its own to
 fix it. **Step done** on a step you end yourself (interactive, or taken over)
 is refused with `409` and the same message, and the step keeps waiting, so you
 ask the agent for a matching deliverable in the same session. A repeated step
-has one rule, checked against each item's deliverable. A step with no
+has one Deliverable format, checked against each item's deliverable. A step with no
 `deliverable_format` is not checked.
 
 **Gates.** A step with `gate: true` is `waiting` once its deliverable is
