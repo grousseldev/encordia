@@ -30,6 +30,6 @@ A Trigger (spec #387, milestone 10) is a file of the repository, shared with the
 ## Consequences
 
 - A teammate who arms the same Trigger launches their own Workflows: the dialog says so, nothing coordinates it (known limit).
-- The files of a skill directory other than `SKILL.md` are not part of Arming.
+- The files of a skill directory other than `SKILL.md` are not part of Arming. Superseded by ADR 0060: the other text files of a skill directory are part of Arming.
 - Nothing launches because of this decision alone: the routes arm and disarm, and the manager that evaluates armed Triggers comes with the Firing tickets.
 - A Workflow-end Trigger whose Workflow ended while the Trigger needed review or the pause was on is not caught up (spec #387).

@@ -2163,7 +2163,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (`Manager::check_tick`, `check_done`, `found_done`) runs command and agent
   checks alike: same `every`, overlap and kill rules, and an agent has a
   Baseline check. The `SKILL.md` of its skills are Arming texts of role
-  `skill`. Each check's session is an agent check session (ticket #403, ADR
+  `skill`, and the other text files of their directories of role `skill-file`
+  (ADR 0060). Each check's session is an agent check session (ticket #403, ADR
   0046): `agent_check::run` sends `WriterRequest::RecordTriggerCheckSession`
   (`AgentSpec` carries the trigger's `project_id` and `name`) before the
   process starts for Claude Code and OpenCode, whose id Encordia chose, and as
@@ -2251,7 +2252,11 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   refused, reason, workflow_id, lapsed}`, newest first), `pending`
   (`PendingOccurrence {key, subject, values, found_at}`, in the order found)
   and `failures` (`{at, reason}`, newest first)). `texts` lists the trigger file, the launched template
-  and the `SKILL.md` of each skill of its steps, once each, then the armed
+  and the `SKILL.md` of each skill of its steps, once each, each followed by
+  the other text files of that skill's directory, recursively, in path order
+  (role `skill-file`, ADR 0060; a file that is not UTF-8 text or that resolves
+  outside the repository is left out, a changed, added or removed one makes
+  the trigger `needs_review`), then the armed
   texts that are no longer there, each as `TriggerText {role, path, current,
   armed, diff}`: `diff` is `encordia_core::diff::line_diff(path, armed,
   current)` (a missing text is `None`) in the `FileDiff` shape (unified patch,

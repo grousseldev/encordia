@@ -363,7 +363,7 @@ What a Trigger watches: cron, Workflow end, command or agent.
 _Avoid_: type, source (a Source is a coding agent), sensor, plugin
 
 **Arming**:
-The user accepting a Trigger on one machine, as its file, its template, its skills' `SKILL.md` and its command script are now, together with the local choice of the Workflow directory or of a Workflow worktree and its Start point. Any later change to those texts makes the trigger "needs review" until it is armed again.
+The user accepting a Trigger on one machine, as its file, its template, the directory of each of its skills (`SKILL.md` and every other text file) and its command script are now, together with the local choice of the Workflow directory or of a Workflow worktree and its Start point. Any later change to those texts makes the trigger "needs review" until it is armed again.
 _Avoid_: enable, activate, allow, trust, subscribe
 
 **Trigger check**:
