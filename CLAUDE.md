@@ -77,7 +77,7 @@ enable or activate for Arming.
 
 ## Workflow
 New features go through the `feature-spec` then `feature-impl` templates
-(small changes: `improvement`, bugs: `bugfix`; see `docs/workflow.md`): grill,
+(bugs: `bugfix`; see `docs/workflow.md`): grill,
 spec issue, tickets, implementation ticket by ticket, review, PR. Their steps
 share the `workflow-step` skill and one skill per shared step. `/feature` is
 legacy. Stop at every gate and wait for the maintainer. Never push (any

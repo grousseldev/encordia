@@ -380,7 +380,13 @@ impl Setup {
     /// Stops `serve` and starts it again on the same directory: the
     /// repository, the Archive and the fake Sources stay, every thread
     /// starts over. All three Sources are fake programs.
-    async fn restarted(mut self) -> Setup {
+    async fn restarted(self) -> Setup {
+        self.restarted_with(|_, _| {}).await
+    }
+
+    /// [`Self::restarted`], with `seed` writing in the Archive while `serve`
+    /// is off: nothing of the stopped `serve` can react to what it writes.
+    async fn restarted_with(mut self, seed: impl FnOnce(&mut rusqlite::Connection, i64)) -> Setup {
         self.shutdown.send(true).unwrap();
         tokio::time::timeout(Duration::from_secs(10), &mut self.serving)
             .await
@@ -392,7 +398,7 @@ impl Setup {
             temp,
             (true, true, true),
             Source::value_variants(),
-            |_, _| {},
+            seed,
             (
                 Duration::from_millis(300),
                 false,
@@ -4593,9 +4599,11 @@ async fn a_session_change_of_the_terminal_moves_the_step_to_the_new_session() {
 
         let detail = setup
             .wait_for(id, "the step to follow the new session", |detail| {
-                row(detail, "talk")["session"]["session_id"]
-                    .as_str()
-                    .is_some_and(|session| session != first)
+                // The step can show the new session while still `running`.
+                row(detail, "talk")["status"] == "waiting"
+                    && row(detail, "talk")["session"]["session_id"]
+                        .as_str()
+                        .is_some_and(|session| session != first)
             })
             .await;
         let second = session_id(&detail, "talk");
@@ -9413,7 +9421,6 @@ async fn resume_of_a_repeated_step_keeps_its_done_items_and_runs_the_stopped_one
         item_statuses(&stopped, "implement"),
         ["done", "stopped", "pending"]
     );
-    std::fs::write(&release, "").unwrap();
 
     let (status, body) = setup.resume(id).await;
 
@@ -9436,6 +9443,9 @@ async fn resume_of_a_repeated_step_keeps_its_done_items_and_runs_the_stopped_one
         [(killed.clone(), "resume".to_string(), None)]
     );
 
+    // Released only now: earlier, the resumed item could end before the
+    // assertions above read it running.
+    std::fs::write(&release, "").unwrap();
     let done = setup.finished(id).await;
     assert_eq!(done["status"], "done", "{done:#}");
     assert_eq!(item_statuses(&done, "implement"), ["done", "done", "done"]);
@@ -16471,10 +16481,15 @@ async fn an_interactive_item_switches_between_running_and_waiting_without_moving
     );
     assert_eq!(setup.states(id, "implement/t2"), ["queue"]);
 
-    // Ending t1 is what frees its place.
+    // Ending t1 is what frees its place; its agent hands back first, and
+    // the end waits for that last `user` to be recorded.
+    setup.type_line(&terminal, "reply_marked the work of t1");
+    setup.session_file_holds("the work of t1").await;
     setup
-        .say_and_end(id, "t1", &terminal, "the work of t1")
+        .history_is(id, "implement/t1", &["running", "user", "running", "user"])
         .await;
+    let (status, body) = setup.done_item(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let detail = setup
         .wait_for(id, "t2 to be in its Terminal", |detail| {
             maybe_item(detail, "implement", "t2")["terminal"].is_object()
@@ -16482,10 +16497,6 @@ async fn an_interactive_item_switches_between_running_and_waiting_without_moving
         .await;
     let terminal = item_terminal_id(&detail, "implement", "t2");
     setup.item_is(id, "t2", "waiting").await;
-    assert_eq!(
-        setup.states(id, "implement/t1"),
-        ["running", "user", "running", "user"]
-    );
     setup
         .say_and_end(id, "t2", &terminal, "the work of t2")
         .await;
@@ -19857,6 +19868,22 @@ impl Setup {
             .collect()
     }
 
+    /// Subscribes to the trigger changes once the Workflows launched so far
+    /// may no longer announce one: they may still do so on a slow machine, so
+    /// it drains the channel until it has been quiet for a while.
+    async fn quiet_trigger_changes(
+        &self,
+    ) -> broadcast::Receiver<crate::trigger_store::TriggerChange> {
+        let mut changes = self.state.trigger_changes.subscribe();
+        loop {
+            match tokio::time::timeout(Duration::from_millis(500), changes.recv()).await {
+                Err(_) | Ok(Err(broadcast::error::RecvError::Closed)) => break,
+                Ok(Ok(_)) | Ok(Err(broadcast::error::RecvError::Lagged(_))) => {}
+            }
+        }
+        changes
+    }
+
     /// Puts an Occurrence among the trigger's pending ones, as a deferral
     /// leaves it in the Archive.
     fn seed_pending(&self, name: &str, key: &str, subject: &str, values: &[(&str, &str)]) {
@@ -19866,19 +19893,27 @@ impl Setup {
             .send(crate::writer::WriterRequest::UpdateTriggerPending {
                 project_id: self.project_id,
                 name: name.to_string(),
-                add: vec![crate::trigger_store::Occurrence {
-                    key: key.to_string(),
-                    subject: Some(subject.to_string()),
-                    values: values
-                        .iter()
-                        .map(|(name, value)| (name.to_string(), value.to_string()))
-                        .collect(),
-                }],
+                add: vec![occurrence(key, subject, values)],
                 drop: Vec::new(),
                 reply,
             })
             .unwrap();
         answer.recv().unwrap().unwrap();
+    }
+}
+
+fn occurrence(
+    key: &str,
+    subject: &str,
+    values: &[(&str, &str)],
+) -> crate::trigger_store::Occurrence {
+    crate::trigger_store::Occurrence {
+        key: key.to_string(),
+        subject: Some(subject.to_string()),
+        values: values
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
     }
 }
 
@@ -20131,17 +20166,27 @@ async fn a_refused_launch_of_pending_occurrences_keeps_nothing_pending_whether_r
 async fn a_pending_occurrence_left_when_serve_stopped_is_retried_when_it_starts_again() {
     let setup = Setup::faked().await;
     let (_, hold, _) = setup.armed_spec_to_impl().await;
-    setup.seed_pending(
-        "spec-to-impl",
-        "late",
-        "77",
-        &[("workflow-name", "late"), ("deliverable-spec", "issue-43")],
-    );
-    // Nothing happens in the project: the pending Occurrence waits.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(setup.workflows_of("impl", 0).await.len(), 0);
-
-    let setup = setup.restarted().await;
+    // The Occurrence is left pending while `serve` is off, so the one that
+    // was arming the trigger cannot launch it before the stop.
+    let project_id = setup.project_id;
+    let setup = setup
+        .restarted_with(|conn, id| {
+            assert_eq!(id, project_id);
+            crate::trigger_store::update_pending(
+                conn,
+                id,
+                "spec-to-impl",
+                &[occurrence(
+                    "late",
+                    "77",
+                    &[("workflow-name", "late"), ("deliverable-spec", "issue-43")],
+                )],
+                &[],
+                chrono::Utc::now(),
+            )
+            .unwrap();
+        })
+        .await;
 
     let launched = setup.workflows_of("impl", 1).await;
     let detail = setup.detail(launched[0]["id"].as_i64().unwrap()).await;
@@ -22211,11 +22256,23 @@ async fn an_agent_check_session_is_linked_to_its_trigger_and_counted_out_of_work
     assert_eq!(status, StatusCode::OK);
     assert_eq!(detail["trigger_check"], link);
     // The Stats count its calls out of workflow, and it makes no Workflow.
-    let (_, stats) = setup
-        .get(&format!("/api/projects/{}/stats", setup.project_id))
-        .await;
+    // The session is linked when its check starts but archived when it ends:
+    // wait for its calls to reach the Stats.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let stats = loop {
+        let (_, stats) = setup
+            .get(&format!("/api/projects/{}/stats", setup.project_id))
+            .await;
+        if stats["cost_points"]
+            .as_array()
+            .is_some_and(|points| !points.is_empty())
+        {
+            break stats;
+        }
+        assert!(Instant::now() < deadline, "no cost point: {stats:#}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     let points = stats["cost_points"].as_array().unwrap();
-    assert!(!points.is_empty(), "{stats:#}");
     assert!(points.iter().all(|point| point["in_workflow"] == false));
     assert_eq!(stats["templates"], json!([]));
     assert_eq!(setup.workflows().await, json!([]));
@@ -22660,8 +22717,7 @@ async fn the_end_of_a_workflow_of_another_template_changes_nothing() {
     let ours = setup.run_flow("ours").await["id"].as_i64().unwrap();
     let before = setup.last_check_of_workflow("spec-to-impl", ours).await;
     setup.firings_of("spec-to-impl", 1).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let mut changes = setup.state.trigger_changes.subscribe();
+    let mut changes = setup.quiet_trigger_changes().await;
 
     let other = setup
         .launch_ok(json!({ "template": "other", "name": "theirs" }))
@@ -22683,8 +22739,7 @@ async fn an_end_already_looked_at_or_an_earlier_one_is_not_written_again() {
     setup.last_check_of_workflow("spec-to-impl", first).await;
     let latest = setup.run_flow("latest").await["id"].as_i64().unwrap();
     let before = setup.last_check_of_workflow("spec-to-impl", latest).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let mut changes = setup.state.trigger_changes.subscribe();
+    let mut changes = setup.quiet_trigger_changes().await;
 
     for workflow_id in [latest, first] {
         setup
@@ -22975,8 +23030,19 @@ async fn a_manual_check_cut_by_a_restart_of_serve_leaves_a_manual_only_trigger_a
     // again, so the check in progress ends with the restart.
     let setup = setup.restarted().await;
     std::fs::write(&files.release, "").unwrap();
-    let row = setup.trigger("prs-behind").await;
-    assert_eq!(row["checking_since"], Value::Null, "{row:#}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let row = setup.trigger("prs-behind").await;
+        let manual = setup.manual_check_of("prs-behind").await;
+        if row["checking_since"] == Value::Null && manual["available"] == json!(true) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the cut check to end: {row:#} {manual:#}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     setup.click("prs-behind").await;
     setup.runs(&files, 2).await;
 }
