@@ -20009,7 +20009,7 @@ async fn a_workflow_failed_by_a_format_mismatch_launches_nothing_for_a_workflow_
 }
 
 #[tokio::test]
-async fn a_workflow_end_trigger_watching_failed_launches_for_a_format_mismatch_with_the_failed_steps_stored_deliverable()
+async fn a_workflow_end_trigger_watching_failed_does_not_hand_on_the_deliverable_of_a_step_that_failed_its_format()
  {
     let setup = Setup::faked().await;
     setup.git_init_with_origin();
@@ -20028,10 +20028,12 @@ async fn a_workflow_end_trigger_watching_failed_launches_for_a_format_mismatch_w
     setup.write_template("impl", &impl_template(&hold));
     setup.write_trigger(
         "spec-to-impl",
-        &SPEC_TO_IMPL.replace(
-            "    template: flow\n",
-            "    template: flow\n    status: [failed]\n",
-        ),
+        &SPEC_TO_IMPL
+            .replace(
+                "    template: flow\n",
+                "    template: flow\n    status: [failed]\n",
+            )
+            .replace("{{deliverable-spec}}", "[{{deliverable-spec}}]"),
     );
     setup
         .arm(
@@ -20045,10 +20047,13 @@ async fn a_workflow_end_trigger_watching_failed_launches_for_a_format_mismatch_w
     assert_eq!(failed["status"], "failed", "{failed:#}");
     let launched = setup.workflows_of("impl", 1).await;
     let detail = setup.detail(launched[0]["id"].as_i64().unwrap()).await;
+    // The failed step keeps its deliverable, but the trigger gets none.
     assert_eq!(
-        detail["inputs"][0]["text"], "Un paragraphe en français",
-        "{detail:#}"
+        deliverable(&failed, "spec"),
+        "Un paragraphe en français",
+        "{failed:#}"
     );
+    assert_eq!(detail["inputs"][0]["text"], "[]", "{detail:#}");
     std::fs::write(&hold, "").unwrap();
 }
 

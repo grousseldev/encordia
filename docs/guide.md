@@ -592,7 +592,8 @@ by default; a cancelled Workflow never triggers, so `cancelled` is an error).
 Key and default Subject: the ended Workflow's id. Values: `{{workflow-id}}`,
 `{{workflow-name}}`, `{{workflow-status}}` and `{{deliverable-<step>}}` for each
 step of the watched template (validation checks the step exists; a step with
-no deliverable gives an empty text). A Workflow that fails, is retried and ends
+no deliverable, or that is not `done`, gives an empty text: a failed step's
+deliverable is never handed on). A Workflow that fails, is retried and ends
 `done` has one key: with `status: [failed, done]`, only its first matching end
 fires. Two triggers whose `workflow_end` edges form a cycle (a template that
 launches itself included) are refused on the first one that closes it.

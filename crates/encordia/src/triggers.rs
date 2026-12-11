@@ -43,7 +43,7 @@ use chrono::{DateTime, Local, SubsecRound, Utc};
 use encordia_core::arming::{
     ArmedTexts, ManualCheckBlock, TriggerState, manual_check_block, trigger_state,
 };
-use encordia_core::execution::WorkflowStatus;
+use encordia_core::execution::{StepStatus, WorkflowStatus};
 use encordia_core::firing::{self, FiringDecision, Occurrence};
 use encordia_core::trigger::{
     self, CheckResult, CommandMode, EndStatus, EndedWorkflow, StructuredOutput, Trigger,
@@ -1634,10 +1634,18 @@ fn ended_workflow(stored: &StoredWorkflow) -> Result<Option<EndedWorkflow>> {
     let Some(ended_at) = stored.ended_at else {
         return Ok(None);
     };
+    // Only a `done` step hands its deliverable on: a failed one keeps its own
+    // for the user to see, but a Trigger never reads it.
     let deliverables = view
         .steps
         .iter()
-        .map(|(step, row)| (step.id.clone(), row.deliverable.clone().unwrap_or_default()))
+        .map(|(step, row)| {
+            let deliverable = match row.status {
+                StepStatus::Done => row.deliverable.clone().unwrap_or_default(),
+                _ => String::new(),
+            };
+            (step.id.clone(), deliverable)
+        })
         .collect();
     Ok(Some(EndedWorkflow {
         id: stored.id,
