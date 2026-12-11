@@ -200,7 +200,7 @@ _Avoid_: output, handoff, artifact, result, last reply, final message
 
 **Deliverable format**:
 A regular expression a step's `deliverable_format` states and the whole Deliverable must match, checked when the Deliverable is read, before it is handed on. An autonomous step whose Deliverable does not match fails; "Step done" on a step the user ends is refused and the step keeps waiting. A repeated step has one, checked on each item's Deliverable.
-_Avoid_: schema, output format
+_Avoid_: schema, validation rule, output format
 
 **Marked reply**:
 A Reply in which the session gives its deliverable, between a line `<deliverable>` and a line `</deliverable>`.
