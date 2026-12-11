@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TriggerDetail } from '../bindings/TriggerDetail'
+import type { TriggerText } from '../bindings/TriggerText'
 import type { ArmTarget } from '../lib/triggerArming'
 import { fileDiff, repositoryStatus, startPoint, triggerDetail, triggerText } from '../test-data'
 import { ArmTriggerDialog } from './ArmTriggerDialog'
@@ -10,7 +11,7 @@ afterEach(cleanup)
 
 function open(
   target: ArmTarget,
-  overrides: { error?: string | null; pending?: boolean; startPoints?: ReturnType<typeof startPoint>[] } = {},
+  overrides: { loadText?: (path: string) => Promise<TriggerText>; error?: string | null; pending?: boolean; startPoints?: ReturnType<typeof startPoint>[] } = {},
 ) {
   const onSubmit = vi.fn()
   const onClose = vi.fn()
@@ -26,6 +27,7 @@ function open(
         startPointsError: null,
       }}
       target={target}
+      loadText={overrides.loadText ?? (() => Promise.reject(new Error('no load')))}
       error={overrides.error ?? null}
       pending={overrides.pending ?? false}
       onSubmit={onSubmit}
@@ -255,5 +257,65 @@ describe('ArmTriggerDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
 
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('shows each added, changed or removed skill file with its diff', () => {
+    open(
+      ready({
+        texts: [
+          triggerText(),
+          triggerText({
+            role: 'skill-file',
+            path: '.agents/skills/grilling/a.sh',
+            current: 'echo new\n',
+            armed: 'echo old\n',
+            diff: fileDiff({
+              path: '.agents/skills/grilling/a.sh',
+              status: 'modified',
+              additions: 1,
+              deletions: 1,
+              patch: '@@ -1 +1 @@\n-echo old\n+echo new\n',
+            }),
+          }),
+        ],
+      }),
+    )
+
+    expect(screen.getByText('.agents/skills/grilling/a.sh')).toBeTruthy()
+    expect(screen.getByText('+echo new', { exact: false })).toBeTruthy()
+    expect(screen.getByText('-echo old', { exact: false })).toBeTruthy()
+  })
+
+  it('loads the content and diff of a skill file referred to without content', async () => {
+    const path = '.agents/skills/grilling/big.md'
+    const loadText = vi.fn().mockResolvedValue(
+      triggerText({
+        role: 'skill-file',
+        path,
+        current: 'big\n',
+        diff: fileDiff({ path, status: 'added', additions: 1, deletions: 0, patch: '@@ -0,0 +1 @@\n+big\n' }),
+      }),
+    )
+    open(
+      ready({
+        texts: [
+          triggerText({
+            role: 'skill-file',
+            path,
+            current: null,
+            diff: null,
+            content_omitted: true,
+          }),
+        ],
+      }),
+      { loadText },
+    )
+
+    expect(screen.getByText(path)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Load content' }))
+
+    await waitFor(() => expect(screen.getByText('+big', { exact: false })).toBeTruthy())
+    expect(loadText).toHaveBeenCalledWith(path)
+    expect(screen.queryByRole('button', { name: 'Load content' })).toBeNull()
   })
 })

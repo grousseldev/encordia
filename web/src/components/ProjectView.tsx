@@ -16,7 +16,7 @@ import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { TriggerRow } from '../bindings/TriggerRow'
 import type { WorkflowRow } from '../bindings/WorkflowRow'
-import type { LaunchBody, WorkflowPlace } from '../lib/api'
+import { fetchTriggerText, type LaunchBody, type WorkflowPlace } from '../lib/api'
 import type { ArmTarget } from '../lib/triggerArming'
 import { formatProject, formatTimestamp } from '../lib/format'
 import { CostText } from './CostText'
@@ -155,7 +155,8 @@ export function ProjectView({
 }: ProjectViewProps) {
   const { project, sessions } = detail
   const count = project.session_count
-  const canHide = project.id !== null
+  const projectId = project.id
+  const canHide = projectId !== null
   const [formOpen, setFormOpen] = useState(false)
   // The template whose "Run" modal is open, if any.
   const runOpen = run.open
@@ -277,7 +278,7 @@ export function ProjectView({
               onDisarm={triggers.onDisarm}
             />
           )}
-          {armOpen !== null && project.root !== null && (
+          {armOpen !== null && project.root !== null && projectId !== null && (
             <ArmTriggerDialog
               name={armOpen.name}
               root={project.root}
@@ -289,6 +290,7 @@ export function ProjectView({
                 startPointsError: triggers.arm.startPoints.error,
               }}
               target={armOpen.target}
+              loadText={(path) => fetchTriggerText(projectId, armOpen.name, path)}
               error={triggers.arm.error}
               pending={triggers.arm.pending}
               onSubmit={(request) => triggers.arm.onSubmit(armOpen.name, request)}
