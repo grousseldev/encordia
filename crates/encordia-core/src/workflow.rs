@@ -81,11 +81,29 @@ pub struct Step {
     pub deliverables_from: Vec<String>,
 }
 
+/// A deliverable that does not match the step's `deliverable_format`: its
+/// message is the failure reason, naming the pattern and the start of the
+/// deliverable.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(
+    "deliverable does not match deliverable_format {pattern:?}: starts with {start:?}{}",
+    if *truncated { "…" } else { "" }
+)]
+pub struct DeliverableFormatMismatch {
+    pub pattern: String,
+    /// The first 80 characters of the deliverable.
+    pub start: String,
+    /// Whether the deliverable is longer than `start`.
+    pub truncated: bool,
+}
+
 impl Step {
-    /// `Err` with the failure reason when the step states a
-    /// `deliverable_format` that `deliverable` does not match: it names the
-    /// rule and the start of the deliverable.
-    pub fn check_deliverable_format(&self, deliverable: &str) -> Result<(), String> {
+    /// `Err` when the step states a `deliverable_format` that `deliverable`
+    /// does not match: its message is the failure reason.
+    pub fn check_deliverable_format(
+        &self,
+        deliverable: &str,
+    ) -> Result<(), DeliverableFormatMismatch> {
         let Some(pattern) = &self.deliverable_format else {
             return Ok(());
         };
@@ -94,15 +112,11 @@ impl Step {
             Ok(rule) if !rule.is_match(deliverable) => {}
             _ => return Ok(()),
         }
-        let start: String = deliverable.chars().take(80).collect();
-        let ellipsis = if deliverable.chars().count() > 80 {
-            "…"
-        } else {
-            ""
-        };
-        Err(format!(
-            "deliverable does not match deliverable_format {pattern:?}: starts with {start:?}{ellipsis}"
-        ))
+        Err(DeliverableFormatMismatch {
+            pattern: pattern.clone(),
+            start: deliverable.chars().take(80).collect(),
+            truncated: deliverable.chars().count() > 80,
+        })
     }
 }
 
@@ -1646,7 +1660,8 @@ mod tests {
         );
         let reason = step
             .check_deliverable_format("Statut : BLOQUÉ — no")
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(
             reason.contains("^Statut : OK") && reason.contains("Statut : BLOQUÉ"),
             "{reason}"
