@@ -195,8 +195,12 @@ A named configuration of a model that OpenCode applies (`provider/model#variant`
 _Avoid_: effort (that is the template's field), mode
 
 **Deliverable**:
-The text a step hands to later steps: what the last marked reply of its session holds between its deliverable tags. By default the steps that need it receive it; a step can instead name the earlier steps whose deliverables it receives. The template tells the step what it must contain.
+The text a step hands to later steps: what the last marked reply of its session holds between its deliverable tags. By default the steps that need it receive it; a step can instead name the earlier steps whose deliverables it receives. The template tells the step what it must contain, and can give it a Deliverable format.
 _Avoid_: output, handoff, artifact, result, last reply, final message
+
+**Deliverable format**:
+A regular expression a step's `deliverable_format` states and the whole Deliverable must match, checked when the Deliverable is read, before it is handed on. An autonomous step whose Deliverable does not match fails; "Step done" on a step the user ends is refused and the step keeps waiting. A repeated step has one, checked on each item's Deliverable.
+_Avoid_: schema, validation rule, output format
 
 **Marked reply**:
 A Reply in which the session gives its deliverable, between a line `<deliverable>` and a line `</deliverable>`.
