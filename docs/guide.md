@@ -709,7 +709,7 @@ step, errors included (OpenCode's `provider/model` and no `edits`, a skill that
 is in neither `.agents/skills/` nor `.claude/skills/`), and the session is
 always autonomous, in the project root. There is **no `timeout`**: a check
 runs until its process exits, and stopping `serve`, the pause and disarming
-kill it. The `SKILL.md` of its skills are armed with the trigger. Encordia
+kill it. The directory of each of its skills (`SKILL.md` and every other text file) is armed with the trigger. Encordia
 appends to your `prompt` the path of each skill, the deliverable instruction
 of a step, the format of an `occurrences` block (next to the `items` block of
 a step that others repeat over) and the declared `values`; the keys already
@@ -767,8 +767,11 @@ made at each launch from the armed ref, which must then be clean. For a
 structured command or an agent, the dialog also has an "Include current
 occurrences" box (see Baseline check below).
 
-What you accept is the trigger file, the launched template and the `SKILL.md`
-of each skill of its steps (and of its agent), as they are now. Before every check and every
+What you accept is the trigger file, the launched template and every text file
+of the directory of each skill of its steps (and of its agent: `SKILL.md`,
+scripts, reference files), as they are now. When the texts pass 100 KB in
+total, the dialog lists the later skill files by path only, with a "Load
+content" button that shows their diff; they are armed in full all the same. Before every check and every
 launch, Encordia reads them again: **any difference**, a skill added or
 removed included, makes the trigger **needs review**. No check runs and
 nothing launches until it is armed again, so a `git pull` never runs unread

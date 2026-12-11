@@ -37,7 +37,8 @@ YAML templates.
   validate it with `encordia template check`, then run it from the UI with
   per-step diffs, retry, resume and cancel.
 - **Triggers**: start a Workflow by itself from a cron, the end of another
-  Workflow, a command or an agent, once armed on your machine.
+  Workflow, a command or an agent, once armed on your machine from the texts
+  you reviewed (the template and every file of its skills' directories).
 - **Statistics**: cost, time, rework and context over time, per project,
   template and workflow; Subscription limits of the Sources you track.
 
