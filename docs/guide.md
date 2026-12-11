@@ -495,8 +495,8 @@ and a template with errors (`fixtures/templates/.encordia/workflows/unknown-keys
 ```text
 unknown-keys (fixtures/templates/.encordia/workflows/unknown-keys.yaml)
   line 2: unknown key "descripton" at the top level, expected version, description, inputs, steps
-  line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, parallel, deliverable, permissions, deliverables_from
-  line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, parallel, deliverable, permissions, deliverables_from
+  line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, parallel, deliverable, deliverable_format, permissions, deliverables_from
+  line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, parallel, deliverable, deliverable_format, permissions, deliverables_from
   line 12: step "second": missing required key "model"
   line 12: step "second": missing required key "interactive"
   line 16: step #3: missing required key "id"
@@ -1345,6 +1345,20 @@ stays visible even if the Source deletes the session file. A session still
 missing from the Archive after 10 seconds fails the step, and so does one
 with no Marked reply ("no deliverable: …"): Retry and Take over apply.
 Deliverables stored before this rule stay as they are.
+
+**Deliverable format.** A step may state `deliverable_format`, a regular
+expression the whole deliverable must match (`^Statut : OK` checks the first
+line, `^#[0-9]+ https://\S+$` a one-line value a Trigger passes on as an
+input). `template check` rejects an expression that does not compile, on the
+key's line. When an autonomous step's deliverable is read, before its gate and
+before an `items` block is checked, a mismatch fails the step with
+`deliverable does not match deliverable_format "<rule>": starts with "<start>"`
+(Retry and Take over apply); Encordia never resumes the session on its own to
+fix it. **Step done** on a step you end yourself (interactive, or taken over)
+is refused with `409` and the same message, and the step keeps waiting, so you
+ask the agent for a matching deliverable in the same session. A repeated step
+has one rule, checked against each item's deliverable. A step with no
+`deliverable_format` is not checked.
 
 **Gates.** A step with `gate: true` is `waiting` once its deliverable is
 read; nothing that needs it starts. On the Workflow's page, you read the
