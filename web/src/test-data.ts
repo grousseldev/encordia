@@ -566,6 +566,7 @@ export function triggerText(overrides: Partial<TriggerText> = {}): TriggerText {
       deletions: 0,
       patch: '@@ -0,0 +1 @@\n+version: 1\n',
     }),
+    content_omitted: false,
     ...overrides,
   }
 }
