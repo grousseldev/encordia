@@ -52,8 +52,8 @@ NEVER:
 | `for_each` | string | no | none | the id of a step | That step must not have a `for_each`. Implies a need on it. |
 | `parallel` | boolean | no | `false` | `true`, `false` | Only on a step with `for_each`. |
 | `deliverable` | string | no | none | any non-empty text | Describes what the step hands over. |
+| `deliverable_format` | string | no | none | a valid regular expression | Checked against the whole deliverable when it is read: an autonomous step fails (no retry), "Step done" answers 409 and the step keeps waiting. `^` anchors on the start (`^Statut : OK` checks the first line). |
 | `permissions` | string | no | `default` | `default`, `edits`, `all` | `opencode`: `default` or `all`; interactive `opencode`: `default` only. |
-| `deliverable_format` | string | no | none | a valid regular expression | Checked against the whole deliverable when an autonomous step ends. `^` anchors on the start (`^Statut : OK` checks the first line). A mismatch fails the step, with no retry. |
 | `deliverables_from` | list of strings | no | the direct `needs` | ids of ancestor steps | `[]` means none. No duplicate; each must be an ancestor. |
 
 Any other key, at the top level or in a step, is an error: a typo is never ignored.
