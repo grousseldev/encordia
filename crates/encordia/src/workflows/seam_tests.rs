@@ -4599,6 +4599,7 @@ async fn a_session_change_of_the_terminal_moves_the_step_to_the_new_session() {
 
         let detail = setup
             .wait_for(id, "the step to follow the new session", |detail| {
+                // The step can show the new session while still `running`.
                 row(detail, "talk")["status"] == "waiting"
                     && row(detail, "talk")["session"]["session_id"]
                         .as_str()
@@ -9442,6 +9443,8 @@ async fn resume_of_a_repeated_step_keeps_its_done_items_and_runs_the_stopped_one
         [(killed.clone(), "resume".to_string(), None)]
     );
 
+    // Released only now: earlier, the resumed item could end before the
+    // assertions above read it running.
     std::fs::write(&release, "").unwrap();
     let done = setup.finished(id).await;
     assert_eq!(done["status"], "done", "{done:#}");
