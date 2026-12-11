@@ -2256,7 +2256,12 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   armed, diff}`: `diff` is `encordia_core::diff::line_diff(path, armed,
   current)` (a missing text is `None`) in the `FileDiff` shape (unified patch,
   3 lines of context, a first Arming shows every file `added`, a text gone is
-  `deleted`) or `null` when equal.
+  `deleted`) or `null` when equal. Past 100 KB of texts in total (counted in
+  order), each `skill-file` text that would pass it is only referred to
+  (`content_omitted: true`, `current`, `armed` and `diff` `null`) in the detail
+  and in the `arm` answer; `GET .../triggers/{name}/text?path=<path>` answers
+  the whole `TriggerText` of one listed path (`404` for any other, the path is
+  never joined to a file path). `fingerprint` still covers the full content.
   `fingerprint` is `encordia_core::arming::fingerprint` of the current
   texts: FNV-1a 64 as 16 hexadecimal digits over (role, path, text) in order,
   each field ended by byte `0xff`. `place` is `{"cwd": path}`, `{"new_worktree":
