@@ -2263,7 +2263,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   3 lines of context, a first Arming shows every file `added`, a text gone is
   `deleted`) or `null` when equal. Past 100 KB of texts in total (counted in
   order, each text weighing its current text, its armed text and its diff
-  patch), each `skill-file` text that would pass it is only referred to
+  patch; a `skill-file` that would push the total past it does not count and
+  the next ones are judged the same way, the texts of other roles are always
+  sent in full and count), each such `skill-file` text is only referred to
   (`content_omitted: true`, `current` and `armed` `null`, `diff` kept with its
   status and line counts but an empty `patch`, `null` when the text did not
   change) in the detail and in the `arm` answer;
