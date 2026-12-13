@@ -2262,7 +2262,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   current)` (a missing text is `None`) in the `FileDiff` shape (unified patch,
   3 lines of context, a first Arming shows every file `added`, a text gone is
   `deleted`) or `null` when equal. Past 100 KB of texts in total (counted in
-  order), each `skill-file` text that would pass it is only referred to
+  order, each text weighing its current text, its armed text and its diff
+  patch), each `skill-file` text that would pass it is only referred to
   (`content_omitted: true`, `current`, `armed` and `diff` `null`) in the detail
   and in the `arm` answer; `GET .../triggers/{name}/text?path=<path>` answers
   the whole `TriggerText` of one listed path (`404` for any other, the path is
