@@ -783,8 +783,7 @@ answers `409` without arming anything when they changed in the meantime. A
 trigger whose file is deleted is disarmed (state `removed`, its history stays
 readable, also when it was disarmed by hand before), a renamed file is a new,
 unarmed trigger, and an armed trigger whose file becomes invalid stops being
-checked until it is fixed and reviewed again. The other files of a skill
-directory are not covered.
+checked until it is fixed and reviewed again.
 
 > **Team warning.** A trigger is shared through git but armed on each machine.
 > If two teammates arm the same trigger, each one's `serve` launches its own
