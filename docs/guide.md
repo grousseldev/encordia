@@ -709,13 +709,14 @@ step, errors included (OpenCode's `provider/model` and no `edits`, a skill that
 is in neither `.agents/skills/` nor `.claude/skills/`), and the session is
 always autonomous, in the project root. There is **no `timeout`**: a check
 runs until its process exits, and stopping `serve`, the pause and disarming
-kill it. The directory of each of its skills (`SKILL.md` and every other text file) is armed with the trigger. Encordia
-appends to your `prompt` the path of each skill, the deliverable instruction
-of a step, the format of an `occurrences` block (next to the `items` block of
-a step that others repeat over) and the declared `values`; the keys already
-consumed are never sent, deduplication stays Encordia's. The agent gives its
-Occurrences in one fenced block inside its deliverable, one JSON line each,
-with the lines of a structured command:
+kill it. The directory of each of its skills (`SKILL.md` and every other text
+file) is armed with the trigger. Encordia appends to your `prompt` the path of
+each skill, the deliverable instruction of a step, the format of an
+`occurrences` block (next to the `items` block of a step that others repeat
+over) and the declared `values`; the keys already consumed are never sent,
+deduplication stays Encordia's. The agent gives its Occurrences in one fenced
+block inside its deliverable, one JSON line each, with the lines of a
+structured command:
 
 ````text
 ```occurrences
@@ -771,19 +772,19 @@ What you accept is the trigger file, the launched template and every text file
 of the directory of each skill of its steps (and of its agent: `SKILL.md`,
 scripts, reference files), as they are now. When the texts pass 100 KB in
 total, the dialog lists the later skill files by path only, with a "Load
-content" button that shows their diff; they are armed in full all the same. Before every check and every
-launch, Encordia reads them again: **any difference**, a skill added or
-removed included, makes the trigger **needs review**. No check runs and
-nothing launches until it is armed again, so a `git pull` never runs unread
-work. Only the current armed version is kept, and re-arming keeps the
-consumed keys, the Firings and the pending Occurrences. A request to arm sends
-the fingerprint of the files it displayed, and the server answers `409`
-without arming anything when they changed in the meantime. A trigger whose file
-is deleted is disarmed (state `removed`, its history stays readable, also when
-it was disarmed by hand before), a renamed file is a new, unarmed trigger, and
-an armed trigger whose file becomes invalid stops being checked until it is
-fixed and reviewed again. The other files of a skill directory are not
-covered.
+content" button that shows their diff; they are armed in full all the same.
+Before every check and every launch, Encordia reads them again: **any
+difference**, a skill added or removed included, makes the trigger **needs
+review**. No check runs and nothing launches until it is armed again, so a
+`git pull` never runs unread work. Only the current armed version is kept, and
+re-arming keeps the consumed keys, the Firings and the pending Occurrences. A
+request to arm sends the fingerprint of the files it displayed, and the server
+answers `409` without arming anything when they changed in the meantime. A
+trigger whose file is deleted is disarmed (state `removed`, its history stays
+readable, also when it was disarmed by hand before), a renamed file is a new,
+unarmed trigger, and an armed trigger whose file becomes invalid stops being
+checked until it is fixed and reviewed again. The other files of a skill
+directory are not covered.
 
 > **Team warning.** A trigger is shared through git but armed on each machine.
 > If two teammates arm the same trigger, each one's `serve` launches its own
