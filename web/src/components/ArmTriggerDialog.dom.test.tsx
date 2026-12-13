@@ -15,7 +15,7 @@ function open(
 ) {
   const onSubmit = vi.fn()
   const onClose = vi.fn()
-  render(
+  const dialog = (shown: ArmTarget) => (
     <ArmTriggerDialog
       name="nightly"
       root="/work/app"
@@ -26,15 +26,16 @@ function open(
         startPoints: overrides.startPoints ?? [startPoint({ ref: 'origin/main' })],
         startPointsError: null,
       }}
-      target={target}
+      target={shown}
       loadText={overrides.loadText ?? (() => Promise.reject(new Error('no load')))}
       error={overrides.error ?? null}
       pending={overrides.pending ?? false}
       onSubmit={onSubmit}
       onClose={onClose}
-    />,
+    />
   )
-  return { onSubmit, onClose }
+  const { rerender } = render(dialog(target))
+  return { onSubmit, onClose, show: (shown: ArmTarget) => rerender(dialog(shown)) }
 }
 
 function ready(overrides: Partial<TriggerDetail> = {}): ArmTarget {
@@ -317,5 +318,33 @@ describe('ArmTriggerDialog', () => {
     await waitFor(() => expect(screen.getByText('+big', { exact: false })).toBeTruthy())
     expect(loadText).toHaveBeenCalledWith(path)
     expect(screen.queryByRole('button', { name: 'Load content' })).toBeNull()
+  })
+
+  it('drops the content loaded once the detail is read again with another fingerprint', async () => {
+    const path = '.agents/skills/grilling/big.md'
+    const omitted = (fingerprint: string): ArmTarget =>
+      ready({
+        fingerprint,
+        texts: [
+          triggerText({ role: 'skill-file', path, current: null, diff: null, content_omitted: true }),
+        ],
+      })
+    const loadText = vi.fn().mockResolvedValue(
+      triggerText({
+        role: 'skill-file',
+        path,
+        current: 'big\n',
+        diff: fileDiff({ path, status: 'added', additions: 1, deletions: 0, patch: '@@ -0,0 +1 @@\n+big\n' }),
+      }),
+    )
+    const { show } = open(omitted('aaaaaaaaaaaaaaaa'), { loadText })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load content' }))
+    await waitFor(() => expect(screen.getByText('+big', { exact: false })).toBeTruthy())
+
+    show(omitted('bbbbbbbbbbbbbbbb'))
+
+    expect(screen.getByRole('button', { name: 'Load content' })).toBeTruthy()
+    expect(screen.queryByText('+big', { exact: false })).toBeNull()
   })
 })

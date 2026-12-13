@@ -72,7 +72,13 @@ export function ArmTriggerDialog({ name, target, onClose, ...rest }: ArmTriggerD
         </p>
       )}
       {target.state === 'ready' && (
-        <ArmForm detail={target.detail} rearm={rearm} onClose={onClose} {...rest} />
+        <ArmForm
+          key={target.detail.fingerprint}
+          detail={target.detail}
+          rearm={rearm}
+          onClose={onClose}
+          {...rest}
+        />
       )}
     </Dialog>
   )
