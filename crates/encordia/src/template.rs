@@ -157,23 +157,28 @@ fn script_texts(repo: &Path, run: &[String]) -> Vec<ArmingText> {
         let Ok(real) = fs::canonicalize(repo.join(word)) else {
             continue;
         };
-        let Ok(relative) = real.strip_prefix(&root) else {
+        let Some(text) = repo_text(&root, &real, "script") else {
             continue;
         };
-        let Ok(text) = fs::read_to_string(&real) else {
-            continue;
-        };
-        let path = relative.to_string_lossy().into_owned();
-        if texts.iter().any(|known| known.path == path) {
+        if texts.iter().any(|known| known.path == text.path) {
             continue;
         }
-        texts.push(ArmingText {
-            role: "script".to_string(),
-            path,
-            text,
-        });
+        texts.push(text);
     }
     texts
+}
+
+/// The text of the canonical file `real` as a text of `role`, with its path
+/// relative to the canonical repository `root`; `None` for a file outside the
+/// repository or that is not text.
+fn repo_text(root: &Path, real: &Path, role: &str) -> Option<ArmingText> {
+    let relative = real.strip_prefix(root).ok()?;
+    let text = fs::read_to_string(real).ok()?;
+    Some(ArmingText {
+        role: role.to_string(),
+        path: relative.to_string_lossy().into_owned(),
+        text,
+    })
 }
 
 /// The other text files found recursively under the skill directory `dir`
@@ -193,17 +198,7 @@ fn skill_file_texts(repo: &Path, dir: &Path) -> Vec<ArmingText> {
         if skill_md.as_ref() == Some(&real) {
             continue;
         }
-        let Ok(relative) = real.strip_prefix(&root) else {
-            continue;
-        };
-        let Ok(text) = fs::read_to_string(&real) else {
-            continue;
-        };
-        texts.push(ArmingText {
-            role: "skill-file".to_string(),
-            path: relative.to_string_lossy().into_owned(),
-            text,
-        });
+        texts.extend(repo_text(&root, &real, "skill-file"));
     }
     texts.sort_by(|a, b| a.path.cmp(&b.path));
     texts.dedup_by(|a, b| a.path == b.path);
