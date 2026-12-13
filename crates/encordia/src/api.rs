@@ -10287,8 +10287,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_skill_files_of_an_agent_trigger_are_armed_once_even_when_a_step_shares_the_skill()
-    {
+    async fn the_skill_files_of_an_agent_trigger_are_armed_once_when_a_skill_or_a_file_is_shared() {
         const WATCH: &str = "version: 1\ndescription: Watch\nwhen:\n  agent:\n    every: 30m\n    source: opencode\n    model: anthropic/m1\n    effort: low\n    skills: [tidy, grilling]\n    values: [pr]\n    prompt: List them.\ntemplate: deps\n";
         let (temp, path) = temp_archive();
         let (router, id, repo) = triggers_project(&temp, &path, &[("watch.yaml", WATCH)]).await;
@@ -10297,6 +10296,8 @@ mod tests {
         std::fs::write(skills.join("tidy/SKILL.md"), "tidy\n").unwrap();
         std::fs::write(skills.join("tidy/clean.sh"), "echo clean\n").unwrap();
         std::fs::write(skills.join("grilling/ask.md"), "more\n").unwrap();
+        std::fs::write(skills.join("grilling/common.md"), "shared\n").unwrap();
+        std::os::unix::fs::symlink("../grilling/common.md", skills.join("tidy/common.md")).unwrap();
 
         let (_, detail) = request(&router, &format!("/api/projects/{id}/triggers/watch")).await;
 
@@ -10313,6 +10314,7 @@ mod tests {
                 ".encordia/workflows/deps.yaml",
                 ".agents/skills/grilling/SKILL.md",
                 ".agents/skills/grilling/ask.md",
+                ".agents/skills/grilling/common.md",
                 ".agents/skills/tidy/SKILL.md",
                 ".agents/skills/tidy/clean.sh",
             ],
