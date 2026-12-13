@@ -192,7 +192,7 @@ struct TriggerText {
     armed: Option<String>,
     diff: Option<FileDiff>,
     /// The text is only referred to (`current`, `armed` and `diff` are
-    /// `None`) because the Arming texts passed [`TEXTS_SIZE_LIMIT`]; its
+    /// null) because the Arming texts passed the 100 KB size limit; its
     /// content comes from `GET .../triggers/{name}/text?path=`.
     content_omitted: bool,
 }
