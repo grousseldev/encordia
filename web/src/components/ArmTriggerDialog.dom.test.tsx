@@ -347,4 +347,36 @@ describe('ArmTriggerDialog', () => {
     expect(screen.getByRole('button', { name: 'Load content' })).toBeTruthy()
     expect(screen.queryByText('+big', { exact: false })).toBeNull()
   })
+
+  it('says whether a skill file referred to without content was added, changed, removed or unchanged', () => {
+    const omitted = (name: string, status: 'added' | 'modified' | 'deleted' | null) => {
+      const path = `.agents/skills/grilling/${name}`
+      return triggerText({
+        role: 'skill-file',
+        path,
+        current: null,
+        diff: status === null ? null : fileDiff({ path, status, additions: 3, deletions: 2, patch: '' }),
+        content_omitted: true,
+      })
+    }
+    open(
+      ready({
+        texts: [
+          omitted('new.md', 'added'),
+          omitted('edited.md', 'modified'),
+          omitted('gone.md', 'deleted'),
+          omitted('same.md', null),
+        ],
+      }),
+    )
+
+    const statusOf = (name: string) =>
+      screen.getByText(`.agents/skills/grilling/${name}`).closest('li')
+    expect(statusOf('new.md')?.querySelector('[title="added"]')).not.toBeNull()
+    expect(statusOf('edited.md')?.querySelector('[title="modified"]')).not.toBeNull()
+    expect(statusOf('edited.md')?.textContent).toContain('+3 −2')
+    expect(statusOf('gone.md')?.querySelector('[title="deleted"]')).not.toBeNull()
+    expect(statusOf('same.md')?.textContent).toContain('unchanged')
+    expect(screen.getAllByRole('button', { name: 'Load content' })).toHaveLength(4)
+  })
 })

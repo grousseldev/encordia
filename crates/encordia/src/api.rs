@@ -10200,7 +10200,10 @@ mod tests {
         assert!(a["current"].is_string());
         assert_eq!(b["role"], "skill-file");
         assert_eq!(b["content_omitted"], true);
-        assert!(b["current"].is_null() && b["armed"].is_null() && b["diff"].is_null());
+        assert!(b["current"].is_null() && b["armed"].is_null());
+        assert_eq!(b["diff"]["status"], "added");
+        assert_eq!(b["diff"]["additions"], 1);
+        assert_eq!(b["diff"]["patch"], "");
         let essential = text_of(&detail, ".agents/skills/grilling/SKILL.md");
         assert_eq!(essential["content_omitted"], false);
 
@@ -10209,6 +10212,7 @@ mod tests {
         let armed: Value = serde_json::from_str(&armed).unwrap();
         let b = text_of(&armed, ".agents/skills/grilling/b.sh");
         assert_eq!(b["content_omitted"], true);
+        assert!(b["diff"].is_null(), "unchanged since it was armed: {b}");
         assert_eq!(state_of(&router, id, "nightly").await, "armed");
 
         std::fs::write(skill_dir.join("b.sh"), "x\n").unwrap();
@@ -10284,6 +10288,14 @@ mod tests {
         assert_eq!(detail["state"], "needs_review");
         assert!(!omitted(&detail, ".agents/skills/grilling/a.md"));
         assert!(omitted(&detail, ".agents/skills/grilling/b.sh"), "{detail}");
+        let b = detail["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["path"] == ".agents/skills/grilling/b.sh")
+            .unwrap();
+        assert_eq!(b["diff"]["status"], "modified");
+        assert_eq!(b["diff"]["patch"], "");
     }
 
     #[tokio::test]

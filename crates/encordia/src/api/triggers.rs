@@ -191,9 +191,11 @@ struct TriggerText {
     current: Option<String>,
     armed: Option<String>,
     diff: Option<FileDiff>,
-    /// The text is only referred to (`current`, `armed` and `diff` are
-    /// null) because the Arming texts passed the 100 KB size limit; its
-    /// content comes from `GET .../triggers/{name}/text?path=`.
+    /// The text is only referred to (`current` and `armed` are null, `diff`
+    /// keeps its status and line counts but has no patch, and is null when the
+    /// text did not change) because the Arming texts passed the 100 KB size
+    /// limit; its content and patch come from
+    /// `GET .../triggers/{name}/text?path=`.
     content_omitted: bool,
 }
 
@@ -532,7 +534,10 @@ impl Entry {
                     path: text.path,
                     current: None,
                     armed: None,
-                    diff: None,
+                    diff: text.diff.map(|diff| FileDiff {
+                        patch: String::new(),
+                        ..diff
+                    }),
                     content_omitted: true,
                 });
             } else {

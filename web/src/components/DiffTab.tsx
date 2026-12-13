@@ -28,6 +28,16 @@ const GLYPHS: Record<FileStatus, { glyph: string; color: string }> = {
   renamed: { glyph: '→', color: 'text-info' },
 }
 
+/** The glyph of a file status, its tooltip being the status. */
+export function StatusGlyph({ status }: { status: FileStatus }) {
+  const { glyph, color } = GLYPHS[status]
+  return (
+    <span className={`font-bold ${color}`} title={status}>
+      {glyph}
+    </span>
+  )
+}
+
 export function DiffTab({ diff, loadBlob }: { diff: LoadedStepDiff; loadBlob?: LoadBlob }) {
   const preview = useMarkdownPreview(loadBlob)
   return (
@@ -184,7 +194,6 @@ function FileBlock({
   badge?: string
   onPreview?: OnPreview
 }) {
-  const { glyph, color } = GLYPHS[file.status]
   const path = file.old_path === null ? file.path : `${file.old_path} → ${file.path}`
   return (
     <details
@@ -192,9 +201,7 @@ function FileBlock({
       className="rounded border border-border"
     >
       <summary className="flex cursor-pointer items-baseline gap-2 px-2 py-1">
-        <span className={`font-bold ${color}`} title={file.status}>
-          {glyph}
-        </span>
+        <StatusGlyph status={file.status} />
         <span className="min-w-0 flex-1 break-all font-mono text-xs">{path}</span>
         {badge !== undefined && (
           <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-xs font-medium">
