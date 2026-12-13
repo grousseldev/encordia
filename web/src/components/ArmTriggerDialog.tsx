@@ -1,13 +1,14 @@
 // The arming dialog (milestone 10, ADR 0042, spec #387, ticket #393), on the
 // `Dialog` shell: the per-file diff of what the user accepts (the trigger
 // file, the template, the files of its steps' skill directories; a file only
-// referred to by the size limit has a "Load content" button), the file's errors (Arm
-// is off while there are any), where its Workflows run (the project root, a
-// worktree, or a new Workflow worktree from a Start point, the Default
-// branch by default, as the Run box offers) and the warning that teammates
-// who arm the same trigger launch their own Workflows. The request
-// belongs to the page around it (`ProjectPage`): it gets the fingerprint
-// read and the place chosen, and the server's refusal comes back as `error`.
+// referred to by the size limit shows its status and a "Load content"
+// button), the file's errors (Arm is off while there are any), where its
+// Workflows run (the project root, a worktree, or a new Workflow worktree
+// from a Start point, the Default branch by default, as the Run box offers)
+// and the warning that teammates who arm the same trigger launch their own
+// Workflows. The request belongs to the page around it (`ProjectPage`): it
+// gets the fingerprint read and the place chosen, and the server's refusal
+// comes back as `error`.
 
 import { useState, type FormEvent } from 'react'
 import type { TriggerDetail } from '../bindings/TriggerDetail'
@@ -27,7 +28,7 @@ import {
 } from '../lib/workflowWorktree'
 import { CwdSelect } from './CwdSelect'
 import { Dialog } from './Dialog'
-import { DiffFiles } from './DiffTab'
+import { DiffFiles, StatusGlyph } from './DiffTab'
 import { StartFromSelect } from './StartFromSelect'
 
 export interface ArmTriggerDialogProps {
@@ -108,7 +109,9 @@ function ArmForm({
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({})
   const texts = detail.texts.map((text) => loaded[text.path] ?? text)
   const omitted = texts.filter((text) => text.content_omitted)
-  const files = texts.flatMap((text) => (text.diff === null ? [] : [text.diff]))
+  const files = texts.flatMap((text) =>
+    text.diff === null || text.content_omitted ? [] : [text.diff],
+  )
   const unchanged = texts.length - files.length - omitted.length
 
   async function load(path: string) {
@@ -177,7 +180,17 @@ function ArmForm({
                 key={text.path}
                 className="flex flex-wrap items-center gap-3 rounded border border-border px-3 py-1"
               >
+                {text.diff === null ? (
+                  <span className="text-xs text-muted">unchanged</span>
+                ) : (
+                  <StatusGlyph status={text.diff.status} />
+                )}
                 <span className="font-mono text-xs">{text.path}</span>
+                {text.diff !== null && (
+                  <span className="font-mono text-xs">
+                    {`+${text.diff.additions} −${text.diff.deletions}`}
+                  </span>
+                )}
                 <button
                   type="button"
                   disabled={loading.includes(text.path)}

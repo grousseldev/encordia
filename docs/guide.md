@@ -771,9 +771,9 @@ occurrences" box (see Baseline check below).
 What you accept is the trigger file, the launched template and every text file
 of the directory of each skill of its steps (and of its agent: `SKILL.md`,
 scripts, reference files), as they are now. When the texts pass 100 KB in
-total, the dialog lists the later skill files by path only, with a "Load
-content" button that shows their diff; they are armed in full all the same.
-Before every check and every launch, Encordia reads them again: **any
+total, the dialog lists the later skill files by path and status only, with a
+"Load content" button that shows their diff; they are armed in full all the
+same. Before every check and every launch, Encordia reads them again: **any
 difference**, a skill added or removed included, makes the trigger **needs
 review**. No check runs and nothing launches until it is armed again, so a
 `git pull` never runs unread work. Only the current armed version is kept, and

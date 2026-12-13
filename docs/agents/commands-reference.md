@@ -2264,12 +2264,16 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `deleted`) or `null` when equal. Past 100 KB of texts in total (counted in
   order, each text weighing its current text, its armed text and its diff
   patch), each `skill-file` text that would pass it is only referred to
-  (`content_omitted: true`, `current`, `armed` and `diff` `null`) in the detail
-  and in the `arm` answer; `GET .../triggers/{name}/text?path=<path>` answers
-  the whole `TriggerText` of one listed path (`404` for any other, the path is
-  never joined to a file path). The arming dialog lists a referred-to file by
-  its path with a "Load content" button that calls that route and then shows
-  its content diff. `fingerprint` still covers the full content.
+  (`content_omitted: true`, `current` and `armed` `null`, `diff` kept with its
+  status and line counts but an empty `patch`, `null` when the text did not
+  change) in the detail and in the `arm` answer;
+  `GET .../triggers/{name}/text?path=<path>` answers the whole `TriggerText`
+  of one listed path (`404` for any other, the path is never joined to a file
+  path).
+  The arming dialog lists a referred-to file by its path and its status
+  (added, changed, removed or unchanged) with a "Load content" button that
+  calls that route and then shows its content diff. `fingerprint` still covers
+  the full content.
   `fingerprint` is `encordia_core::arming::fingerprint` of the current
   texts: FNV-1a 64 as 16 hexadecimal digits over (role, path, text) in order,
   each field ended by byte `0xff`. `place` is `{"cwd": path}`, `{"new_worktree":
