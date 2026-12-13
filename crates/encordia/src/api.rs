@@ -10230,6 +10230,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_trigger_armed_with_only_the_skill_md_needs_review_once_the_skill_directory_holds_another_file()
+     {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        let skill_dir = repo.join(".agents/skills/grilling");
+        assert_eq!(std::fs::read_dir(&skill_dir).unwrap().count(), 1);
+        let (status, armed) = arm_at_root(&router, id, "nightly", &repo).await;
+        assert_eq!(status, StatusCode::OK, "{armed}");
+        assert_eq!(state_of(&router, id, "nightly").await, "armed");
+
+        std::fs::write(skill_dir.join("notes.md"), "notes\n").unwrap();
+
+        let (_, detail) = request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+        assert_eq!(detail["state"], "needs_review");
+        let added = detail["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["path"] == ".agents/skills/grilling/notes.md")
+            .unwrap_or_else(|| panic!("{detail}"));
+        assert_eq!(added["role"], "skill-file");
+        assert_eq!(added["armed"], Value::Null);
+        assert_eq!(added["diff"]["status"], "added");
+    }
+
+    #[tokio::test]
     async fn a_changed_skill_file_counts_its_armed_content_and_its_diff_toward_the_size_limit() {
         let (temp, path) = temp_archive();
         let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
