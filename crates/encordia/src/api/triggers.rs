@@ -198,8 +198,9 @@ struct TriggerText {
 }
 
 /// What the texts of an Arming may total in a [`TriggerDetail`] (ADR 0042
-/// counts on under 100 KB). Past it, the `skill-file` texts are only referred
-/// to; the fingerprint still covers their whole content.
+/// counts on under 100 KB), each text weighing what it sends: its current
+/// text, its armed text and its diff patch. Past it, the `skill-file` texts
+/// are only referred to; the fingerprint still covers their whole content.
 const TEXTS_SIZE_LIMIT: usize = 100_000;
 
 /// Query of `GET /api/projects/{project_id}/triggers/{name}/text`.
@@ -516,16 +517,15 @@ impl Entry {
     }
 
     /// The texts of the dialog: in order, a `skill-file` text that would
-    /// take the total past [`TEXTS_SIZE_LIMIT`] is only referred to.
+    /// take the total past [`TEXTS_SIZE_LIMIT`] is only referred to. A text
+    /// weighs its current text, its armed text and its diff patch.
     fn limited_texts(&self) -> Vec<TriggerText> {
         let mut total = 0;
         let mut texts = Vec::new();
         for text in self.full_texts() {
-            let size = text
-                .current
-                .as_ref()
-                .or(text.armed.as_ref())
-                .map_or(0, String::len);
+            let size = text.current.as_ref().map_or(0, String::len)
+                + text.armed.as_ref().map_or(0, String::len)
+                + text.diff.as_ref().map_or(0, |diff| diff.patch.len());
             if text.role == "skill-file" && total + size > TEXTS_SIZE_LIMIT {
                 texts.push(TriggerText {
                     role: text.role,

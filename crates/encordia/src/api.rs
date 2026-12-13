@@ -10179,7 +10179,7 @@ mod tests {
         let (temp, path) = temp_archive();
         let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
         let skill_dir = repo.join(".agents/skills/grilling");
-        let big = "x".repeat(60_000) + "\n";
+        let big = "x".repeat(30_000) + "\n";
         std::fs::write(skill_dir.join("a.md"), &big).unwrap();
         std::fs::write(skill_dir.join("b.sh"), &big).unwrap();
         let uri = format!("/api/projects/{id}/triggers/nightly");
@@ -10227,6 +10227,37 @@ mod tests {
         assert_eq!(loaded["content_omitted"], false);
         let (status, _) = request(&router, &format!("{uri}/text?path=nope.md")).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_changed_skill_file_counts_its_armed_content_and_its_diff_toward_the_size_limit() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        let skill_dir = repo.join(".agents/skills/grilling");
+        std::fs::write(skill_dir.join("a.md"), "x".repeat(20_000) + "\n").unwrap();
+        std::fs::write(skill_dir.join("b.sh"), "x".repeat(20_000) + "\n").unwrap();
+        let uri = format!("/api/projects/{id}/triggers/nightly");
+        let omitted = |detail: &Value, path: &str| -> bool {
+            detail["texts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["path"] == path)
+                .unwrap()["content_omitted"]
+                .as_bool()
+                .unwrap()
+        };
+        let (status, armed) = arm_at_root(&router, id, "nightly", &repo).await;
+        assert_eq!(status, StatusCode::OK, "{armed}");
+        let (_, unchanged) = request(&router, &uri).await;
+        assert!(!omitted(&unchanged, ".agents/skills/grilling/b.sh"));
+
+        std::fs::write(skill_dir.join("b.sh"), "y".repeat(20_000) + "\n").unwrap();
+
+        let (_, detail) = request(&router, &uri).await;
+        assert_eq!(detail["state"], "needs_review");
+        assert!(!omitted(&detail, ".agents/skills/grilling/a.md"));
+        assert!(omitted(&detail, ".agents/skills/grilling/b.sh"), "{detail}");
     }
 
     #[tokio::test]
