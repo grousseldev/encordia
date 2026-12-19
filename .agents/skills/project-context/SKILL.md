@@ -111,7 +111,9 @@ Rules:
      limit, a follow-up).
 
   Keep the two labels in English; the text follows the language given in
-  `$ctx/README.md`.
+  `$ctx/README.md`. The same language applies to the prose of `state.md`
+  (focus, entry titles, decisions, watch outs, open threads); its section
+  headings and front matter stay in English.
 - Under 40 lines, usually under 10. Link, never copy: the diff, the ADR and
   the issue hold the detail.
 - Use the repository's glossary (`CONTEXT.md` when it exists).
