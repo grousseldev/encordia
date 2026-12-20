@@ -24375,3 +24375,64 @@ async fn cancelling_a_failed_workflow_removes_its_worktree_and_a_workflow_withou
     settle().await;
     assert_eq!(setup.detail(plain).await["worktree_cleanup"], Value::Null);
 }
+
+// --- A Trigger whose template has a Start ref (spec #636, ticket #641): no
+// place at the Arming, and a launch refused for its Start ref keeps its key.
+
+#[tokio::test]
+async fn a_trigger_of_a_start_ref_template_is_armed_with_no_place_and_retries_a_refused_start_ref()
+{
+    let (clock, seconds) = manual_clock(chrono::Utc::now());
+    let setup = Setup::faked_at(clock).await;
+    setup.git_init_with_origin();
+    let hold = setup.release_path("nightly");
+    setup.write_template(
+        "nightly",
+        &nightly_template(&hold).replacen(
+            "version: 1\n",
+            "version: 1\nstart_from: \"origin/{{stamp}}\"\n",
+            1,
+        ),
+    );
+    let files = setup.check_files();
+    setup.write_structured_script(&files);
+    std::fs::write(&files.output, pr_line("7@a", "7", "ghost")).unwrap();
+    setup.write_trigger("prs-behind", PRS_BEHIND);
+
+    let armed = setup
+        .arm("prs-behind", json!({ "include_current": true }))
+        .await;
+    assert_eq!(armed["place"], "start_ref", "{armed:#}");
+    let conn = archive::open_read_only(&setup.db_path).unwrap();
+    let arming = crate::trigger_store::read_arming(&conn, setup.project_id, "prs-behind")
+        .unwrap()
+        .unwrap();
+    assert_eq!(arming.place, crate::trigger_store::ArmedPlace::StartRef);
+
+    // `origin/ghost` does not exist: the launch is refused, its key kept.
+    let refused = setup.firings_of("prs-behind", 1).await;
+    assert_eq!(
+        refused[0].outcome,
+        crate::trigger_store::FiringOutcome::Refused
+    );
+    assert!(
+        refused[0]
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("ghost"),
+        "{:?}",
+        refused[0]
+    );
+    assert!(refused[0].consumed_keys.is_empty());
+    assert!(setup.consumed_keys("prs-behind").is_empty());
+
+    // The branch appears: the next check retries the same key and launches.
+    setup.push_branch("ghost");
+    advance_clock(&seconds, 1);
+    let launched = setup.workflows_of("nightly", 1).await;
+    let detail = setup.detail(launched[0]["id"].as_i64().unwrap()).await;
+    assert_eq!(detail["trigger"]["key"], "7@a", "{detail:#}");
+    assert_eq!(setup.consumed_count("prs-behind", 1).await, ["7@a"]);
+    std::fs::write(&hold, "").unwrap();
+}

@@ -33,11 +33,14 @@ pub struct TriggerChange {
 }
 
 /// The local choice of an Arming: a directory of the project, or a new
-/// Workflow worktree for every launch, started from `from`.
+/// Workflow worktree for every launch, started from `from`, or no place at
+/// all when the template has a Start ref (ADR 0061): every launch makes its
+/// Workflow worktree there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArmedPlace {
     Cwd(String),
     NewWorktree { from: String },
+    StartRef,
 }
 
 /// The result of a command in edge mode.
@@ -294,6 +297,7 @@ pub fn arm(conn: &mut Connection, arming: &NewArming, at: DateTime<Utc>) -> Resu
     let (cwd, from) = match &arming.place {
         ArmedPlace::Cwd(cwd) => (Some(cwd), None),
         ArmedPlace::NewWorktree { from } => (None, Some(from)),
+        ArmedPlace::StartRef => (None, None),
     };
     tx.execute(
         "INSERT INTO trigger_armings
@@ -388,7 +392,8 @@ fn arming_from_row(row: &Row) -> Result<StoredArming> {
     let place = match (cwd, from) {
         (Some(cwd), None) => ArmedPlace::Cwd(cwd),
         (None, Some(from)) => ArmedPlace::NewWorktree { from },
-        _ => bail!("an Arming must have exactly one place"),
+        (None, None) => ArmedPlace::StartRef,
+        _ => bail!("an Arming has at most one place"),
     };
     let edge_result: Option<String> = row.get("edge_result")?;
     Ok(StoredArming {

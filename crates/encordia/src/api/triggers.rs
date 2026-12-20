@@ -309,6 +309,8 @@ enum TriggerPlace {
     Cwd(String),
     /// A new Workflow worktree at each launch, started from this Start point.
     NewWorktree { from: String },
+    /// No place: the template's Start ref, at each launch.
+    StartRef,
 }
 
 /// Body of `GET /api/projects/{project_id}/triggers/{name}`.
@@ -561,6 +563,7 @@ impl Entry {
                 ArmedPlace::NewWorktree { from } => {
                     TriggerPlace::NewWorktree { from: from.clone() }
                 }
+                ArmedPlace::StartRef => TriggerPlace::StartRef,
             }),
             missed: self
                 .missed
@@ -826,7 +829,8 @@ impl TryFrom<RawArmBody> for ArmBody {
             (None, Some(worktree)) => ArmedPlace::NewWorktree {
                 from: worktree.from,
             },
-            _ => return Err("arming needs exactly one of `cwd` and `new_worktree`"),
+            (None, None) => ArmedPlace::StartRef,
+            _ => return Err("arming takes at most one of `cwd` and `new_worktree`"),
         };
         Ok(ArmBody {
             fingerprint: raw.fingerprint,
@@ -837,7 +841,7 @@ impl TryFrom<RawArmBody> for ArmBody {
 }
 
 /// `POST /api/projects/{project_id}/triggers/{name}/arm` `{"fingerprint",
-/// "cwd" | "new_worktree": {"from"}, "include_current"?}`: records the
+/// "cwd" | "new_worktree": {"from"} | none, "include_current"?}`: records the
 /// Arming of the trigger as it is now, replacing its current one (its
 /// consumed keys, Firings and pending Occurrences are kept), and answers
 /// `200` with the new [`TriggerDetail`]. In this order: `404` for an unknown
@@ -846,7 +850,9 @@ impl TryFrom<RawArmBody> for ArmBody {
 /// or is gone, and a Start point that is none of the project's or when the
 /// project has no git working tree; `409` when the Start point is not clean,
 /// then when the fingerprint is not that of the files now. Every `422`
-/// comes before any `409`, and nothing is written for any of them. No
+/// comes before any `409`, and nothing is written for any of them. A template
+/// with a Start ref (`start_from`) is armed with no place, and only it (`422`
+/// otherwise). No
 /// Workflow worktree is made: each launch makes its own.
 pub(super) async fn arm_trigger(
     State(state): State<AppState>,
@@ -879,7 +885,9 @@ async fn arm(
             "the valid trigger {name:?} names no kind"
         ))));
     };
+    check_place_fits_template(&view, file.template.as_deref(), &body.place).await?;
     match &body.place {
+        ArmedPlace::StartRef => {}
         ArmedPlace::Cwd(cwd) => check_cwd(state, view.project_id, cwd).await?,
         ArmedPlace::NewWorktree { from } => check_start_point(state, &view.root, from).await?,
     }
@@ -916,6 +924,40 @@ async fn arm(
             Ok(Box::new(Json(entry.detail(checks)).into_response()))
         }
         None => Err(not_found("unknown trigger")),
+    }
+}
+
+/// `422` unless the place fits the template: no place for a template with a
+/// Start ref (`start_from`), one for any other.
+async fn check_place_fits_template(
+    view: &View,
+    template_name: Option<&str>,
+    place: &ArmedPlace,
+) -> Result<(), Box<Response>> {
+    let (root, name) = (PathBuf::from(&view.root), template_name.map(str::to_string));
+    let start_from = run_blocking(move || {
+        let reports = template::read_templates(&root)?;
+        Ok(reports
+            .into_iter()
+            .find(|report| Some(&report.name) == name.as_ref())
+            .and_then(|report| report.result.ok())
+            .and_then(|template| template.start_from))
+    })
+    .await?;
+    match (start_from, place) {
+        (Some(_), ArmedPlace::StartRef)
+        | (None, ArmedPlace::Cwd(_) | ArmedPlace::NewWorktree { .. }) => Ok(()),
+        (Some(start_from), _) => Err(plain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "the template starts from {start_from:?}: arm it with no `cwd` and no `new_worktree`"
+            ),
+        )),
+        (None, ArmedPlace::StartRef) => Err(plain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "arming needs one of `cwd` and `new_worktree`: the template has no `start_from`"
+                .to_string(),
+        )),
     }
 }
 

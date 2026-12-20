@@ -3,4 +3,4 @@
 /**
  * The local choice of an Arming.
  */
-export type TriggerPlace = { "cwd": string } | { "new_worktree": { from: string, } };
+export type TriggerPlace = { "cwd": string } | { "new_worktree": { from: string, } } | "start_ref";
