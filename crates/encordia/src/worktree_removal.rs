@@ -3,6 +3,7 @@
 //! from the project's root. The branch is kept. Which path may be removed is
 //! the route's business: it only passes one taken from the project's list.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -249,14 +250,31 @@ pub fn remove(
     Ok(())
 }
 
+/// What a Worktree cleanup did; its text is what the Archive records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeCleanup {
+    Removed,
+    /// Kept, with the reason (one line).
+    Kept(String),
+}
+
+impl fmt::Display for WorktreeCleanup {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WorktreeCleanup::Removed => f.write_str("removed"),
+            WorktreeCleanup::Kept(reason) => write!(f, "kept: {reason}"),
+        }
+    }
+}
+
 /// The Worktree cleanup (ADR 0061): removes the Workflow worktree `path` of
 /// the repository rooted at `root` when nothing can be lost, never with
 /// `--force` and never deleting a branch. The result is what the Archive
-/// records: `removed`, or `kept: <reason>` when the worktree is in use,
+/// records ([`WorktreeCleanup`]): removed, or kept with a reason when the worktree is in use,
 /// locked, holds Uncommitted files or commits no branch keeps, or when a
 /// git command fails. It never fails. Runs `git`: call it off the async
 /// runtime.
-pub fn cleanup(git: &Git, root: &Path, path: &Path, in_use: &WorktreeUse) -> String {
+pub fn cleanup(git: &Git, root: &Path, path: &Path, in_use: &WorktreeUse) -> WorktreeCleanup {
     let lost = if needs_lost_work(path, in_use, false) {
         match read_lost_work(git, path) {
             Ok(lost) => Some(lost),
@@ -269,7 +287,7 @@ pub fn cleanup(git: &Git, root: &Path, path: &Path, in_use: &WorktreeUse) -> Str
         Ok(_) => match git.remove_worktree(root, path) {
             Ok(()) => {
                 worktree::remove_empty_project_dir(path);
-                "removed".to_string()
+                WorktreeCleanup::Removed
             }
             Err(err) => kept(&format!("{err:#}")),
         },
@@ -277,8 +295,8 @@ pub fn cleanup(git: &Git, root: &Path, path: &Path, in_use: &WorktreeUse) -> Str
     }
 }
 
-pub(crate) fn kept(reason: &str) -> String {
-    format!("kept: {}", reason.lines().next().unwrap_or("unknown error"))
+pub(crate) fn kept(reason: &str) -> WorktreeCleanup {
+    WorktreeCleanup::Kept(reason.lines().next().unwrap_or("unknown error").to_string())
 }
 
 fn refusal_reason(refusal: &WorktreeRemovalRefusal) -> String {
@@ -674,7 +692,7 @@ mod tests {
         }
     }
 
-    fn clean_up(repo: &Repo, in_use: &WorktreeUse) -> String {
+    fn clean_up(repo: &Repo, in_use: &WorktreeUse) -> WorktreeCleanup {
         let mut in_use = in_use.clone();
         in_use.lock = repo.git.worktree_lock(&repo.root, &repo.worktree).unwrap();
         cleanup(&repo.git, &repo.root, &repo.worktree, &in_use)
@@ -686,7 +704,7 @@ mod tests {
 
         let result = clean_up(&repo, &WorktreeUse::default());
 
-        assert_eq!(result, "removed");
+        assert_eq!(result, WorktreeCleanup::Removed);
         assert!(!repo.worktree.exists());
         assert!(
             !repo.worktree.parent().unwrap().exists(),
@@ -701,7 +719,10 @@ mod tests {
 
         let result = clean_up(&repo, &WorktreeUse::default());
 
-        assert_eq!(result, "kept: 1 uncommitted file(s)");
+        assert_eq!(
+            result,
+            WorktreeCleanup::Kept("1 uncommitted file(s)".to_string())
+        );
         assert!(repo.worktree.exists());
     }
 
@@ -727,7 +748,10 @@ mod tests {
 
         let result = cleanup(&repo.git, &repo.root, &other, &WorktreeUse::default());
 
-        assert_eq!(result, "kept: 1 uncommitted file(s)");
+        assert_eq!(
+            result,
+            WorktreeCleanup::Kept("1 uncommitted file(s)".to_string())
+        );
         assert!(other.exists());
     }
 
@@ -741,7 +765,10 @@ mod tests {
 
         let result = clean_up(&repo, &WorktreeUse::default());
 
-        assert_eq!(result, "kept: 1 commit(s) no branch keeps");
+        assert_eq!(
+            result,
+            WorktreeCleanup::Kept("1 commit(s) no branch keeps".to_string())
+        );
         assert!(repo.worktree.exists());
     }
 
@@ -756,7 +783,7 @@ mod tests {
 
         let result = clean_up(&repo, &WorktreeUse::default());
 
-        assert_eq!(result, "removed");
+        assert_eq!(result, WorktreeCleanup::Removed);
         let branches = run_git(&repo.root, &["branch", "--list", "dev"]);
         assert!(branches.contains("dev"), "{branches}");
     }
@@ -777,7 +804,10 @@ mod tests {
 
         let result = clean_up(&repo, &WorktreeUse::default());
 
-        assert_eq!(result, "kept: it is locked (usb)");
+        assert_eq!(
+            result,
+            WorktreeCleanup::Kept("it is locked (usb)".to_string())
+        );
         assert!(repo.worktree.exists());
     }
 
@@ -795,7 +825,10 @@ mod tests {
 
         let result = clean_up(&repo, &in_use);
 
-        assert_eq!(result, "kept: Terminal t1 is running in it");
+        assert_eq!(
+            result,
+            WorktreeCleanup::Kept("Terminal t1 is running in it".to_string())
+        );
         assert!(repo.worktree.exists());
     }
 
@@ -814,7 +847,10 @@ mod tests {
 
         let result = clean_up(&repo, &in_use);
 
-        assert_eq!(result, "kept: Workflow #9 review is in progress in it");
+        assert_eq!(
+            result,
+            WorktreeCleanup::Kept("Workflow #9 review is in progress in it".to_string())
+        );
         assert!(repo.worktree.exists());
     }
 
@@ -825,7 +861,8 @@ mod tests {
 
         let result = cleanup(&repo.git, &repo.root, &missing, &WorktreeUse::default());
 
-        assert!(result.starts_with("kept: "), "{result}");
-        assert!(!result.contains('\n'));
+        let text = result.to_string();
+        assert!(text.starts_with("kept: "), "{text}");
+        assert!(!text.contains('\n'));
     }
 }
