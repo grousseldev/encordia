@@ -124,6 +124,9 @@ export function WorkflowHeader({
         {workflow.cancelled_at !== null && (
           <span className="text-sm text-muted">{`cancelled ${formatTimestamp(workflow.cancelled_at)}`}</span>
         )}
+        {workflow.worktree_cleanup !== null && (
+          <span className="text-sm text-muted">{`Workflow worktree ${workflow.worktree_cleanup}`}</span>
+        )}
         {failedBefore.length > 0 && (
           <span className="text-sm text-muted">{`failed before: ${failedBefore.join(', ')}`}</span>
         )}
