@@ -25,3 +25,4 @@ The Repository status of a project's directories (its root and its worktrees) is
 - A fixed 5 s limit applies per directory.
 - A worktree whose directory was deleted leaves the section, as it leaves "New session" and the Run dialog: the section reads the worktrees `project_worktrees` lists, which keeps only the existing ones. `directory <path> does not exist` is the reason of a root that is gone, or of a worktree deleted between the listing and its read.
 - encordia cannot interfere with an agent's git operations through this feature.
+- Amended by ADR 0061: a fetch is allowed at launch, for the Start ref of a template (`git fetch <remote> <branch>`); reads (Repository status, Start points) still never fetch.

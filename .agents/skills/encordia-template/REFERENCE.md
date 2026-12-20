@@ -37,7 +37,7 @@ NEVER:
 |---|---|---|---|---|---|
 | `version` | integer | yes | none | `1` | Any other value is the only error reported. |
 | `description` | string | no | none | any text | One line is enough. |
-| `start_from` | string | no | none | any text; `{{id}}` markers of `inputs` only | The Start ref: the ref a Workflow worktree is created at. An unknown marker is an error on the line of the key; a marker counts as a use of its input. |
+| `start_from` | string | no | none | any text; `{{id}}` markers of `inputs` only | The Start ref: the ref a Workflow worktree is created at. An unknown marker is an error on the line of the key; a marker counts as a use of its input. A Workflow of the template always runs in a Workflow worktree created at the Start ref (the Run box and the Arming dialog offer no directory choice); a `<remote>/<branch>` ref is fetched first, and a failed fetch or an unknown ref refuses the launch (`409`). Such a worktree is removed at `done` and `cancelled` when nothing can be lost (Worktree cleanup), so the template needs no `checkout` or clean-up step. |
 | `inputs` | list of inputs | no | `[]` | entries with `id` and `question` | Each `id` unique among the inputs and never `input`; each `question` a non-empty string. |
 | `steps` | list of steps | yes | none | at least one step | Order is the order shown, not an execution order. |
 | `id` | string | yes | none | `a-z`, `0-9`, `-` | Not starting with `-`, unique in the template. |
