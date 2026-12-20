@@ -8,7 +8,7 @@
 //! its position (serde-saphyr's [`Spanned`]), and keys, types and values
 //! are then checked by hand, one error per occurrence.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 
@@ -267,6 +267,23 @@ pub fn placeholders(text: &str) -> Vec<Placeholder> {
         }
     }
     found
+}
+
+/// `text` with each placeholder replaced, in one pass, by the text of the
+/// Workflow input it names in `inputs`; the inserted texts are not scanned
+/// again, and a placeholder naming no text stays as written.
+pub fn substitute_inputs(text: &str, inputs: &BTreeMap<String, String>) -> String {
+    let mut result = String::new();
+    let mut from = 0;
+    for placeholder in placeholders(text) {
+        if let Some(value) = inputs.get(&placeholder.name) {
+            result.push_str(&text[from..placeholder.range.start]);
+            result.push_str(value);
+            from = placeholder.range.end;
+        }
+    }
+    result.push_str(&text[from..]);
+    result
 }
 
 /// The length of what follows a `{{` up to the end of its `}}` and the
@@ -2742,6 +2759,18 @@ steps:
                 "3: input #1 must be a mapping, found the string \"just text\"",
                 "4: input #2 must be a mapping, found a list",
             ]
+        );
+    }
+
+    #[test]
+    fn substitute_inputs_replaces_once_and_leaves_unknown_names() {
+        let inputs = BTreeMap::from([
+            ("a".to_string(), "{{b}}".to_string()),
+            ("b".to_string(), "B".to_string()),
+        ]);
+        assert_eq!(
+            substitute_inputs("x {{a}} {{ b }} {{c}} {d}", &inputs),
+            "x {{b}} B {{c}} {d}"
         );
     }
 
