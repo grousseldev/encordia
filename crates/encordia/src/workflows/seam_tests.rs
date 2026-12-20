@@ -24376,6 +24376,28 @@ async fn cancelling_a_failed_workflow_removes_its_worktree_and_a_workflow_withou
     assert_eq!(setup.detail(plain).await["worktree_cleanup"], Value::Null);
 }
 
+#[tokio::test]
+async fn step_done_on_the_last_interactive_step_removes_the_worktree_its_terminal_ran_in() {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    setup.write_template(
+        "flow",
+        &template_of(&[tui_step("talk", "omp", "Talk it over.", "")]),
+    );
+    let (id, dir) = setup.launch_from_ok("origin/main").await;
+    let detail = setup.waiting_with_terminal(id, "talk").await;
+    let terminal_id = terminal_id(&detail, "talk");
+    setup.type_line(&terminal_id, "reply_marked the agreed plan");
+    setup.session_file_holds("the agreed plan").await;
+
+    let (status, body) = setup.done(id, "talk").await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(setup.cleanup_of(id).await, "removed");
+    assert!(!dir.exists());
+    assert_eq!(setup.detail(id).await["status"], "done");
+}
+
 // --- A Trigger whose template has a Start ref (spec #636, ticket #641): no
 // place at the Arming, and a launch refused for its Start ref keeps its key.
 

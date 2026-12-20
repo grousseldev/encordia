@@ -3277,6 +3277,16 @@ impl Manager {
         // Forgotten here, so the Terminal's own `Closed` event is stale and
         // the announce below is the only one.
         let terminal = active.terminals.remove(unit);
+        // Closed before the status: a Workflow that becomes `done` here is
+        // cleaned up at once, and its Worktree cleanup must not find this
+        // Terminal running in its worktree.
+        if let Some(terminal_id) = terminal {
+            self.terminals.close_blocking(&terminal_id);
+        }
+        let active = self
+            .active
+            .get_mut(&workflow_id)
+            .expect("a step in its Step terminal has its Workflow");
         active.deliverables.insert(unit.clone(), text.clone());
         active.marked_replies.insert(unit.clone(), marked_replies);
         self.set_status(
@@ -3291,9 +3301,6 @@ impl Manager {
         );
         self.remove_worktree(workflow_id, unit, to_remove);
         self.after_done(workflow_id, unit);
-        if let Some(terminal_id) = terminal {
-            self.terminals.close_blocking(&terminal_id);
-        }
         self.announce(workflow_id, project_id);
         DoneOutcome::Done
     }
