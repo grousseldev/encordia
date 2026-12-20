@@ -179,6 +179,7 @@ export function workflowRow(overrides: Partial<WorkflowRow> = {}): WorkflowRow {
     started_at: '2026-01-01T10:00:00Z',
     ended_at: null,
     start: null,
+    worktree_cleanup: null,
     trigger: null,
     ...overrides,
   }
@@ -368,6 +369,7 @@ export function workflowDetail(overrides: Partial<WorkflowDetail> = {}): Workflo
     ended_at: null,
     cancelled_at: null,
     start: null,
+    worktree_cleanup: null,
     trigger: null,
     inputs: [],
     stats: workflowStats(),

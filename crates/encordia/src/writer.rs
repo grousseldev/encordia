@@ -227,6 +227,13 @@ pub enum WriterRequest {
         frozen: Vec<archive::FrozenDiff>,
         reply: Sender<Result<()>>,
     },
+    /// Record what the Worktree cleanup of a Workflow did
+    /// ([`archive::record_worktree_cleanup`]).
+    RecordWorktreeCleanup {
+        workflow_id: i64,
+        result: String,
+        reply: Sender<Result<()>>,
+    },
     /// Record the Resume of a stopped Workflow
     /// ([`archive::resume_workflow`], at now).
     ResumeWorkflow {
@@ -582,6 +589,17 @@ pub fn spawn(
                         workflow_id,
                         chrono::Utc::now(),
                         &frozen,
+                    ));
+                }
+                WriterRequest::RecordWorktreeCleanup {
+                    workflow_id,
+                    result,
+                    reply,
+                } => {
+                    let _ = reply.send(archive::record_worktree_cleanup(
+                        &conn,
+                        workflow_id,
+                        &result,
                     ));
                 }
                 WriterRequest::ResumeWorkflow { update, reply } => {

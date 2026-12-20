@@ -74,7 +74,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 21] = [
+const MIGRATIONS: [&str; 22] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
@@ -96,6 +96,7 @@ const MIGRATIONS: [&str; 21] = [
     MIGRATION_V19_SQL,
     MIGRATION_V20_SQL,
     MIGRATION_V21_SQL,
+    MIGRATION_V22_SQL,
 ];
 
 /// The schema version that last added derived data (`llm_calls` in v11,
@@ -797,6 +798,16 @@ ALTER TABLE trigger_armings ADD COLUMN last_check_workflow_id INTEGER;
 const MIGRATION_V21_SQL: &str = "
 ALTER TABLE trigger_armings ADD COLUMN last_check_manual INTEGER;
 ALTER TABLE trigger_firings ADD COLUMN manual INTEGER;
+";
+
+/// The v21 -> v22 step (spec #636, ticket #637, ADR 0061): `workflows` gains
+/// `worktree_cleanup`, what the Worktree cleanup of the Workflow's Workflow
+/// worktree did: `removed` or `kept: <reason>`; NULL when no cleanup was
+/// made (no Workflow worktree, a Workflow not `done` nor `cancelled`, every
+/// migrated one). User data: indexing and `rebuild_derived` never read,
+/// rebuild or delete it.
+const MIGRATION_V22_SQL: &str = "
+ALTER TABLE workflows ADD COLUMN worktree_cleanup TEXT;
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -2851,6 +2862,18 @@ pub fn stop_workflows_in_progress(
     Ok(stopped)
 }
 
+/// Records what the Worktree cleanup of the Workflow `workflow_id` did
+/// (`removed` or `kept: <reason>`, schema v22). Written by the writer thread
+/// only; user data, like [`create_workflow`].
+pub fn record_worktree_cleanup(conn: &Connection, workflow_id: i64, result: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE workflows SET worktree_cleanup = ?2 WHERE id = ?1",
+        params![workflow_id, result],
+    )
+    .context("recording the worktree cleanup")?;
+    Ok(())
+}
+
 /// Records the Cancel of the Workflow `workflow_id` at `now`, in one
 /// transaction (spec #238, ADR 0021). A Workflow that has not ended (it is
 /// running or waiting) is stopped first, as [`stop_workflow`] does with
@@ -4202,6 +4225,9 @@ mod reads {
         /// (schema v17); `None` for any other Workflow and for one
         /// recorded before.
         pub start: Option<WorkflowStart>,
+        /// What the Worktree cleanup did (schema v22): `removed` or
+        /// `kept: <reason>`; `None` when none was made.
+        pub worktree_cleanup: Option<String>,
         /// The Firing that launched the Workflow (schema v19); `None` for a
         /// Workflow of the Run box and for one recorded before.
         pub trigger: Option<StoredTriggerLink>,
@@ -4455,7 +4481,7 @@ mod reads {
             .prepare(&format!(
                 "SELECT id, project_id, template_name, template_text, name, cwd,
                         started_at, ended_at, stop_reason, cancelled_at, inputs,
-                        start_ref, start_commit, firing_id,
+                        start_ref, start_commit, firing_id, worktree_cleanup,
                         (SELECT name FROM trigger_firings WHERE id = workflows.firing_id),
                         (SELECT key FROM trigger_firings WHERE id = workflows.firing_id),
                         (SELECT subject FROM trigger_firings WHERE id = workflows.firing_id)
@@ -4482,6 +4508,7 @@ mod reads {
                     row.get::<_, Option<String>>(14)?,
                     row.get::<_, Option<String>>(15)?,
                     row.get::<_, Option<String>>(16)?,
+                    row.get::<_, Option<String>>(17)?,
                 ))
             })
             .context("reading the workflows")?
@@ -4504,6 +4531,7 @@ mod reads {
             start_ref,
             start_commit,
             firing_id,
+            worktree_cleanup,
             firing_name,
             firing_key,
             firing_subject,
@@ -4536,6 +4564,7 @@ mod reads {
                 start: start_ref
                     .zip(start_commit)
                     .map(|(reference, commit)| WorkflowStart { reference, commit }),
+                worktree_cleanup,
                 trigger: match (firing_id, firing_name, firing_key) {
                     (Some(firing_id), Some(name), Some(key)) => Some(StoredTriggerLink {
                         name,
@@ -9757,6 +9786,7 @@ mod tests {
                  ALTER TABLE workflows DROP COLUMN inputs;
                  ALTER TABLE workflows DROP COLUMN start_ref;
                  ALTER TABLE workflows DROP COLUMN start_commit;
+                 ALTER TABLE workflows DROP COLUMN worktree_cleanup;
                  DROP TABLE IF EXISTS subscription_sources;
                  ALTER TABLE workflows DROP COLUMN firing_id;
                  DROP TABLE IF EXISTS trigger_armings;
@@ -10813,6 +10843,48 @@ mod tests {
         assert_eq!((started, ended), (None, None), "no check is known yet");
     }
 
+    // --- Schema v22 (spec #636, ticket #637): `workflows.worktree_cleanup`.
+
+    #[test]
+    fn opening_a_v21_archive_adds_worktree_cleanup_and_keeps_every_workflow() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..21] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0);
+                 INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at)
+                 VALUES (1, 1, 't', 'x', 'flow', '/work/app', '2026-11-02T10:00:00.000Z');",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 21).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 22);
+        let recorded: Option<String> = conn
+            .query_row(
+                "SELECT worktree_cleanup FROM workflows WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(recorded, None, "a migrated Workflow has no cleanup");
+        record_worktree_cleanup(&conn, 1, "kept: 2 uncommitted files").unwrap();
+        let stored = read_workflow(&conn, 1).unwrap().unwrap();
+        assert_eq!(
+            stored.worktree_cleanup.as_deref(),
+            Some("kept: 2 uncommitted files")
+        );
+    }
+
     // --- Schema v21 (spec #449, ticket #450): the Last check and each Firing
     // say whether they came from a Manual check.
 
@@ -10846,7 +10918,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 21);
+        assert_eq!(version, SCHEMA_VERSION);
         assert!(columns_of(&conn, "trigger_armings").contains(&"last_check_manual".to_string()));
         assert!(columns_of(&conn, "trigger_firings").contains(&"manual".to_string()));
         let armings = crate::trigger_store::read_armings(&conn, 1).unwrap();

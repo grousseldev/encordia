@@ -206,6 +206,74 @@ pub fn remove(
     Ok(())
 }
 
+/// The Worktree cleanup (ADR 0061): removes the Workflow worktree `path` of
+/// the repository rooted at `root` when nothing can be lost, never with
+/// `--force` and never deleting a branch. The result is what the Archive
+/// records: `removed`, or `kept: <reason>` when the worktree is in use,
+/// locked, holds Uncommitted files or commits no branch keeps, or when a
+/// git command fails. It never fails. Runs `git`: call it off the async
+/// runtime.
+pub fn cleanup(git: &Git, root: &Path, path: &Path, in_use: &WorktreeUse) -> String {
+    let lost = if needs_lost_work(path, in_use, false) {
+        match read_lost_work(git, path) {
+            Ok(lost) => Some(lost),
+            Err(err) => return kept(&format!("{err:#}")),
+        }
+    } else {
+        None
+    };
+    match check(path, in_use, false, lost) {
+        Ok(_) => match git.remove_worktree(root, path) {
+            Ok(()) => {
+                worktree::remove_empty_project_dir(path);
+                "removed".to_string()
+            }
+            Err(err) => kept(&format!("{err:#}")),
+        },
+        Err(refusal) => kept(&refusal_reason(&refusal)),
+    }
+}
+
+fn kept(reason: &str) -> String {
+    format!("kept: {}", reason.lines().next().unwrap_or("unknown error"))
+}
+
+fn refusal_reason(refusal: &WorktreeRemovalRefusal) -> String {
+    match refusal {
+        WorktreeRemovalRefusal::Blocked { blockers } => blockers
+            .iter()
+            .map(|blocker| match blocker {
+                WorktreeRemovalBlocker::Terminal { terminal_id } => {
+                    format!("Terminal {terminal_id} is running in it")
+                }
+                WorktreeRemovalBlocker::Workflow {
+                    workflow_id, name, ..
+                } => format!("Workflow #{workflow_id} {name} is in progress in it"),
+                WorktreeRemovalBlocker::Locked {
+                    reason: Some(reason),
+                } => {
+                    format!("it is locked ({reason})")
+                }
+                WorktreeRemovalBlocker::Locked { reason: None } => "it is locked".to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+        WorktreeRemovalRefusal::Discardable {
+            uncommitted_files,
+            unkept_commits,
+        } => {
+            let mut reasons = Vec::new();
+            if *uncommitted_files > 0 {
+                reasons.push(format!("{uncommitted_files} uncommitted file(s)"));
+            }
+            if *unkept_commits > 0 {
+                reasons.push(format!("{unkept_commits} commit(s) no branch keeps"));
+            }
+            reasons.join("; ")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,5 +583,206 @@ mod tests {
         let list = run_git(root, &["worktree", "list", "--porcelain"]);
         assert!(!list.contains("/gone\n"), "{list}");
         assert!(list.contains("/other\n"), "{list}");
+    }
+
+    // --- The Worktree cleanup (ADR 0061), on a temporary repository.
+
+    struct Repo {
+        _repo: tempfile::TempDir,
+        _elsewhere: tempfile::TempDir,
+        root: PathBuf,
+        worktree: PathBuf,
+        git: Git,
+    }
+
+    /// A repository with one commit and a Workflow worktree detached at it.
+    fn repo_with_workflow_worktree() -> Repo {
+        let repo = tempfile::TempDir::new().unwrap();
+        let root = repo.path().to_path_buf();
+        run_git(&root, &["init", "--quiet"]);
+        run_git(&root, &["config", "user.name", "Test"]);
+        run_git(&root, &["config", "user.email", "test@example.com"]);
+        run_git(&root, &["config", "commit.gpgsign", "false"]);
+        run_git(
+            &root,
+            &["commit", "--quiet", "--allow-empty", "-m", "initial"],
+        );
+        let elsewhere = tempfile::TempDir::new().unwrap();
+        let project_dir = elsewhere.path().join("1");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let worktree = project_dir.join("20261101-aaaa");
+        run_git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                worktree.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        Repo {
+            _repo: repo,
+            _elsewhere: elsewhere,
+            root,
+            worktree,
+            git: Git::new(std::env::var_os("PATH")),
+        }
+    }
+
+    fn clean_up(repo: &Repo, in_use: &WorktreeUse) -> String {
+        let mut in_use = in_use.clone();
+        in_use.lock = repo.git.worktree_lock(&repo.root, &repo.worktree).unwrap();
+        cleanup(&repo.git, &repo.root, &repo.worktree, &in_use)
+    }
+
+    #[test]
+    fn cleanup_removes_a_worktree_with_nothing_to_lose_and_keeps_its_project_folder_tidy() {
+        let repo = repo_with_workflow_worktree();
+
+        let result = clean_up(&repo, &WorktreeUse::default());
+
+        assert_eq!(result, "removed");
+        assert!(!repo.worktree.exists());
+        assert!(
+            !repo.worktree.parent().unwrap().exists(),
+            "the empty project folder goes too"
+        );
+    }
+
+    #[test]
+    fn cleanup_keeps_a_worktree_with_an_uncommitted_file() {
+        let repo = repo_with_workflow_worktree();
+        std::fs::write(repo.worktree.join("notes.txt"), "work").unwrap();
+
+        let result = clean_up(&repo, &WorktreeUse::default());
+
+        assert_eq!(result, "kept: 1 uncommitted file(s)");
+        assert!(repo.worktree.exists());
+    }
+
+    #[test]
+    fn cleanup_keeps_a_worktree_with_a_modified_tracked_file() {
+        let repo = repo_with_workflow_worktree();
+        std::fs::write(repo.root.join("a.txt"), "1").unwrap();
+        run_git(&repo.root, &["add", "a.txt"]);
+        run_git(&repo.root, &["commit", "--quiet", "-m", "a"]);
+        let other = repo.worktree.parent().unwrap().join("other");
+        run_git(
+            &repo.root,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                other.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        std::fs::write(other.join("a.txt"), "2").unwrap();
+
+        let result = cleanup(&repo.git, &repo.root, &other, &WorktreeUse::default());
+
+        assert_eq!(result, "kept: 1 uncommitted file(s)");
+        assert!(other.exists());
+    }
+
+    #[test]
+    fn cleanup_keeps_a_worktree_with_a_commit_no_branch_keeps() {
+        let repo = repo_with_workflow_worktree();
+        run_git(
+            &repo.worktree,
+            &["commit", "--quiet", "--allow-empty", "-m", "lonely"],
+        );
+
+        let result = clean_up(&repo, &WorktreeUse::default());
+
+        assert_eq!(result, "kept: 1 commit(s) no branch keeps");
+        assert!(repo.worktree.exists());
+    }
+
+    #[test]
+    fn cleanup_removes_a_worktree_whose_commit_a_branch_keeps_and_keeps_that_branch() {
+        let repo = repo_with_workflow_worktree();
+        run_git(&repo.worktree, &["switch", "--quiet", "-c", "dev"]);
+        run_git(
+            &repo.worktree,
+            &["commit", "--quiet", "--allow-empty", "-m", "work"],
+        );
+
+        let result = clean_up(&repo, &WorktreeUse::default());
+
+        assert_eq!(result, "removed");
+        let branches = run_git(&repo.root, &["branch", "--list", "dev"]);
+        assert!(branches.contains("dev"), "{branches}");
+    }
+
+    #[test]
+    fn cleanup_keeps_a_locked_worktree() {
+        let repo = repo_with_workflow_worktree();
+        run_git(
+            &repo.root,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                "usb",
+                repo.worktree.to_str().unwrap(),
+            ],
+        );
+
+        let result = clean_up(&repo, &WorktreeUse::default());
+
+        assert_eq!(result, "kept: it is locked (usb)");
+        assert!(repo.worktree.exists());
+    }
+
+    #[test]
+    fn cleanup_keeps_a_worktree_a_running_terminal_uses() {
+        let repo = repo_with_workflow_worktree();
+        let in_use = WorktreeUse {
+            terminals: vec![TerminalUse {
+                terminal_id: "t1".to_string(),
+                cwd: repo.worktree.join("sub"),
+                running: true,
+            }],
+            ..WorktreeUse::default()
+        };
+
+        let result = clean_up(&repo, &in_use);
+
+        assert_eq!(result, "kept: Terminal t1 is running in it");
+        assert!(repo.worktree.exists());
+    }
+
+    #[test]
+    fn cleanup_keeps_a_worktree_another_workflow_in_progress_uses() {
+        let repo = repo_with_workflow_worktree();
+        let in_use = WorktreeUse {
+            workflows: vec![WorkflowUse {
+                workflow_id: 9,
+                name: "review".to_string(),
+                status: WorkflowStatus::Running,
+                directory: repo.worktree.clone(),
+            }],
+            ..WorktreeUse::default()
+        };
+
+        let result = clean_up(&repo, &in_use);
+
+        assert_eq!(result, "kept: Workflow #9 review is in progress in it");
+        assert!(repo.worktree.exists());
+    }
+
+    #[test]
+    fn cleanup_records_a_git_error_as_kept_and_never_forces() {
+        let repo = repo_with_workflow_worktree();
+        let missing = repo.worktree.parent().unwrap().join("never-made");
+
+        let result = cleanup(&repo.git, &repo.root, &missing, &WorktreeUse::default());
+
+        assert!(result.starts_with("kept: "), "{result}");
+        assert!(!result.contains('\n'));
     }
 }

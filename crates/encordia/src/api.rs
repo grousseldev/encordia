@@ -2749,6 +2749,10 @@ struct WorkflowRow {
     /// (milestone 6j, ADR 0032); `null` for any other Workflow, one recorded
     /// before schema v17 included.
     start: Option<WorkflowStart>,
+    /// What the Worktree cleanup did to the Workflow worktree (milestone
+    /// 6r, ADR 0061): `removed` or `kept: <reason>`; `null` when none was
+    /// made, one recorded before schema v22 included.
+    worktree_cleanup: Option<String>,
     /// The Trigger that launched the Workflow (milestone 10, spec #387);
     /// `null` for a launch of the Run box and for any Workflow recorded
     /// before schema v19.
@@ -2836,6 +2840,10 @@ struct WorkflowDetail {
     /// (milestone 6j, ADR 0032); `null` for any other Workflow, one recorded
     /// before schema v17 included.
     start: Option<WorkflowStart>,
+    /// What the Worktree cleanup did to the Workflow worktree (milestone
+    /// 6r, ADR 0061): `removed` or `kept: <reason>`; `null` when none was
+    /// made, one recorded before schema v22 included.
+    worktree_cleanup: Option<String>,
     /// The Trigger that launched the Workflow, as for [`WorkflowRow`].
     trigger: Option<WorkflowTriggerLink>,
     /// The Workflow inputs the template declares, each with the text the
@@ -3064,6 +3072,7 @@ fn workflow_row(stored: &archive::StoredWorkflow) -> anyhow::Result<WorkflowRow>
         started_at: stored.started_at,
         ended_at: stored.ended_at,
         start: stored.start.as_ref().map(WorkflowStart::from),
+        worktree_cleanup: stored.worktree_cleanup.clone(),
         trigger: stored.trigger.as_ref().map(WorkflowTriggerLink::from),
     })
 }
@@ -3813,6 +3822,7 @@ fn workflow_detail_json(
         ended_at: stored.ended_at,
         cancelled_at: stored.cancelled_at,
         start: stored.start.as_ref().map(WorkflowStart::from),
+        worktree_cleanup: stored.worktree_cleanup.clone(),
         trigger: stored.trigger.as_ref().map(WorkflowTriggerLink::from),
         inputs,
         stats: workflow_stats(stored, &view.steps, &steps_figures, figures),

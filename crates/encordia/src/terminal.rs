@@ -692,6 +692,20 @@ impl Terminals {
         answer.await.unwrap_or_default()
     }
 
+    /// [`Terminals::list`] for a thread that is not async (the Workflow
+    /// engine's Worktree cleanup). Never call it from async code.
+    pub fn list_blocking(&self, project_id: Option<i64>) -> Vec<TerminalInfo> {
+        let (reply, answer) = oneshot::channel();
+        if self
+            .requests
+            .send(Request::List { project_id, reply })
+            .is_err()
+        {
+            return Vec::new();
+        }
+        answer.blocking_recv().unwrap_or_default()
+    }
+
     /// Terminal `terminal_id`: `None` when there is no such Terminal.
     pub async fn get(&self, terminal_id: &str) -> Option<TerminalInfo> {
         let (reply, answer) = oneshot::channel();
