@@ -4608,10 +4608,7 @@ impl WorktreeCleaner {
                     lock,
                 },
             ),
-            Err(err) => format!(
-                "kept: {}",
-                format!("{err:#}").lines().next().unwrap_or("git failed")
-            ),
+            Err(err) => worktree_removal::kept(&format!("{err:#}")),
         };
         Ok(Some((stored.project_id, result)))
     }

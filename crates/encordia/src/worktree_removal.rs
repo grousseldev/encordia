@@ -234,7 +234,7 @@ pub fn cleanup(git: &Git, root: &Path, path: &Path, in_use: &WorktreeUse) -> Str
     }
 }
 
-fn kept(reason: &str) -> String {
+pub(crate) fn kept(reason: &str) -> String {
     format!("kept: {}", reason.lines().next().unwrap_or("unknown error"))
 }
 
