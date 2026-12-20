@@ -165,7 +165,7 @@ impl Git {
         Ok(output.lines().map(str::to_string).collect())
     }
 
-    /// `git fetch <remote> <branch>`, which never asks for credentials
+    /// `git fetch --end-of-options <remote> <branch>`, which never asks for credentials
     /// (`GIT_TERMINAL_PROMPT=0`) and is killed after 60 s. The error is the
     /// first line of git's stderr, or `timed out after 60s`.
     pub fn fetch_branch(&self, dir: &Path, remote: &str, branch: &str) -> Result<(), String> {
@@ -176,7 +176,7 @@ impl Git {
             .spawn_bounded(
                 dir,
                 false,
-                &["fetch", remote, branch],
+                &["fetch", "--end-of-options", remote, branch],
                 &[("GIT_TERMINAL_PROMPT", OsStr::new("0"))],
                 &budget,
                 "timed out after 60s",
