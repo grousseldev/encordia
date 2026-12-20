@@ -38,6 +38,9 @@ const TIMEOUT_REASON: &str = "git timed out after 5 s";
 /// How long, once `SIGKILL` was sent, a timed-out read waits for git.
 const KILL_WAIT: Duration = Duration::from_secs(1);
 
+/// How long [`Git::fetch_branch`] may take.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// The largest blob [`Git::read_blob`] gives: 1 MiB.
 const MAX_BLOB_BYTES: u64 = 1024 * 1024;
 
@@ -153,6 +156,57 @@ impl Git {
         let path = path_arg(path)?;
         self.run(dir, &["worktree", "add", "--detach", path, commit])?;
         Ok(())
+    }
+
+    /// The names of the remotes of the repository `dir` belongs to
+    /// (`git remote`).
+    pub fn remotes(&self, dir: &Path) -> Result<Vec<String>> {
+        let output = self.run(dir, &["remote"])?;
+        Ok(output.lines().map(str::to_string).collect())
+    }
+
+    /// `git fetch <remote> <branch>`, which never asks for credentials
+    /// (`GIT_TERMINAL_PROMPT=0`) and is killed after 60 s. The error is the
+    /// first line of git's stderr, or `timed out after 60s`.
+    pub fn fetch_branch(&self, dir: &Path, remote: &str, branch: &str) -> Result<(), String> {
+        let budget = ReadBudget {
+            deadline: Instant::now() + FETCH_TIMEOUT,
+        };
+        let (status, _, stderr) = self
+            .spawn_bounded(
+                dir,
+                false,
+                &["fetch", remote, branch],
+                &[("GIT_TERMINAL_PROMPT", OsStr::new("0"))],
+                &budget,
+                "timed out after 60s",
+            )
+            .map_err(|err| format!("{err:#}"))?;
+        if status.success() {
+            return Ok(());
+        }
+        Err(stderr
+            .lines()
+            .next()
+            .unwrap_or("git fetch failed")
+            .to_string())
+    }
+
+    /// The commit the ref `reference` resolves to (`git rev-parse --verify
+    /// --end-of-options <ref>^{commit}`), `None` when it resolves to none.
+    pub fn rev_parse_commit(&self, dir: &Path, reference: &str) -> Result<Option<String>> {
+        let spec = format!("{reference}^{{commit}}");
+        let output = self.output(
+            dir,
+            &["rev-parse", "--verify", "--end-of-options", &spec],
+            &[],
+        )?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        Ok(Some(
+            String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        ))
     }
 
     /// Whether the local branch `branch` exists.
@@ -681,14 +735,31 @@ impl Git {
         env: &[(&str, &OsStr)],
         budget: &ReadBudget,
     ) -> Result<(ExitStatus, Vec<u8>, String)> {
+        self.spawn_bounded(dir, true, args, env, budget, TIMEOUT_REASON)
+    }
+
+    /// [`Git::spawn_read_bytes`] that, unless `read_only`, takes locks as
+    /// git pleases, and whose timeout is the error `timeout_reason`.
+    fn spawn_bounded(
+        &self,
+        dir: &Path,
+        read_only: bool,
+        args: &[&str],
+        env: &[(&str, &OsStr)],
+        budget: &ReadBudget,
+        timeout_reason: &str,
+    ) -> Result<(ExitStatus, Vec<u8>, String)> {
         let program = self
             .program()
             .ok_or_else(|| anyhow!("git was not found on the PATH"))?;
         if budget.remaining().is_zero() {
-            bail!(TIMEOUT_REASON);
+            bail!("{timeout_reason}");
         }
-        let mut child = Command::new(program)
-            .arg("--no-optional-locks")
+        let mut command = Command::new(program);
+        if read_only {
+            command.arg("--no-optional-locks");
+        }
+        let mut child = command
             .args(args)
             .envs(env.iter().copied())
             .current_dir(dir)
@@ -712,7 +783,7 @@ impl Git {
                 // mount) dies only once that I/O returns: answer anyway,
                 // the waiting thread reaps it later.
                 let _ = exited_rx.recv_timeout(KILL_WAIT);
-                bail!(TIMEOUT_REASON);
+                bail!("{timeout_reason}");
             }
             Err(RecvTimeoutError::Disconnected) => bail!("git {}: lost", args.join(" ")),
         };

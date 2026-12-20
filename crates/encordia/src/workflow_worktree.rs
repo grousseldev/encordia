@@ -20,6 +20,10 @@ pub enum Refusal {
     /// The start point asked for is not one of the project's Start points:
     /// `400`.
     UnknownStart(String),
+    /// The Start ref is a branch of a remote and the fetch failed: `409`.
+    FetchFailed(String),
+    /// The Start ref resolves to no commit: `409`.
+    UnknownRef(String),
     /// What every worktree of encordia's can be refused for: `422` for the
     /// project or the machine, `409` for a start point that is not clean or
     /// a directory that is taken, `500` for a git failure.
@@ -101,6 +105,69 @@ pub fn create(
         git.add_worktree_detached(root, &dir, &start.commit)
     })
     .map_err(Refusal::Shared)?;
+    Ok(WorkflowWorktree { dir, start })
+}
+
+/// The remote and the branch a Start ref names, when it is
+/// `<remote>/<branch>` of one of `remotes` (the longest remote name wins).
+fn remote_branch<'a>(reference: &'a str, remotes: &[String]) -> Option<(&'a str, &'a str)> {
+    remotes
+        .iter()
+        .filter_map(|remote| {
+            let branch = reference.strip_prefix(remote.as_str())?.strip_prefix('/')?;
+            (!branch.is_empty()).then_some((&reference[..remote.len()], branch))
+        })
+        .max_by_key(|(remote, _)| remote.len())
+}
+
+/// Creates the Workflow worktree `slug` of the project `project_id` rooted
+/// at `root`, detached at the commit the Start ref `reference` resolves to
+/// (ADR 0061). In this order, a refusal is: one of
+/// [`worktree::require_work_tree`]'s, a ref that is empty or starts with `-`
+/// ([`Refusal::UnknownStart`]), a fetch that failed
+/// ([`Refusal::FetchFailed`]), a ref that resolves to no commit
+/// ([`Refusal::UnknownRef`]), a directory that is taken. The fetch only
+/// happens for `<remote>/<branch>` of a configured remote, and fetches that
+/// branch. Nothing is written before the last refusal passed but what the
+/// fetch brings. The Start point is the ref and the commit it resolved to.
+/// Runs `git`: call it off the async runtime.
+pub fn create_at_ref(
+    git: &Git,
+    root: Option<&Path>,
+    workflow_worktree_root: &Path,
+    project_id: i64,
+    reference: &str,
+    slug: &str,
+) -> Result<WorkflowWorktree, Refusal> {
+    let root =
+        worktree::require_work_tree(git, root, "a Workflow worktree").map_err(Refusal::Shared)?;
+    if reference.is_empty() || reference.starts_with('-') {
+        return Err(Refusal::UnknownStart(format!(
+            "the start ref {reference:?} must not be empty or start with \"-\""
+        )));
+    }
+    let failed = |err| Refusal::Shared(SharedRefusal::Failed(err));
+    let remotes = git.remotes(root).map_err(failed)?;
+    if let Some((remote, branch)) = remote_branch(reference, &remotes) {
+        git.fetch_branch(root, remote, branch).map_err(|reason| {
+            Refusal::FetchFailed(format!("fetch {remote} {branch} failed: {reason}"))
+        })?;
+    }
+    let commit = git
+        .rev_parse_commit(root, reference)
+        .map_err(failed)?
+        .ok_or_else(|| Refusal::UnknownRef(format!("unknown ref {reference}")))?;
+
+    let dir =
+        worktree::free_dir(workflow_worktree_root, project_id, slug).map_err(Refusal::Shared)?;
+    worktree::add(&dir, || git.add_worktree_detached(root, &dir, &commit))
+        .map_err(Refusal::Shared)?;
+    let start = StartPoint {
+        reference: reference.to_string(),
+        commit,
+        clean: true,
+        reason: None,
+    };
     Ok(WorkflowWorktree { dir, start })
 }
 

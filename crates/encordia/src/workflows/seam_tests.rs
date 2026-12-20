@@ -18855,7 +18855,8 @@ async fn a_launch_with_a_cwd_answers_the_id_and_the_cwd() {
 }
 
 #[tokio::test]
-async fn a_launch_with_both_a_cwd_and_a_new_worktree_or_with_neither_is_422_and_creates_nothing() {
+async fn a_launch_with_both_a_cwd_and_a_new_worktree_is_422_and_with_neither_is_400_without_a_start_ref()
+ {
     let setup = Setup::faked().await;
     setup.git_init_with_origin();
     setup.write_template("flow", &template_of(&[step("only", "")]));
@@ -18870,7 +18871,7 @@ async fn a_launch_with_both_a_cwd_and_a_new_worktree_or_with_neither_is_422_and_
     let (neither, neither_text) = setup.launch_flow_in(&project, json!({})).await;
 
     assert_eq!(both, StatusCode::UNPROCESSABLE_ENTITY, "{both_text}");
-    assert_eq!(neither, StatusCode::UNPROCESSABLE_ENTITY, "{neither_text}");
+    assert_eq!(neither, StatusCode::BAD_REQUEST, "{neither_text}");
     setup.assert_no_workflow_worktree_made().await;
 }
 
@@ -19326,6 +19327,7 @@ impl Setup {
         match &request.place {
             LaunchPlace::Cwd(cwd) => body["cwd"] = json!(cwd),
             LaunchPlace::NewWorktree(from) => body["new_worktree"] = json!({ "from": from }),
+            LaunchPlace::StartRef => {}
         }
         if let Some(name) = &request.name {
             body["name"] = json!(name);
@@ -19565,6 +19567,178 @@ async fn the_function_gives_the_reasons_the_route_answers_for_a_workflow_worktre
         matches!(refusal, LaunchRefusal::WorktreeUnprocessable(_)),
         "{refusal:?}"
     );
+
+    setup.assert_no_workflow_worktree_made().await;
+}
+
+// --- A template's Start ref (spec #636, ticket #640, ADR 0061): the Workflow
+// worktree is made at `start_from`, fetched first when it names a remote branch.
+
+fn start_from_template() -> String {
+    let template = template_of(&[step("only", "")]);
+    template.replacen(
+        "version: 1\n",
+        "version: 1\nstart_from: \"{{ref}}\"\ninputs:\n  - id: ref\n    question: Where to start?\n",
+        1,
+    )
+}
+
+impl Setup {
+    fn start_ref_request(&self, reference: &str) -> LaunchRequest {
+        let mut request = self.launch_request("flow", LaunchPlace::StartRef);
+        request
+            .workflow_inputs
+            .insert("ref".to_string(), reference.to_string());
+        request
+    }
+
+    /// `origin` holds a branch `feat` one commit ahead of `origin/main`
+    /// that this repository has no remote-tracking ref for: only a fetch
+    /// brings it. Returns that commit.
+    fn remote_only_branch(&self) -> String {
+        self.git(&["push", "--quiet", "origin", "work:feat"]);
+        self.git(&["update-ref", "-d", "refs/remotes/origin/feat"]);
+        self.git(&["rev-parse", "work"]).trim().to_string()
+    }
+}
+
+#[tokio::test]
+async fn a_start_ref_naming_a_remote_branch_is_fetched_and_the_worktree_starts_at_its_fresh_commit()
+{
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    let fresh = setup.remote_only_branch();
+    setup.write_template("flow", &start_from_template());
+
+    let launched = launch::launch_workflow(
+        &setup.state.launch_context(),
+        setup.start_ref_request("origin/feat"),
+    )
+    .await
+    .unwrap();
+
+    let dir = PathBuf::from(&launched.cwd);
+    assert_eq!(
+        dir.parent().unwrap(),
+        setup.workflow_worktrees.join(setup.project_id.to_string())
+    );
+    assert_eq!(setup.git_in(&dir, &["rev-parse", "HEAD"]).trim(), fresh);
+    let detail = setup.finished(launched.id).await;
+    assert_eq!(
+        detail["start"],
+        json!({ "ref": "origin/feat", "commit": fresh })
+    );
+}
+
+#[tokio::test]
+async fn a_start_ref_naming_a_tag_or_a_sha_is_resolved_without_any_fetch() {
+    let setup = Setup::faked().await;
+    let main = setup.git_init_with_origin();
+    setup.git(&["tag", "v1", &main]);
+    // A fetch of any kind would now fail.
+    setup.git(&["remote", "set-url", "origin", "/nonexistent/origin.git"]);
+    setup.write_template("flow", &start_from_template());
+
+    for reference in ["v1", main.as_str()] {
+        let launched = launch::launch_workflow(
+            &setup.state.launch_context(),
+            setup.start_ref_request(reference),
+        )
+        .await
+        .unwrap();
+        let detail = setup.finished(launched.id).await;
+        assert_eq!(
+            detail["start"],
+            json!({ "ref": reference, "commit": main }),
+            "{reference}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_route_launches_a_start_ref_template_with_no_place_and_refuses_one_given() {
+    let setup = Setup::faked().await;
+    let main = setup.git_init_with_origin();
+    setup.write_template("flow", &start_from_template());
+    let path = format!("/api/projects/{}/workflows", setup.project_id);
+
+    let (status, text) = setup
+        .send(
+            "POST",
+            &path,
+            Some(json!({ "template": "flow", "workflow_inputs": { "ref": "origin/main" } })),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let dir = PathBuf::from(json_of(&text)["cwd"].as_str().unwrap());
+    assert_eq!(setup.git_in(&dir, &["rev-parse", "HEAD"]).trim(), main);
+
+    let before = setup.workflows().await;
+    let refusal = setup
+        .refused_alike(
+            {
+                let mut request = setup.start_ref_request("origin/main");
+                request.place = setup.at_root();
+                request
+            },
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    assert!(
+        matches!(refusal, LaunchRefusal::PlaceMismatch(_)),
+        "{refusal:?}"
+    );
+    let (status, text) = setup
+        .send(
+            "POST",
+            &path,
+            Some(json!({
+                "template": "flow",
+                "new_worktree": { "from": "origin/main" },
+                "workflow_inputs": { "ref": "origin/main" },
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert_eq!(setup.workflows().await, before);
+}
+
+#[tokio::test]
+async fn a_start_ref_that_does_not_resolve_or_cannot_be_fetched_is_refused_with_nothing_written() {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    setup.write_template("flow", &start_from_template());
+
+    let refusal = setup
+        .refused_alike(setup.start_ref_request("nope"), StatusCode::CONFLICT)
+        .await;
+    assert!(
+        matches!(&refusal, LaunchRefusal::UnknownRef(message) if message == "unknown ref nope"),
+        "{refusal:?}"
+    );
+
+    let refusal = setup
+        .refused_alike(
+            setup.start_ref_request("origin/ghost"),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    assert!(
+        matches!(&refusal, LaunchRefusal::FetchFailed(message)
+            if message.starts_with("fetch origin ghost failed: ")),
+        "{refusal:?}"
+    );
+
+    for reference in ["-x", "--upload-pack=x"] {
+        let refusal = setup
+            .refused_alike(setup.start_ref_request(reference), StatusCode::BAD_REQUEST)
+            .await;
+        assert!(
+            matches!(refusal, LaunchRefusal::UnknownStartPoint(_)),
+            "{reference:?}: {refusal:?}"
+        );
+    }
 
     setup.assert_no_workflow_worktree_made().await;
 }

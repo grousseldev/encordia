@@ -992,7 +992,9 @@ async fn check_start_point(
         | Err(workflow_worktree::Refusal::Shared(worktree::Refusal::Unprocessable(message))) => {
             Err(plain(StatusCode::UNPROCESSABLE_ENTITY, message))
         }
-        Err(workflow_worktree::Refusal::Shared(worktree::Refusal::Conflict(message))) => {
+        Err(workflow_worktree::Refusal::FetchFailed(message))
+        | Err(workflow_worktree::Refusal::UnknownRef(message))
+        | Err(workflow_worktree::Refusal::Shared(worktree::Refusal::Conflict(message))) => {
             Err(plain(StatusCode::CONFLICT, message))
         }
         Err(workflow_worktree::Refusal::Shared(worktree::Refusal::Failed(err))) => {

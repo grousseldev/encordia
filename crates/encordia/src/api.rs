@@ -4077,6 +4077,8 @@ enum WorkflowPlace {
     Cwd(String),
     /// A new Workflow worktree (milestone 6j, ADR 0032).
     NewWorktree(NewWorkflowWorktree),
+    /// None: the template's Start ref decides (ADR 0061).
+    StartRef,
 }
 
 /// A request for a new Workflow worktree.
@@ -4107,7 +4109,8 @@ impl TryFrom<RawLaunchWorkflowBody> for LaunchWorkflowBody {
         let place = match (raw.cwd, raw.new_worktree) {
             (Some(cwd), None) => WorkflowPlace::Cwd(cwd),
             (None, Some(worktree)) => WorkflowPlace::NewWorktree(worktree),
-            _ => return Err("a launch needs exactly one of `cwd` and `new_worktree`"),
+            (None, None) => WorkflowPlace::StartRef,
+            _ => return Err("a launch takes at most one of `cwd` and `new_worktree`"),
         };
         Ok(LaunchWorkflowBody {
             template: raw.template,
@@ -4127,7 +4130,13 @@ impl TryFrom<RawLaunchWorkflowBody> for LaunchWorkflowBody {
 /// (`workflow_inputs`, input id to text, `{}` when absent), and starts its
 /// first steps (they go on by themselves, see [`workflows::Workflows`]).
 /// `201` with its id and its directory. A body with both a `cwd` and a
-/// `new_worktree`, or neither, is `422`, nothing created.
+/// `new_worktree` is `422`, nothing created. A template with a `start_from`
+/// (ADR 0061) takes neither: the Workflow worktree is created at its Start
+/// ref, fetched first when it is `<remote>/<branch>`; a body that gives one
+/// is `400`, as is one without either for a template with no `start_from`,
+/// or a Start ref that is empty or starts with `-`; `409` when the fetch
+/// fails (`fetch <remote> <branch> failed: …`) or the ref resolves to no
+/// commit (`unknown ref <ref>`).
 /// `400` for a name that is not a valid Session name, a `cwd` that is
 /// neither the project's root nor one of its worktrees, or, once every
 /// other check passed, texts that do not match the template
@@ -4172,6 +4181,7 @@ async fn launch_workflow(
         place: match body.place {
             WorkflowPlace::Cwd(cwd) => LaunchPlace::Cwd(cwd),
             WorkflowPlace::NewWorktree(worktree) => LaunchPlace::NewWorktree(worktree.from),
+            WorkflowPlace::StartRef => LaunchPlace::StartRef,
         },
         inputs: body.inputs,
         workflow_inputs: body.workflow_inputs,
@@ -4194,9 +4204,12 @@ fn launch_refusal_response(refusal: LaunchRefusal) -> Response {
         LaunchRefusal::InvalidName(_)
         | LaunchRefusal::DirectoryNotAllowed
         | LaunchRefusal::InvalidInputs(_)
+        | LaunchRefusal::PlaceMismatch(_)
         | LaunchRefusal::UnknownStartPoint(_) => StatusCode::BAD_REQUEST,
         LaunchRefusal::UnknownProject | LaunchRefusal::UnknownTemplate => StatusCode::NOT_FOUND,
-        LaunchRefusal::WorktreeConflict(_) => StatusCode::CONFLICT,
+        LaunchRefusal::WorktreeConflict(_)
+        | LaunchRefusal::FetchFailed(_)
+        | LaunchRefusal::UnknownRef(_) => StatusCode::CONFLICT,
         LaunchRefusal::DirectoryGone(_)
         | LaunchRefusal::InvalidTemplate(_)
         | LaunchRefusal::UnindexedSources(_)
