@@ -56,6 +56,30 @@ pub enum LaunchPlace {
     /// A new Workflow worktree (milestone 6j, ADR 0032), detached at the
     /// Start point whose `ref` this is.
     NewWorktree(String),
+    /// A new Workflow worktree at the template's Start ref (ADR 0061), for
+    /// a template with a `start_from` key and for it only.
+    StartRef,
+}
+
+/// Where a new Workflow worktree starts: a Start point's `ref`, or a
+/// template's `start_from` (substituted at launch).
+enum WorktreeStart {
+    Point(String),
+    Ref(String),
+}
+
+/// `template` with each `{{id}}` marker replaced by the text of the Workflow
+/// input it names.
+fn substitute(template: &str, inputs: &BTreeMap<String, String>) -> String {
+    let mut text = String::new();
+    let mut from = 0;
+    for placeholder in encordia_core::workflow::placeholders(template) {
+        text.push_str(&template[from..placeholder.range.start]);
+        text.push_str(inputs.get(&placeholder.name).map_or("", String::as_str));
+        from = placeholder.range.end;
+    }
+    text.push_str(&template[from..]);
+    text
 }
 
 /// A Workflow that was recorded: its id and its directory (the one asked
@@ -93,6 +117,13 @@ pub enum LaunchRefusal {
     InvalidInputs(String),
     /// The Start point is none of the project's Start points.
     UnknownStartPoint(String),
+    /// The template has a Start ref and a place was given, or it has none
+    /// and no place was given.
+    PlaceMismatch(String),
+    /// The Start ref is `<remote>/<branch>` and the fetch failed.
+    FetchFailed(String),
+    /// The Start ref resolves to no commit.
+    UnknownRef(String),
     /// The project or the machine cannot give a Workflow worktree.
     WorktreeUnprocessable(String),
     /// The Start point is not clean, or the directory is taken.
@@ -120,6 +151,9 @@ impl fmt::Display for LaunchRefusal {
             | LaunchRefusal::ParallelRefused(message)
             | LaunchRefusal::InvalidInputs(message)
             | LaunchRefusal::UnknownStartPoint(message)
+            | LaunchRefusal::PlaceMismatch(message)
+            | LaunchRefusal::FetchFailed(message)
+            | LaunchRefusal::UnknownRef(message)
             | LaunchRefusal::WorktreeUnprocessable(message)
             | LaunchRefusal::WorktreeConflict(message) => f.write_str(message),
             LaunchRefusal::Failed(err) => write!(f, "{err:#}"),
@@ -160,7 +194,11 @@ pub async fn launch_workflow(
     let (cwd, new_worktree) = match request.place {
         LaunchPlace::Cwd(cwd) => (allowed_cwd(context, &project, sessions, &cwd).await?, None),
         LaunchPlace::NewWorktree(from) => match project.root.as_deref() {
-            Some(root) => (PathBuf::from(root), Some(from)),
+            Some(root) => (PathBuf::from(root), Some(WorktreeStart::Point(from))),
+            None => return Err(LaunchRefusal::UnknownProject),
+        },
+        LaunchPlace::StartRef => match project.root.as_deref() {
+            Some(root) => (PathBuf::from(root), Some(WorktreeStart::Ref(String::new()))),
             None => return Err(LaunchRefusal::UnknownProject),
         },
     };
@@ -185,13 +223,28 @@ pub async fn launch_workflow(
     else {
         return Err(LaunchRefusal::UnknownTemplate);
     };
-    let (steps, declared_inputs) = match report.result {
-        Ok(template) => (template.steps, template.inputs),
+    let (steps, declared_inputs, start_from) = match report.result {
+        Ok(template) => (template.steps, template.inputs, template.start_from),
         Err(errors) => {
             return Err(LaunchRefusal::InvalidTemplate(invalid_template_message(
                 &report.name,
                 &errors,
             )));
+        }
+    };
+    let new_worktree = match (start_from, new_worktree) {
+        (Some(start_from), Some(WorktreeStart::Ref(_))) => Some(WorktreeStart::Ref(start_from)),
+        (None, new_worktree @ (None | Some(WorktreeStart::Point(_)))) => new_worktree,
+        (Some(start_from), _) => {
+            return Err(LaunchRefusal::PlaceMismatch(format!(
+                "the template starts from {start_from:?}: a launch takes no directory or start point"
+            )));
+        }
+        (None, Some(WorktreeStart::Ref(_))) => {
+            return Err(LaunchRefusal::PlaceMismatch(
+                "the template has no start_from: a launch needs a directory or a start point"
+                    .to_string(),
+            ));
         }
     };
     if let Some(message) = workflows::unindexed_steps(&steps, &context.sources) {
@@ -237,6 +290,12 @@ pub async fn launch_workflow(
     // Workflow worktree, if one was asked for.
     let created = match new_worktree {
         Some(from) => {
+            let from = match from {
+                WorktreeStart::Ref(template) => {
+                    WorktreeStart::Ref(substitute(&template, &request.workflow_inputs))
+                }
+                point => point,
+            };
             Some(create_workflow_worktree(context, project_id, &project_root, from).await?)
         }
         None => None,
@@ -363,27 +422,39 @@ async fn create_workflow_worktree(
     context: &LaunchContext,
     project_id: i64,
     project_root: &str,
-    from: String,
+    from: WorktreeStart,
 ) -> Result<workflow_worktree::WorkflowWorktree, LaunchRefusal> {
     let root = PathBuf::from(project_root);
     let git = context.workflows.git().clone();
     let worktree_root = context.workflow_worktree_root.as_ref().clone();
     let created = blocking(move || {
         let slug = workflow_worktree::slug(Utc::now())?;
-        Ok(workflow_worktree::create(
-            &git,
-            Some(&root),
-            &worktree_root,
-            project_id,
-            &from,
-            &slug,
-        ))
+        Ok(match from {
+            WorktreeStart::Point(from) => workflow_worktree::create(
+                &git,
+                Some(&root),
+                &worktree_root,
+                project_id,
+                &from,
+                &slug,
+            ),
+            WorktreeStart::Ref(reference) => workflow_worktree::create_at_ref(
+                &git,
+                Some(&root),
+                &worktree_root,
+                project_id,
+                &reference,
+                &slug,
+            ),
+        })
     })
     .await?;
     created.map_err(|refusal| match refusal {
         workflow_worktree::Refusal::UnknownStart(message) => {
             LaunchRefusal::UnknownStartPoint(message)
         }
+        workflow_worktree::Refusal::FetchFailed(message) => LaunchRefusal::FetchFailed(message),
+        workflow_worktree::Refusal::UnknownRef(message) => LaunchRefusal::UnknownRef(message),
         workflow_worktree::Refusal::Shared(worktree::Refusal::Unprocessable(message)) => {
             LaunchRefusal::WorktreeUnprocessable(message)
         }
