@@ -150,12 +150,12 @@ _Avoid_: dirty file, change, pending change
 
 **Worktree removal**:
 The user asking Encordia to remove one of a project's worktrees (never its root, never an Item worktree) with `git worktree remove`, from the "Remove worktree" button of the Repository section. The worktree must be used by no running Terminal and no Workflow in progress, and must not be locked; its branch is kept. What would be lost (Uncommitted files, commits no branch keeps) is thrown away only after an explicit confirmation that counts it.
-_Avoid_: delete, prune (that is `git worktree prune`), clean up, discard for the removal itself (that is the internal undo of a failed launch; "discard" only names throwing away the work that would be lost, as in the Discard checkbox and the `discardable` refusal)
+_Avoid_: delete, prune (that is `git worktree prune`), clean up (that is the Worktree cleanup, which Encordia makes on its own), discard for the removal itself (that is the internal undo of a failed launch; "discard" only names throwing away the work that would be lost, as in the Discard checkbox and the `discardable` refusal)
 
 ### Workflows
 
 **Template**:
-A YAML file versioned in a project's repository that describes the steps of a workflow: for each step its Source, model, effort, skills, prompt and deliverable, the steps it needs, whether it is interactive or gated, the input it asks for at launch, if any, and the inputs it asks for at launch.
+A YAML file versioned in a project's repository that describes the steps of a workflow: for each step its Source, model, effort, skills, prompt and deliverable, the steps it needs, whether it is interactive or gated, the input it asks for at launch, if any, the inputs it asks for at launch and, optionally, its Start ref (`start_from`).
 _Avoid_: workflow (that is one execution of a template), pipeline, definition
 
 **Workflow**:
@@ -248,18 +248,26 @@ _Avoid_: concurrent step, fan-out, batch
 
 **Item worktree**:
 The git worktree, on a branch of its own, that Encordia creates for one item of a parallel step and in which that item's session works. When the item is done, Encordia merges its branch into the workflow's directory (after a Conflict resolution when the merge conflicts), so the items that need it start from its work.
-_Avoid_: sandbox, copy, checkout, clone (a Workflow worktree is another thing: it belongs to a workflow and Encordia never removes it on its own)
+_Avoid_: sandbox, copy, checkout, clone (a Workflow worktree is another thing: it belongs to a workflow and Encordia makes its Worktree cleanup)
 
 **Session worktree**:
 The git worktree, on a branch of its own that starts at the Default branch, that Encordia creates when the user asks "New session" to start a session apart from the project's other directories. Encordia neither merges nor removes it on its own once its session runs: the user may ask for its Worktree removal. The one exception is a launch whose Terminal fails to start right after the worktree was made: Encordia then removes that worktree and its branch, so a failed launch leaves nothing.
 _Avoid_: sandbox, copy, checkout, clone (an Item worktree is another thing: it belongs to a parallel item and Encordia removes it; a Workflow worktree is another thing too: it has no branch of Encordia's and belongs to a workflow)
 
 **Workflow worktree**:
-The git worktree Encordia creates, at launch and on request, for one workflow to run in: detached at its Start point, it becomes the workflow's directory. Encordia never merges it and never removes it on its own, except to undo its own creation when the launch fails right after it; the user may ask for its Worktree removal. The Item worktrees of its parallel steps start from it and are merged into it.
+The git worktree Encordia creates, at launch and on request, for one workflow to run in: detached at its Start point, it becomes the workflow's directory. Encordia never merges it. It removes it on its own only to undo its own creation when the launch fails right after it, and by its Worktree cleanup when the workflow becomes `done` or `cancelled` and nothing can be lost; the user may ask for its Worktree removal otherwise. The Item worktrees of its parallel steps start from it and are merged into it.
 _Avoid_: sandbox, copy, checkout, clone, isolated directory (an Item worktree and a Session worktree are other things)
 
+**Start ref**:
+The value of a template's `start_from` key, before or after the substitution of the Workflow inputs (only `{{id}}` markers of its inputs): any ref git resolves to a commit (a branch, a remote branch, a tag, a SHA). A Workflow of a template that has one always runs in a Workflow worktree that Encordia creates at it, after fetching it when it is `<remote>/<branch>`; the Run box and the Arming dialog then offer no directory choice.
+_Avoid_: branch, checkout, base
+
+**Worktree cleanup**:
+Encordia removing a Workflow worktree on its own, without force, when its workflow becomes `done` or `cancelled` and nothing can be lost; otherwise it keeps the worktree and records why. It never deletes a branch and never runs at `failed` or `stopped`. Distinct from Worktree removal, which the user asks for.
+_Avoid_: prune, purge, delete
+
 **Start point**:
-The ref and commit a Workflow worktree starts from, chosen in the Run box: the Default branch or a Clean branch.
+The ref and commit a Workflow worktree starts from: the Default branch or a Clean branch, chosen in the Run box, or the resolved commit of a Start ref.
 _Avoid_: base branch (confused with Diff base and Default branch), source branch, parent branch
 
 **Clean branch**:
@@ -363,7 +371,7 @@ What a Trigger watches: cron, Workflow end, command or agent.
 _Avoid_: type, source (a Source is a coding agent), sensor, plugin
 
 **Arming**:
-The user accepting a Trigger on one machine, as its file, its template, the directory of each of its skills (`SKILL.md` and every other text file) and its command script are now, together with the local choice of the Workflow directory or of a Workflow worktree and its Start point. Any later change to those texts makes the trigger "needs review" until it is armed again.
+The user accepting a Trigger on one machine, as its file, its template, the directory of each of its skills (`SKILL.md` and every other text file) and its command script are now, together with the local choice of the Workflow directory or of a Workflow worktree and its Start point (no choice when the template has a Start ref: the Workflow worktree is always made at it). Any later change to those texts makes the trigger "needs review" until it is armed again.
 _Avoid_: enable, activate, allow, trust, subscribe
 
 **Trigger check**:

@@ -1425,14 +1425,14 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (`git worktree remove --force`, or `git worktree prune` when the directory
   is already gone, then the `<project id>` directory when empty; no branch to
   delete); a removal that fails is logged at `warn` and the launch's own
-  error is the answer. That is the only removal Encordia makes on its own:
-  once the Workflow is recorded nothing removes its worktree unasked, a step
-  that cannot start fails as today, and Encordia never merges, removes on its
-  own, prunes or cleans up a Workflow worktree, whatever the Workflow becomes
-  (`done`, `failed`, `stopped`, `cancelled`), so Workflow worktrees pile up on
-  disk until the user removes them, from the Repository section (milestone 6n,
-  ADR 0041: refused while the Workflow is in progress, `stopped` included,
-  cancel it first) or with `git worktree remove`. Every step, item and Terminal runs in it;
+  error is the answer. Once the Workflow is recorded, only the
+  Worktree cleanup (milestone 6r, ADR 0061, below) removes its worktree
+  unasked, at `done` and `cancelled`; a step that cannot start fails as
+  today, and Encordia never merges or prunes a Workflow worktree. One that is
+  kept (or of a `failed` or `stopped` Workflow) stays on disk until the user
+  removes it, from the Repository section (milestone 6n, ADR 0041: refused
+  while the Workflow is in progress, `stopped` included, cancel it first) or
+  with `git worktree remove`. Every step, item and Terminal runs in it;
   the items of a parallel step keep their Item worktrees
   (`<data dir>/encordia/worktrees/<workflow id>/<item id>`, ADR 0013), which
   start from the `HEAD` of the Workflow's directory (here the Workflow
@@ -2831,6 +2831,54 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `prompt` line: `step "grill": "prompt" uses {{input}} but the step has no
   "input"`. `check` and `check_frozen` apply both rules; the template
   routes and the launch refuse such a template (`422`).
+- **Start ref** (milestone 6r, spec #636, ADR 0061). A template may have a
+  top-level `start_from` string (`Template.start_from`, `TemplateDetail.
+  start_from`, `null` when none or invalid). `template check` rules: only
+  `{{id}}` markers of the template's `inputs` are allowed, an unknown marker
+  is an error on the line of the `start_from` key, and a marker counts as a
+  use of its input for the unused-input rule. `POST /api/projects/{id}/
+  workflows` for such a template takes no place: a `cwd`, a `new_worktree` or
+  a Start point in the body is `400`, as is a body with neither for a template
+  with no `start_from`. After the usual checks and before anything is written
+  (`workflow_worktree::create_at_ref`): the Start ref is substituted once with
+  the Workflow inputs; empty or starting with `-` is `400`; when it is
+  `<remote>/<branch>` with `<remote>` a name of `git remote` (longest match
+  wins), `Git::fetch_branch` runs `git fetch <remote> <branch>` with `serve`'s
+  environment plus `GIT_TERMINAL_PROMPT=0`, killed after 60 s, and a failure is
+  `409 fetch <remote> <branch> failed: <first line of git's stderr, or "timed
+  out after 60s">`; no fetch for anything else. `Git::rev_parse_commit` runs
+  `git rev-parse --verify --end-of-options <ref>^{commit}`, no Clean branch
+  check, and an unresolved ref is `409 unknown ref <ref>`. Then `git worktree
+  add --detach` as above, the Start point being `{ref: <substituted ref>,
+  commit}` (`start_ref`, `start_commit`). A refused launch leaves no worktree,
+  no Workflow and no Archive row. Repository status and Start points reads keep
+  `--no-optional-locks` and never fetch. In a Trigger, the armed place may be
+  none (`ArmedPlace::StartRef`, `TriggerPlace` with neither `cwd` nor `from`);
+  a launch refused with `fetch … failed` or `unknown ref` records a `refused`
+  Firing with its reason, one per Trigger check, and does not consume the
+  Occurrence key, so the next Trigger check retries it. A template that gains
+  `start_from` changes its text, so an armed Trigger becomes `needs_review`.
+  Web: the Run form and the Arming dialog show "Workflow worktree from
+  `<start_from>`" (`WorktreeFromLine`) instead of the directory choice.
+- **Worktree cleanup** (milestone 6r, ADR 0061). When a Workflow that has a
+  Workflow worktree (`start_ref` set) becomes `done`, or is cancelled once its
+  running step has stopped, the workflow engine calls `worktree_removal::
+  cleanup` (in a thread of its own, once per Workflow): it reuses the checks of
+  Worktree removal (ADR 0041: a running Terminal or another Workflow in
+  progress, a lock, Uncommitted files untracked included, commits no branch
+  keeps), never passes `--force`, never deletes a branch and runs `git worktree
+  remove`, then removes the empty `<project id>` directory. The result is
+  `removed` or `kept: <reason>` (a git error is `kept: <first line>`, it never
+  changes the Workflow's status); never at `failed` or `stopped`. Archive
+  schema v22 (one migration from v21 in one transaction, every row kept):
+  nullable text `workflows.worktree_cleanup`, `NULL` for a Workflow without a
+  Workflow worktree, for one that ended before v22 and until the cleanup ran;
+  user data `rebuild_derived` never rebuilds. `WorkflowDetail` and `WorkflowRow`
+  gain `worktree_cleanup: string | null` (ts-rs bindings regenerated), and a
+  `workflow-change` is sent once recorded. The Workflow header shows "Workflow
+  worktree removed" or "kept: <reason>", nothing when `null`. A Retry,
+  Takeover or Resume of a cleaned-up Workflow answers `422 directory <path>
+  does not exist`.
 - `cargo run -- token rotate`: replace the access token (file `token` in the
   data dir, next to the Archive). A running `serve` keeps the old token until
   restarted.

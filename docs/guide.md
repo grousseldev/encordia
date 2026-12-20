@@ -182,9 +182,11 @@ The worktrees are inside the data directory, so deleting it removes them; the
 branches `encordia/<workflow id>/<item id>` and `encordia/session/<name>`
 they used stay in your repositories until you delete them with git (and
 `git worktree prune` forgets the entries of the directories that are gone).
-Unlike an item's, a Session worktree and a Workflow worktree are yours:
-Encordia never merges, prunes or removes them on its own, and what you did
-not commit there is lost with the directory. Remove one with "Remove
+Unlike an item's, a Session worktree is yours: Encordia never merges, prunes
+or removes it on its own. A Workflow worktree is Encordia's to clean up when
+its Workflow becomes `done` or `cancelled` (see Worktree cleanup, below); it
+keeps it whenever something could be lost. What you did not commit in a
+worktree is lost with the directory. Remove one with "Remove
 worktree" in the project page's Repository section, or with `git worktree
 remove <path>`, when its work is safe to drop. The
 Archive keeps sessions that
@@ -411,6 +413,30 @@ without `.yaml` is the template's name; only `*.yaml` files directly in that
 directory count. This repository's own templates are the reference cases:
 `feature-spec.yaml` (idea to spec issue), `feature-impl.yaml` (spec to PR)
 and `bugfix.yaml` (a bug report to a PR).
+
+A template may name where its Workflow starts with a top-level `start_from`
+(the **Start ref**), for example `start_from: "origin/{{source}}"`. Only
+`{{id}}` markers of the template's `inputs` are allowed, and `template check`
+reports an unknown marker on the line of the key. A Workflow of such a template
+always runs in a Workflow worktree that Encordia creates at that ref (a local
+branch, a remote branch, a tag or a SHA). The Run box and the Arming dialog show
+the fixed line "Workflow worktree from `<start_from>`" and offer no directory
+choice. When the ref is `<remote>/<branch>` (a remote of `git remote`),
+Encordia first runs `git fetch <remote> <branch>` (no credential prompt, 60 s
+at most); a tag or a SHA needs no network. A launch whose fetch fails is
+refused with `409 fetch <remote> <branch> failed: …`, one whose ref does not
+resolve with `409 unknown ref <ref>`, and nothing is created. The resolved
+commit is the Workflow's Start point.
+
+**Worktree cleanup.** When a Workflow that runs in a Workflow worktree becomes
+`done` or `cancelled`, Encordia removes the worktree, without force, unless
+something could be lost: Uncommitted files (untracked ones included), commits
+no branch keeps, a running Terminal or another Workflow in progress in it, or a
+lock. It never deletes a branch and never cleans up a `failed` or `stopped`
+Workflow. The Workflow header shows "Workflow worktree removed" or "kept:
+<reason>"; a kept worktree stays removable from the Repository section. The
+steps' sessions of a cleaned-up Workflow can no longer be resumed (`directory
+<path> does not exist`).
 
 A template is written by the team that runs it, so it is validated strictly
 (ADR 0007): a typo, a missing key or a forbidden combination is an error
@@ -764,7 +790,12 @@ for each text, the diff between what was armed and what is there now (a first
 Arming shows every file as added), the file's errors (Arm is off while there
 are any) and the local choice: the project root or one of its worktrees, or a
 **new Workflow worktree** from a Start point (the Default branch by default),
-made at each launch from the armed ref, which must then be clean. For a
+made at each launch from the armed ref, which must then be clean. When the
+template has a `start_from` (see Start ref, below), the dialog shows the fixed
+line "Workflow worktree from `<start_from>`" instead of that choice. A launch
+of such a trigger that is refused because the fetch fails or the ref does not
+resolve is recorded as a `refused` Firing and keeps its Occurrence key, so the
+next Trigger check retries it. For a
 structured command or an agent, the dialog also has an "Include current
 occurrences" box (see Baseline check below).
 
