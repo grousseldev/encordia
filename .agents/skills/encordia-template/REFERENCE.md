@@ -37,6 +37,7 @@ NEVER:
 |---|---|---|---|---|---|
 | `version` | integer | yes | none | `1` | Any other value is the only error reported. |
 | `description` | string | no | none | any text | One line is enough. |
+| `start_from` | string | no | none | any text; `{{id}}` markers of `inputs` only | The Start ref: the ref a Workflow worktree is created at. An unknown marker is an error on the line of the key; a marker counts as a use of its input. |
 | `inputs` | list of inputs | no | `[]` | entries with `id` and `question` | Each `id` unique among the inputs and never `input`; each `question` a non-empty string. |
 | `steps` | list of steps | yes | none | at least one step | Order is the order shown, not an execution order. |
 | `id` | string | yes | none | `a-z`, `0-9`, `-` | Not starting with `-`, unique in the template. |
@@ -254,6 +255,7 @@ A fictional workflow. It uses every key, and the four Sources. Every key line sa
 ```yaml
 version: 1                                   # required
 description: Fix a batch of lint warnings, one item per warning   # optional, default none
+start_from: "origin/{{linter}}"              # optional, default none; the Start ref, markers of `inputs` only
 inputs:                                      # optional, default []
   - id: linter                               # required
     question: The linter whose warnings to fix   # required

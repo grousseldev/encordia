@@ -28,6 +28,9 @@ pub use items::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Template {
     pub description: Option<String>,
+    /// The Start ref (spec #636): the ref a Workflow worktree is created at,
+    /// with `{{id}}` markers of `inputs`. `None` when the key is absent.
+    pub start_from: Option<String>,
     /// The Workflow inputs the template asks for at launch, in declaration
     /// order (milestone 6i, ADR 0031).
     pub inputs: Vec<WorkflowInput>,
@@ -212,7 +215,7 @@ pub struct TemplateWarning {
     pub message: String,
 }
 
-const TOP_LEVEL_KEYS: [&str; 4] = ["version", "description", "inputs", "steps"];
+const TOP_LEVEL_KEYS: [&str; 5] = ["version", "description", "start_from", "inputs", "steps"];
 const INPUT_KEYS: [&str; 2] = ["id", "question"];
 const STEP_KEYS: [&str; 16] = [
     "id",
@@ -661,6 +664,7 @@ impl Checker {
         };
 
         let inputs = self.inputs(entries);
+        let start_from = self.start_from(entries);
         let parsed = self.steps(entries);
         self.unused_inputs();
         self.references(&parsed, skills);
@@ -673,10 +677,41 @@ impl Checker {
         warnings.sort_by_key(|warning| (warning.line.is_none(), warning.line));
         Some(Template {
             description,
+            start_from,
             inputs,
             steps,
             warnings,
         })
+    }
+
+    /// The optional `start_from` string: its markers must be declared
+    /// inputs, and each one counts as a use of its input.
+    fn start_from(&mut self, entries: &[Entry]) -> Option<String> {
+        let entry = find(entries, "start_from")?;
+        let line = line_of(&entry.key.referenced);
+        let Node::Str(text) = &entry.value.value else {
+            self.error(
+                line_of(&entry.value.referenced),
+                format!(
+                    "\"start_from\" must be a string, found {}",
+                    describe(&entry.value.value)
+                ),
+            );
+            return None;
+        };
+        for placeholder in placeholders(text) {
+            self.used.insert(placeholder.name.clone());
+            if self.strict && !self.declared.contains_key(&placeholder.name) {
+                self.error(
+                    line,
+                    format!(
+                        "\"start_from\" uses {{{{{}}}}}, which names no input",
+                        placeholder.name
+                    ),
+                );
+            }
+        }
+        Some(text.clone())
     }
 
     /// The `inputs` list: every entry is checked, the valid ones are

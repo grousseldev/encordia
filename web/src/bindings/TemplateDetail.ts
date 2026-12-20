@@ -17,6 +17,10 @@ export type TemplateDetail = { name: string, description: string | null, steps: 
  */
 inputs: Array<WorkflowInput>, 
 /**
+ * The template's Start ref, `null` when it has none or is invalid.
+ */
+start_from: string | null, 
+/**
  * `[]` for an invalid template and for a frozen one.
  */
 warnings: Array<TemplateWarning>, in_repository: boolean, };

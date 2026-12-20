@@ -78,11 +78,11 @@ missing-skill (templates/.encordia/workflows/missing-skill.yaml)
 missing-version (templates/.encordia/workflows/missing-version.yaml)
   missing required key "version"
 not-a-mapping (templates/.encordia/workflows/not-a-mapping.yaml)
-  line 1: a template must be a mapping with the keys version, description, inputs, steps, found a list
+  line 1: a template must be a mapping with the keys version, description, start_from, inputs, steps, found a list
 syntax-error (templates/.encordia/workflows/syntax-error.yaml)
   line 5: invalid YAML: illegal placement of ':' indicator
 unknown-keys (templates/.encordia/workflows/unknown-keys.yaml)
-  line 2: unknown key "descripton" at the top level, expected version, description, inputs, steps
+  line 2: unknown key "descripton" at the top level, expected version, description, start_from, inputs, steps
   line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, parallel, deliverable, deliverable_format, permissions, deliverables_from
   line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, parallel, deliverable, deliverable_format, permissions, deliverables_from
   line 12: step "second": missing required key "model"

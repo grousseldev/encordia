@@ -519,3 +519,51 @@ fn this_repository_s_templates_branch_from_head_and_clean_up_inside_a_linked_wor
         assert!(cleanup.contains(needle), "cleanup.sh: {needle}");
     }
 }
+
+fn check_template_text(text: &str) -> Output {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workflows = temp.path().join(".encordia/workflows");
+    fs::create_dir_all(&workflows).unwrap();
+    fs::write(workflows.join("start.yaml"), text).unwrap();
+    check(temp.path(), &["--project", "."])
+}
+
+const START_FROM_STEP: &str = "steps:\n  - id: a\n    source: claude-code\n    model: auto\n    effort: low\n    interactive: true\n    prompt: Do it.\n    permissions: edits\n";
+
+#[test]
+fn a_start_from_built_from_declared_inputs_is_accepted() {
+    let output = check_template_text(&format!(
+        "version: 1\nstart_from: \"origin/{{{{source}}}}\"\ninputs:\n  - id: source\n    question: Which branch?\n{START_FROM_STEP}"
+    ));
+
+    assert!(output.status.success(), "{}", stdout(&output));
+}
+
+#[test]
+fn a_start_from_marker_naming_no_input_is_reported_on_the_line_of_the_key() {
+    let output = check_template_text(&format!(
+        "version: 1\ninputs:\n  - id: other\n    question: Which?\n  \nstart_from: \"origin/{{{{source}}}}\"\n{START_FROM_STEP}"
+    ));
+
+    assert!(!output.status.success());
+    let out = stdout(&output);
+    assert!(
+        out.contains("line 6")
+            && out.contains("\"start_from\" uses {{source}}, which names no input"),
+        "{out}"
+    );
+}
+
+#[test]
+fn an_input_used_only_in_start_from_is_not_reported_unused() {
+    let output = check_template_text(&format!(
+        "version: 1\nstart_from: \"origin/{{{{source}}}}\"\ninputs:\n  - id: source\n    question: Which branch?\n{START_FROM_STEP}"
+    ));
+
+    assert!(
+        !stdout(&output).contains("used by no step prompt"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(output.status.success());
+}
