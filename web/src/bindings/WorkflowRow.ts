@@ -15,6 +15,12 @@ export type WorkflowRow = { id: number, name: string, template_name: string, sta
  */
 start: WorkflowStart | null, 
 /**
+ * What the Worktree cleanup did to the Workflow worktree (milestone
+ * 6r, ADR 0061): `removed` or `kept: <reason>`; `null` when none was
+ * made, one recorded before schema v22 included.
+ */
+worktree_cleanup: string | null, 
+/**
  * The Trigger that launched the Workflow (milestone 10, spec #387);
  * `null` for a launch of the Run box and for any Workflow recorded
  * before schema v19.

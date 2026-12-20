@@ -114,6 +114,7 @@ use crate::terminal::{
     StepLink, StepResume, Terminals, find_program, new_session_id, signal_group,
 };
 use crate::trigger_store::NewFiring;
+use crate::worktree_removal;
 use crate::writer::WriterRequest;
 
 /// How many Workflow changes a subscriber may lag behind.
@@ -1521,11 +1522,18 @@ impl Manager {
         if let Some((ended, recorded)) = self.take_down(workflow_id, StopRecord::Cancel) {
             // The Workflow's places are free.
             self.fill_places();
+            let recorded_ok = recorded.is_ok();
             let outcome = match recorded {
                 Ok(()) => CancelOutcome::Cancelled,
                 Err(err) => CancelOutcome::Failed(format!("cannot record the cancel: {err:#}")),
             };
+            let cleanup = recorded_ok.then(|| self.worktree_cleaner());
             self.end_then(ended, move || {
+                // The running step has stopped: nothing of the Workflow
+                // uses its worktree any more.
+                if let Some(cleaner) = cleanup {
+                    cleaner.run(workflow_id);
+                }
                 let _ = reply.send(outcome);
             });
             return;
@@ -1560,7 +1568,27 @@ impl Manager {
             return CancelOutcome::Failed(format!("cannot record the cancel: {err:#}"));
         }
         self.announce(workflow_id, stored.project_id);
+        self.clean_up_worktree_later(workflow_id);
         CancelOutcome::Cancelled
+    }
+
+    /// What the Worktree cleanup of a Workflow needs, owned so that a helper
+    /// thread can run it.
+    fn worktree_cleaner(&self) -> WorktreeCleaner {
+        WorktreeCleaner {
+            db_path: self.db_path.clone(),
+            writer: self.writer.clone(),
+            terminals: self.terminals.clone(),
+            git: self.config.git.clone(),
+            changes: self.changes.clone(),
+        }
+    }
+
+    /// Makes the Worktree cleanup of the Workflow on a helper thread: the
+    /// manager never waits for git.
+    fn clean_up_worktree_later(&self, workflow_id: i64) {
+        let cleaner = self.worktree_cleaner();
+        thread::spawn(move || cleaner.run(workflow_id));
     }
 
     /// Runs `then` on a helper thread once everything `ended` holds is gone
@@ -3655,10 +3683,9 @@ impl Manager {
                 repeated.push((row.step_id.clone(), derived));
             }
         }
-        let over = matches!(
-            execution::workflow_status(&active.steps, &active.statuses, None, false),
-            WorkflowStatus::Done | WorkflowStatus::Failed
-        );
+        let ended_as = execution::workflow_status(&active.steps, &active.statuses, None, false);
+        let over = matches!(ended_as, WorkflowStatus::Done | WorkflowStatus::Failed);
+        let done = ended_as == WorkflowStatus::Done;
         let project_id = active.project_id;
         let update = ResumeUpdate {
             workflow_id,
@@ -3686,6 +3713,9 @@ impl Manager {
         self.announce(workflow_id, project_id);
         if over {
             self.active.remove(&workflow_id);
+            if done {
+                self.clean_up_worktree_later(workflow_id);
+            }
             return ResumeOutcome::Resumed;
         }
         let active = &self.active[&workflow_id];
@@ -4313,10 +4343,9 @@ impl Manager {
                 },
             );
         }
-        let over = matches!(
-            execution::workflow_status(&active.steps, &active.statuses, None, false),
-            WorkflowStatus::Done | WorkflowStatus::Failed
-        );
+        let ended_as = execution::workflow_status(&active.steps, &active.statuses, None, false);
+        let over = matches!(ended_as, WorkflowStatus::Done | WorkflowStatus::Failed);
+        let done = ended_as == WorkflowStatus::Done;
         let project_id = active.project_id;
         let on_item = item_update.is_some();
         let update = StepUpdate {
@@ -4352,6 +4381,9 @@ impl Manager {
         self.announce(workflow_id, project_id);
         if over {
             self.active.remove(&workflow_id);
+            if done {
+                self.clean_up_worktree_later(workflow_id);
+            }
         }
         // This change may have freed a place.
         self.fill_places();
@@ -4472,6 +4504,116 @@ impl Manager {
             workflow_id,
             project_id,
         });
+    }
+}
+
+/// The Worktree cleanup (ADR 0061) of a Workflow that became `done` or
+/// `cancelled` and runs in a Workflow worktree: removes the worktree when
+/// nothing can be lost and records what it did. Any other Workflow gets
+/// nothing. A failure never changes the Workflow's status: it is recorded
+/// as `kept: <error>`, or logged when even that cannot be written.
+struct WorktreeCleaner {
+    db_path: PathBuf,
+    writer: Sender<WriterRequest>,
+    terminals: Terminals,
+    git: Git,
+    changes: broadcast::Sender<WorkflowChange>,
+}
+
+impl WorktreeCleaner {
+    /// Runs `git` and blocks on the Terminals: call it off the manager.
+    fn run(&self, workflow_id: i64) {
+        let result = match self.decide(workflow_id) {
+            Ok(Some((project_id, result))) => (project_id, result),
+            Ok(None) => return,
+            Err(err) => {
+                eprintln!(
+                    "warning: cannot clean up the worktree of workflow {workflow_id}: {err:#}"
+                );
+                return;
+            }
+        };
+        let (project_id, result) = result;
+        let recorded = ask_writer(&self.writer, |reply| WriterRequest::RecordWorktreeCleanup {
+            workflow_id,
+            result,
+            reply,
+        });
+        match recorded {
+            Ok(()) => {
+                let _ = self.changes.send(WorkflowChange {
+                    workflow_id,
+                    project_id,
+                });
+            }
+            Err(err) => eprintln!(
+                "warning: cannot record the worktree cleanup of workflow {workflow_id}: {err:#}"
+            ),
+        }
+    }
+
+    /// The project and the result to record, `None` when the Workflow has
+    /// no Workflow worktree or is not `done` nor `cancelled`.
+    fn decide(&self, workflow_id: i64) -> Result<Option<(i64, String)>> {
+        let conn = archive::open_read_only(&self.db_path)?;
+        let Some(stored) = archive::read_workflow(&conn, workflow_id)? else {
+            return Ok(None);
+        };
+        if stored.start.is_none() || stored.worktree_cleanup.is_some() {
+            return Ok(None);
+        }
+        if !matches!(
+            view(&stored)?.status,
+            WorkflowStatus::Done | WorkflowStatus::Cancelled
+        ) {
+            return Ok(None);
+        }
+        let path = PathBuf::from(&stored.cwd);
+        let Some(root) = archive::project_root(&conn, stored.project_id)?.map(PathBuf::from) else {
+            return Ok(Some((
+                stored.project_id,
+                "kept: the project has no root directory".to_string(),
+            )));
+        };
+        let mut workflows = Vec::new();
+        for other in archive::list_workflows(&conn, stored.project_id)? {
+            if other.id == workflow_id {
+                continue;
+            }
+            workflows.push(worktree_removal::WorkflowUse {
+                workflow_id: other.id,
+                name: other.name.clone(),
+                status: view(&other)?.status,
+                directory: PathBuf::from(&other.cwd),
+            });
+        }
+        let terminals = self
+            .terminals
+            .list_blocking(None)
+            .into_iter()
+            .map(|info| worktree_removal::TerminalUse {
+                terminal_id: info.id,
+                cwd: info.cwd,
+                running: info.exit.is_none(),
+            })
+            .collect();
+        let result = match self.git.worktree_lock(&root, &path) {
+            Ok(lock) => worktree_removal::cleanup(
+                &self.git,
+                &root,
+                &path,
+                &worktree_removal::WorktreeUse {
+                    terminals,
+                    workflows,
+                    lock,
+                },
+            ),
+            Err(err) => format!(
+                "kept: {}",
+                format!("{err:#}").lines().next().unwrap_or("git failed")
+            ),
+        };
+        Ok(Some((stored.project_id, result)))
     }
 }
 

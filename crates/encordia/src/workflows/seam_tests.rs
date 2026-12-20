@@ -1347,7 +1347,8 @@ async fn a_project_lists_its_workflows_newest_first_and_an_empty_list_is_empty()
             "started_at",
             "status",
             "template_name",
-            "trigger"
+            "trigger",
+            "worktree_cleanup"
         ]
     );
     assert_eq!(rows[0]["trigger"], Value::Null);
@@ -24043,4 +24044,160 @@ impl Setup {
             .trim()
             .to_string()
     }
+}
+
+// --- The Worktree cleanup (milestone 6r, ADR 0061, spec #636, ticket #637):
+// a Workflow worktree is removed when its Workflow is `done` or `cancelled`
+// and nothing can be lost.
+
+impl Setup {
+    /// The recorded Worktree cleanup of the Workflow once there is one.
+    async fn cleanup_of(&self, id: i64) -> Value {
+        self.wait_for(id, "the worktree cleanup", |detail| {
+            !detail["worktree_cleanup"].is_null()
+        })
+        .await["worktree_cleanup"]
+            .clone()
+    }
+}
+
+#[tokio::test]
+async fn a_done_workflow_removes_its_workflow_worktree_and_records_it_keeping_every_branch() {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    setup.write_template("flow", &template_of(&[step("only", "")]));
+    let branches = setup.git(&["branch", "--format=%(refname:short)"]);
+
+    let (id, dir) = setup.launch_from_ok("origin/main").await;
+
+    assert_eq!(setup.cleanup_of(id).await, "removed");
+    assert!(!dir.exists());
+    assert_eq!(setup.worktree_paths(), [setup.repo.to_str().unwrap()]);
+    assert_eq!(
+        setup.git(&["branch", "--format=%(refname:short)"]),
+        branches
+    );
+    let detail = setup.detail(id).await;
+    assert_eq!(detail["status"], "done");
+    let (_, rows) = setup
+        .get(&format!("/api/projects/{}/workflows", setup.project_id))
+        .await;
+    assert_eq!(rows[0]["worktree_cleanup"], "removed", "{rows:#}");
+}
+
+#[tokio::test]
+async fn a_done_workflow_keeps_a_worktree_with_an_untracked_file_and_says_why() {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    let release = setup.release_path("only");
+    setup.write_template(
+        "flow",
+        &template_of(&[step_with(
+            "only",
+            "omp",
+            &format!("do it {}", hold(&release)),
+            "",
+        )]),
+    );
+    let (id, dir) = setup.launch_from_ok("origin/main").await;
+    setup
+        .wait_for(id, "the step to run", |d| {
+            d["steps"][0]["status"] == "running"
+        })
+        .await;
+    std::fs::write(dir.join("scratch.txt"), "work").unwrap();
+    std::fs::write(&release, "").unwrap();
+
+    assert_eq!(setup.cleanup_of(id).await, "kept: 1 uncommitted file(s)");
+    assert!(dir.is_dir());
+    assert_eq!(setup.detail(id).await["status"], "done");
+}
+
+#[tokio::test]
+async fn a_failed_or_stopped_workflow_keeps_its_worktree_and_records_no_cleanup() {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    setup.write_template(
+        "flow",
+        &template_of(&[step_with("only", "omp", "do it FAKE_EXIT_3", "")]),
+    );
+    let (failed, failed_dir) = setup.launch_from_ok("origin/main").await;
+    assert_eq!(setup.finished(failed).await["status"], "failed");
+    let release = setup.release_path("held");
+    setup.write_template(
+        "flow",
+        &template_of(&[step_with(
+            "only",
+            "omp",
+            &format!("do it {}", hold(&release)),
+            "",
+        )]),
+    );
+    let (held, held_dir) = setup.launch_from_ok("origin/main").await;
+    setup
+        .wait_for(held, "the step to run", |d| {
+            d["steps"][0]["status"] == "running"
+        })
+        .await;
+    setup.stop(held).await;
+    setup.stopped(held).await;
+
+    settle().await;
+
+    for (id, dir) in [(failed, failed_dir), (held, held_dir)] {
+        assert!(dir.is_dir());
+        assert_eq!(setup.detail(id).await["worktree_cleanup"], Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_running_workflow_removes_its_worktree_once_its_step_has_stopped() {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    let release = setup.release_path("held");
+    setup.write_template(
+        "flow",
+        &template_of(&[step_with(
+            "only",
+            "omp",
+            &format!("do it {}", hold(&release)),
+            "",
+        )]),
+    );
+    let (id, dir) = setup.launch_from_ok("origin/main").await;
+    setup
+        .wait_for(id, "the step to run", |d| {
+            d["steps"][0]["status"] == "running"
+        })
+        .await;
+
+    let (status, body) = setup.cancel(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(setup.cleanup_of(id).await, "removed");
+    assert!(!dir.exists());
+    assert_eq!(setup.detail(id).await["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn cancelling_a_failed_workflow_removes_its_worktree_and_a_workflow_without_one_records_nothing()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    setup.write_template(
+        "flow",
+        &template_of(&[step_with("only", "omp", "do it FAKE_EXIT_3", "")]),
+    );
+    let (failed, dir) = setup.launch_from_ok("origin/main").await;
+    assert_eq!(setup.finished(failed).await["status"], "failed");
+    let plain = setup.launch_ok(json!({})).await;
+    assert_eq!(setup.finished(plain).await["status"], "failed");
+
+    setup.cancel(failed).await;
+    setup.cancel(plain).await;
+
+    assert_eq!(setup.cleanup_of(failed).await, "removed");
+    assert!(!dir.exists());
+    settle().await;
+    assert_eq!(setup.detail(plain).await["worktree_cleanup"], Value::Null);
 }
