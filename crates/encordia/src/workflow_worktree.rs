@@ -123,7 +123,8 @@ fn remote_branch<'a>(reference: &'a str, remotes: &[String]) -> Option<(&'a str,
 /// Creates the Workflow worktree `slug` of the project `project_id` rooted
 /// at `root`, detached at the commit the Start ref `reference` resolves to
 /// (ADR 0061). In this order, a refusal is: one of
-/// [`worktree::require_work_tree`]'s, a ref that is empty or starts with `-`
+/// [`worktree::require_work_tree`]'s, a ref that is empty or starts with `-`,
+/// or a `<remote>/<branch>` whose branch starts with `-`
 /// ([`Refusal::UnknownStart`]), a fetch that failed
 /// ([`Refusal::FetchFailed`]), a ref that resolves to no commit
 /// ([`Refusal::UnknownRef`]), a directory that is taken. The fetch only
@@ -149,6 +150,11 @@ pub fn create_at_ref(
     let failed = |err| Refusal::Shared(SharedRefusal::Failed(err));
     let remotes = git.remotes(root).map_err(failed)?;
     if let Some((remote, branch)) = remote_branch(reference, &remotes) {
+        if branch.starts_with('-') {
+            return Err(Refusal::UnknownStart(format!(
+                "the start ref {reference:?} must not have a branch that starts with \"-\""
+            )));
+        }
         git.fetch_branch(root, remote, branch).map_err(|reason| {
             Refusal::FetchFailed(format!("fetch {remote} {branch} failed: {reason}"))
         })?;

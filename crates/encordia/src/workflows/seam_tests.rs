@@ -19730,7 +19730,7 @@ async fn a_start_ref_that_does_not_resolve_or_cannot_be_fetched_is_refused_with_
         "{refusal:?}"
     );
 
-    for reference in ["-x", "--upload-pack=x"] {
+    for reference in ["-x", "--upload-pack=x", "origin/--upload-pack=x"] {
         let refusal = setup
             .refused_alike(setup.start_ref_request(reference), StatusCode::BAD_REQUEST)
             .await;
