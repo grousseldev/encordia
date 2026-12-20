@@ -5,12 +5,15 @@
 
 use std::path::{Path, PathBuf};
 
+use anyhow::Result;
 use encordia_core::execution::WorkflowStatus;
 use encordia_core::repository::parse_status;
+use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::git::{Git, WorktreeLock};
-use crate::worktree;
+use crate::terminal::TerminalInfo;
+use crate::{archive, workflows, worktree};
 
 /// Why a removal is refused (the body of the route's `409`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -72,6 +75,46 @@ pub struct WorktreeUse {
     pub terminals: Vec<TerminalUse>,
     pub workflows: Vec<WorkflowUse>,
     pub lock: Option<WorktreeLock>,
+}
+
+impl WorktreeUse {
+    /// What uses a worktree of the project `project_id`: the `terminals`
+    /// given, the project's Workflows read from the Archive (but
+    /// `except_workflow_id`, the one whose worktree is being cleaned up) and
+    /// the worktree's `lock`.
+    pub fn gather(
+        conn: &Connection,
+        project_id: i64,
+        except_workflow_id: Option<i64>,
+        terminals: Vec<TerminalInfo>,
+        lock: Option<WorktreeLock>,
+    ) -> Result<WorktreeUse> {
+        let mut workflows = Vec::new();
+        for stored in archive::list_workflows(conn, project_id)? {
+            if Some(stored.id) == except_workflow_id {
+                continue;
+            }
+            workflows.push(WorkflowUse {
+                workflow_id: stored.id,
+                name: stored.name.clone(),
+                status: workflows::view(&stored)?.status,
+                directory: PathBuf::from(&stored.cwd),
+            });
+        }
+        let terminals = terminals
+            .into_iter()
+            .map(|info| TerminalUse {
+                terminal_id: info.id,
+                cwd: info.cwd,
+                running: info.exit.is_none(),
+            })
+            .collect();
+        Ok(WorktreeUse {
+            terminals,
+            workflows,
+            lock,
+        })
+    }
 }
 
 /// What removing a worktree would throw away.
