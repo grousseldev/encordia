@@ -1374,6 +1374,7 @@ impl Manager {
         let place = match &arming.place {
             ArmedPlace::Cwd(cwd) => LaunchPlace::Cwd(cwd.clone()),
             ArmedPlace::NewWorktree { from } => LaunchPlace::NewWorktree(from.clone()),
+            ArmedPlace::StartRef => LaunchPlace::StartRef,
         };
         let request = LaunchRequest {
             project_id: arming.project_id,
