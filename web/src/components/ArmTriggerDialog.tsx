@@ -30,6 +30,7 @@ import { CwdSelect } from './CwdSelect'
 import { Dialog } from './Dialog'
 import { DiffFiles, StatusGlyph } from './DiffTab'
 import { StartFromSelect } from './StartFromSelect'
+import { WorktreeFromLine } from './WorktreeFromLine'
 
 export interface ArmTriggerDialogProps {
   name: string
@@ -38,6 +39,9 @@ export interface ArmTriggerDialogProps {
   worktrees: Worktree[]
   /** What the page has read of the project's repository and Start points. */
   worktreeReads: WorkflowWorktreeReads
+  /** The Start ref (`start_from`) of the trigger's template, `null` when it
+   * has none: the dialog then offers no place. */
+  startFrom?: string | null
   /** The trigger's detail, or why the dialog cannot open. */
   target: ArmTarget
   /** The server's message for the last arm it refused, if any. */
@@ -91,6 +95,7 @@ function ArmForm({
   root,
   worktrees,
   worktreeReads,
+  startFrom = null,
   loadText,
   error,
   pending,
@@ -133,7 +138,7 @@ function ArmForm({
     if (armDisabled(detail, pending)) return
     onSubmit({
       fingerprint: detail.fingerprint,
-      place: armingPlace(place, root, choice),
+      place: armingPlace(place, root, choice, startFrom),
       ...(detail.baseline_check ? { includeCurrent } : {}),
     })
   }
@@ -214,6 +219,9 @@ function ArmForm({
           <p className="mb-3 text-sm text-muted">{`${plural(unchanged, 'file')} unchanged.`}</p>
         )}
         <div className="flex flex-wrap items-end gap-4">
+          {startFrom !== null ? (
+            <WorktreeFromLine startFrom={startFrom} />
+          ) : (
           <label className="flex flex-col gap-1 text-sm">
             Working directory
             <CwdSelect
@@ -228,7 +236,8 @@ function ArmForm({
               </option>
             </CwdSelect>
           </label>
-          {place === NEW_WORKFLOW_WORKTREE && choice.available && (
+          )}
+          {startFrom === null && place === NEW_WORKFLOW_WORKTREE && choice.available && (
             <StartFromSelect
               startPoints={choice.startPoints}
               value={choice.from}
@@ -237,7 +246,7 @@ function ArmForm({
             />
           )}
         </div>
-        {!choice.available && (
+        {startFrom === null && !choice.available && (
           <p className="mt-2 text-xs text-muted">{`New Workflow worktree: ${choice.reason}`}</p>
         )}
         {detail.baseline_check && (

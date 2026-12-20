@@ -11,7 +11,7 @@ afterEach(cleanup)
 
 function open(
   target: ArmTarget,
-  overrides: { loadText?: (path: string) => Promise<TriggerText>; error?: string | null; pending?: boolean; startPoints?: ReturnType<typeof startPoint>[] } = {},
+  overrides: { loadText?: (path: string) => Promise<TriggerText>; error?: string | null; pending?: boolean; startPoints?: ReturnType<typeof startPoint>[]; startFrom?: string | null } = {},
 ) {
   const onSubmit = vi.fn()
   const onClose = vi.fn()
@@ -26,6 +26,7 @@ function open(
         startPoints: overrides.startPoints ?? [startPoint({ ref: 'origin/main' })],
         startPointsError: null,
       }}
+      startFrom={overrides.startFrom ?? null}
       target={shown}
       loadText={overrides.loadText ?? (() => Promise.reject(new Error('no load')))}
       error={overrides.error ?? null}
@@ -47,6 +48,22 @@ function armButton(): HTMLButtonElement {
 }
 
 describe('ArmTriggerDialog', () => {
+  it('shows the fixed Workflow worktree line and no directory choice for a template with a Start ref, and arms with no place', () => {
+    const { onSubmit } = open(ready({ fingerprint: 'abc' }), { startFrom: 'origin/{{source}}' })
+
+    expect(screen.getByText('origin/{{source}}')).toBeTruthy()
+    expect(screen.getByText(/Workflow worktree from/)).toBeTruthy()
+    expect(screen.queryByText('Working directory')).toBeNull()
+    expect(screen.queryByRole('combobox')).toBeNull()
+
+    fireEvent.click(armButton())
+
+    expect(onSubmit).toHaveBeenCalledWith({
+      fingerprint: 'abc',
+      place: { startRef: true },
+    })
+  })
+
   it('is a modal that shows the per-file diff of the files the user accepts', () => {
     open(ready())
 

@@ -29,6 +29,13 @@ describe('armingPlace', () => {
 })
 
 describe('armingBody', () => {
+  it('names no place for a template with a Start ref', () => {
+    expect(armingBody('0a1b', { startRef: true })).toEqual({ fingerprint: '0a1b' })
+    expect(armingPlace('/work/app', '/work/app', available, 'origin/{{source}}')).toEqual({
+      startRef: true,
+    })
+  })
+
   it('sends the fingerprint read and `new_worktree.from`, with no `cwd`', () => {
     expect(armingBody('0a1b2c3d4e5f6071', { newWorktree: { from: 'origin/main' } })).toEqual({
       fingerprint: '0a1b2c3d4e5f6071',

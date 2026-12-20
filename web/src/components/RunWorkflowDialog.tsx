@@ -64,6 +64,7 @@ export function RunWorkflowDialog({
           worktrees={worktrees}
           inputs={template.inputs}
           steps={template.steps}
+          startFrom={template.startFrom}
           worktreeReads={worktreeReads}
           error={error}
           pending={pending}

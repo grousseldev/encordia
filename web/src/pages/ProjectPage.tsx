@@ -113,6 +113,14 @@ export function ProjectPage() {
     queryFn: () => fetchTriggerDetail(id ?? 0, armName ?? ''),
     enabled: id !== null && armName !== null,
   })
+  // The open trigger's template: its Start ref (`start_from`) replaces the
+  // dialog's place choice.
+  const armTemplateName = armDetail.data?.template ?? null
+  const armTemplate = useQuery({
+    queryKey: templateKeys.detail(projectId, armTemplateName ?? ''),
+    queryFn: () => fetchTemplateDetail(projectId, armTemplateName ?? ''),
+    enabled: armTemplateName !== null,
+  })
   // The project's Workflows, kept live by `workflow-change` (`live.ts`).
   const workflows = useQuery({
     queryKey: workflowKeys.list(id ?? 0),
@@ -262,6 +270,7 @@ export function ProjectPage() {
             armName === null
               ? null
               : { name: armName, target: armTarget(armDetail.data, armDetail.isError) },
+          startFrom: armTemplate.data?.found ? armTemplate.data.detail.start_from : null,
           startPoints: {
             points: startPoints.data ?? null,
             error: startPoints.error

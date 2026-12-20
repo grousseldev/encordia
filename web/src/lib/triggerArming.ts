@@ -10,14 +10,17 @@ import {
   type WorkflowWorktreeChoice,
 } from './workflowWorktree'
 
-/** The place the dialog's choice stands for: a new Workflow worktree from
+/** The place the dialog's choice stands for: none for a template with a
+ * Start ref (`startFrom`), else a new Workflow worktree from
  * the Start point, or the directory itself. A new Workflow worktree that
  * became unavailable (a refetch) is no longer the choice: the root is. */
 export function armingPlace(
   chosen: string,
   root: string,
   choice: WorkflowWorktreeChoice,
+  startFrom: string | null = null,
 ): WorkflowPlace {
+  if (startFrom !== null) return { startRef: true }
   if (chosen !== NEW_WORKFLOW_WORKTREE) return { cwd: chosen }
   return choice.available ? { newWorktree: { from: choice.from } } : { cwd: root }
 }
@@ -32,9 +35,14 @@ export function armingBody(
   includeCurrent?: boolean,
 ):
   | { fingerprint: string; cwd: string; include_current?: boolean }
-  | { fingerprint: string; new_worktree: { from: string }; include_current?: boolean } {
+  | { fingerprint: string; new_worktree: { from: string }; include_current?: boolean }
+  | { fingerprint: string; include_current?: boolean } {
   const where =
-    'cwd' in place ? { cwd: place.cwd } : { new_worktree: place.newWorktree }
+    'cwd' in place
+      ? { cwd: place.cwd }
+      : 'newWorktree' in place
+        ? { new_worktree: place.newWorktree }
+        : {}
   return includeCurrent === undefined
     ? { fingerprint, ...where }
     : { fingerprint, ...where, include_current: includeCurrent }

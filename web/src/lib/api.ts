@@ -917,8 +917,12 @@ export async function fetchSessionBlob(
 
 /** Where a Workflow runs: `cwd`, the project's root or one of its worktrees,
  * or `newWorktree`, a new Workflow worktree (milestone 6j, ADR 0032) started
- * from a Start point's `ref`. */
-export type WorkflowPlace = { cwd: string } | { newWorktree: { from: string } }
+ * from a Start point's `ref`, or `startRef`, no choice at all: the template
+ * names where its Workflow worktree starts (`start_from`, spec #636). */
+export type WorkflowPlace =
+  | { cwd: string }
+  | { newWorktree: { from: string } }
+  | { startRef: true }
 
 /** What a launch needs: the project and template to run, where it runs and
  * an optional name (the server generates one when it is absent). */
@@ -948,7 +952,12 @@ export type LaunchWorkflowResult = { ok: true; workflowId: number } | { ok: fals
  * Workflow's id. */
 export async function launchWorkflow(request: LaunchWorkflowRequest): Promise<LaunchWorkflowResult> {
   const { projectId, template, name, workflowInputs, inputs } = request
-  const place = 'cwd' in request ? { cwd: request.cwd } : { new_worktree: request.newWorktree }
+  const place =
+    'cwd' in request
+      ? { cwd: request.cwd }
+      : 'newWorktree' in request
+        ? { new_worktree: request.newWorktree }
+        : {}
   const url = `/api/projects/${projectId}/workflows`
   const response = await apiFetch(url, {
     method: 'POST',
