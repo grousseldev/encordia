@@ -76,6 +76,25 @@ enum PlaceKind {
     StartRef,
 }
 
+/// How a place does not fit a template's Start ref (ADR 0061).
+pub(crate) enum PlaceMisfit {
+    /// The template has this `start_from` and a place was given.
+    TakesNoPlace(String),
+    /// The template has no `start_from` and no place was given.
+    NeedsPlace,
+}
+
+/// Whether a place given or not fits the template's `start_from`: a template
+/// with one takes no place, any other needs one. The launch and the Arming
+/// both ask, each answering with its own refusal.
+pub(crate) fn place_misfit(start_from: Option<&str>, place_given: bool) -> Option<PlaceMisfit> {
+    match (start_from, place_given) {
+        (Some(start_from), true) => Some(PlaceMisfit::TakesNoPlace(start_from.to_string())),
+        (None, false) => Some(PlaceMisfit::NeedsPlace),
+        _ => None,
+    }
+}
+
 /// A Workflow that was recorded: its id and its directory (the one asked
 /// for, or the new Workflow worktree).
 #[derive(Debug, Serialize)]
@@ -229,23 +248,27 @@ pub async fn launch_workflow(
             )));
         }
     };
-    let new_worktree = match (start_from, place) {
-        (Some(start_from), PlaceKind::StartRef) => Some(WorktreeStart::Ref(
-            encordia_core::workflow::substitute_inputs(&start_from, &request.workflow_inputs),
-        )),
-        (None, PlaceKind::Existing) => None,
-        (None, PlaceKind::Point(from)) => Some(WorktreeStart::Point(from)),
-        (Some(start_from), _) => {
-            return Err(LaunchRefusal::PlaceMismatch(format!(
+    if let Some(misfit) = place_misfit(start_from.as_deref(), !matches!(place, PlaceKind::StartRef))
+    {
+        return Err(LaunchRefusal::PlaceMismatch(match misfit {
+            PlaceMisfit::TakesNoPlace(start_from) => format!(
                 "the template starts from {start_from:?}: a launch takes no directory or start point"
-            )));
-        }
-        (None, PlaceKind::StartRef) => {
-            return Err(LaunchRefusal::PlaceMismatch(
+            ),
+            PlaceMisfit::NeedsPlace => {
                 "the template has no start_from: a launch needs a directory or a start point"
-                    .to_string(),
-            ));
-        }
+                    .to_string()
+            }
+        }));
+    }
+    let new_worktree = match place {
+        PlaceKind::Existing => None,
+        PlaceKind::Point(from) => Some(WorktreeStart::Point(from)),
+        PlaceKind::StartRef => start_from.map(|start_from| {
+            WorktreeStart::Ref(encordia_core::workflow::substitute_inputs(
+                &start_from,
+                &request.workflow_inputs,
+            ))
+        }),
     };
     if let Some(message) = workflows::unindexed_steps(&steps, &context.sources) {
         return Err(LaunchRefusal::UnindexedSources(message));

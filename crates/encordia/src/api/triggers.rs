@@ -28,6 +28,7 @@ use super::{
     AppState, CostJson, NewWorkflowWorktree, ask_writer, internal_error, parse_project_key,
     read_project_outcome, run_blocking,
 };
+use crate::launch;
 use crate::template::{self, TriggerFile};
 use crate::trigger_store::{
     self, ArmedPlace, FiringOutcome, MissedCause, NewArming, StoredArming, StoredCheckFailure,
@@ -944,16 +945,16 @@ async fn check_place_fits_template(
             .and_then(|template| template.start_from))
     })
     .await?;
-    match (start_from, place) {
-        (Some(_), ArmedPlace::StartRef)
-        | (None, ArmedPlace::Cwd(_) | ArmedPlace::NewWorktree { .. }) => Ok(()),
-        (Some(start_from), _) => Err(plain(
+    let place_given = !matches!(place, ArmedPlace::StartRef);
+    match launch::place_misfit(start_from.as_deref(), place_given) {
+        None => Ok(()),
+        Some(launch::PlaceMisfit::TakesNoPlace(start_from)) => Err(plain(
             StatusCode::UNPROCESSABLE_ENTITY,
             format!(
                 "the template starts from {start_from:?}: arm it with no `cwd` and no `new_worktree`"
             ),
         )),
-        (None, ArmedPlace::StartRef) => Err(plain(
+        Some(launch::PlaceMisfit::NeedsPlace) => Err(plain(
             StatusCode::UNPROCESSABLE_ENTITY,
             "arming needs one of `cwd` and `new_worktree`: the template has no `start_from`"
                 .to_string(),
