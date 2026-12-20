@@ -2855,8 +2855,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `--no-optional-locks` and never fetch. In a Trigger, the armed place may be
   none (`ArmedPlace::StartRef`, `TriggerPlace` with neither `cwd` nor `from`);
   a launch refused with `fetch … failed` or `unknown ref` records a `refused`
-  Firing with its reason, one per Trigger check, and does not consume the
-  Occurrence key, so the next Trigger check retries it. A template that gains
+  Firing with its reason only when that reason differs from the last one
+  recorded for the Trigger (`firing::refusal_record`), and does not consume
+  the Occurrence key, so every Trigger check retries it. A template that gains
   `start_from` changes its text, so an armed Trigger becomes `needs_review`.
   Web: the Run form and the Arming dialog show "Workflow worktree from
   `<start_from>`" (`WorktreeFromLine`) instead of the directory choice.

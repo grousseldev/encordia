@@ -794,8 +794,8 @@ made at each launch from the armed ref, which must then be clean. When the
 template has a `start_from` (see Start ref, below), the dialog shows the fixed
 line "Workflow worktree from `<start_from>`" instead of that choice. A launch
 of such a trigger that is refused because the fetch fails or the ref does not
-resolve is recorded as a `refused` Firing and keeps its Occurrence key, so the
-next Trigger check retries it. For a
+resolve is recorded as a `refused` Firing (once per reason, not at every check) and
+keeps its Occurrence key, so every Trigger check retries it. For a
 structured command or an agent, the dialog also has an "Include current
 occurrences" box (see Baseline check below).
 
