@@ -68,6 +68,14 @@ enum WorktreeStart {
     Ref(String),
 }
 
+/// Where the launch asked for a Workflow to run, before the template's
+/// `start_from` is known.
+enum PlaceKind {
+    Existing,
+    Point(String),
+    StartRef,
+}
+
 /// `template` with each `{{id}}` marker replaced by the text of the Workflow
 /// input it names.
 fn substitute(template: &str, inputs: &BTreeMap<String, String>) -> String {
@@ -191,14 +199,17 @@ pub async fn launch_workflow(
     let (project, sessions) = read_project(context, project_id).await?;
     // The directory the checks run on: the one asked for, or the project's
     // root for a Workflow worktree that does not exist yet.
-    let (cwd, new_worktree) = match request.place {
-        LaunchPlace::Cwd(cwd) => (allowed_cwd(context, &project, sessions, &cwd).await?, None),
+    let (cwd, place) = match request.place {
+        LaunchPlace::Cwd(cwd) => (
+            allowed_cwd(context, &project, sessions, &cwd).await?,
+            PlaceKind::Existing,
+        ),
         LaunchPlace::NewWorktree(from) => match project.root.as_deref() {
-            Some(root) => (PathBuf::from(root), Some(WorktreeStart::Point(from))),
+            Some(root) => (PathBuf::from(root), PlaceKind::Point(from)),
             None => return Err(LaunchRefusal::UnknownProject),
         },
         LaunchPlace::StartRef => match project.root.as_deref() {
-            Some(root) => (PathBuf::from(root), Some(WorktreeStart::Ref(String::new()))),
+            Some(root) => (PathBuf::from(root), PlaceKind::StartRef),
             None => return Err(LaunchRefusal::UnknownProject),
         },
     };
@@ -232,15 +243,19 @@ pub async fn launch_workflow(
             )));
         }
     };
-    let new_worktree = match (start_from, new_worktree) {
-        (Some(start_from), Some(WorktreeStart::Ref(_))) => Some(WorktreeStart::Ref(start_from)),
-        (None, new_worktree @ (None | Some(WorktreeStart::Point(_)))) => new_worktree,
+    let new_worktree = match (start_from, place) {
+        (Some(start_from), PlaceKind::StartRef) => Some(WorktreeStart::Ref(substitute(
+            &start_from,
+            &request.workflow_inputs,
+        ))),
+        (None, PlaceKind::Existing) => None,
+        (None, PlaceKind::Point(from)) => Some(WorktreeStart::Point(from)),
         (Some(start_from), _) => {
             return Err(LaunchRefusal::PlaceMismatch(format!(
                 "the template starts from {start_from:?}: a launch takes no directory or start point"
             )));
         }
-        (None, Some(WorktreeStart::Ref(_))) => {
+        (None, PlaceKind::StartRef) => {
             return Err(LaunchRefusal::PlaceMismatch(
                 "the template has no start_from: a launch needs a directory or a start point"
                     .to_string(),
@@ -290,12 +305,6 @@ pub async fn launch_workflow(
     // Workflow worktree, if one was asked for.
     let created = match new_worktree {
         Some(from) => {
-            let from = match from {
-                WorktreeStart::Ref(template) => {
-                    WorktreeStart::Ref(substitute(&template, &request.workflow_inputs))
-                }
-                point => point,
-            };
             Some(create_workflow_worktree(context, project_id, &project_root, from).await?)
         }
         None => None,
