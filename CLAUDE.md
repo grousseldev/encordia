@@ -72,7 +72,8 @@ enable or activate for Arming.
   goes in the guard tests' `API_ROUTES`.
 - Archive changes are migrations in one transaction; derived tables are rebuilt
   by `rebuild_derived`, user data tables (e.g. `projects`, `subscription_sources`) never.
-- Repository/git reads use `git --no-optional-locks`, never fetch, never write.
+- Repository/git reads use `git --no-optional-locks`, never fetch, never write;
+  only a launch from a `<remote>/<branch>` Start ref fetches that one branch (ADR 0061).
 - Costs are `Cost` values computed by the `encordia_core::pricing` rule.
 
 ## Workflow
