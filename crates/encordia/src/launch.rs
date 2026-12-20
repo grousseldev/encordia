@@ -76,20 +76,6 @@ enum PlaceKind {
     StartRef,
 }
 
-/// `template` with each `{{id}}` marker replaced by the text of the Workflow
-/// input it names.
-fn substitute(template: &str, inputs: &BTreeMap<String, String>) -> String {
-    let mut text = String::new();
-    let mut from = 0;
-    for placeholder in encordia_core::workflow::placeholders(template) {
-        text.push_str(&template[from..placeholder.range.start]);
-        text.push_str(inputs.get(&placeholder.name).map_or("", String::as_str));
-        from = placeholder.range.end;
-    }
-    text.push_str(&template[from..]);
-    text
-}
-
 /// A Workflow that was recorded: its id and its directory (the one asked
 /// for, or the new Workflow worktree).
 #[derive(Debug, Serialize)]
@@ -244,10 +230,9 @@ pub async fn launch_workflow(
         }
     };
     let new_worktree = match (start_from, place) {
-        (Some(start_from), PlaceKind::StartRef) => Some(WorktreeStart::Ref(substitute(
-            &start_from,
-            &request.workflow_inputs,
-        ))),
+        (Some(start_from), PlaceKind::StartRef) => Some(WorktreeStart::Ref(
+            encordia_core::workflow::substitute_inputs(&start_from, &request.workflow_inputs),
+        )),
         (None, PlaceKind::Existing) => None,
         (None, PlaceKind::Point(from)) => Some(WorktreeStart::Point(from)),
         (Some(start_from), _) => {
