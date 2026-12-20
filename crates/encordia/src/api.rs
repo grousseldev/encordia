@@ -1278,39 +1278,15 @@ async fn remove_project_worktree(
         Err(response) => return *response,
     };
     let db_path = Arc::clone(&state.db_path);
-    let workflows = run_blocking(move || {
+    let terminals = state.terminals.list(None).await;
+    let in_use = run_blocking(move || {
         let conn = archive::open_read_only(&db_path)?;
-        archive::list_workflows(&conn, id)?
-            .iter()
-            .map(|stored| {
-                Ok(worktree_removal::WorkflowUse {
-                    workflow_id: stored.id,
-                    name: stored.name.clone(),
-                    status: workflows::view(stored)?.status,
-                    directory: PathBuf::from(&stored.cwd),
-                })
-            })
-            .collect::<anyhow::Result<Vec<_>>>()
+        worktree_removal::WorktreeUse::gather(&conn, id, None, terminals, lock)
     })
     .await;
-    let workflows = match workflows {
-        Ok(workflows) => workflows,
+    let in_use = match in_use {
+        Ok(in_use) => in_use,
         Err(response) => return *response,
-    };
-    let in_use = worktree_removal::WorktreeUse {
-        terminals: state
-            .terminals
-            .list(None)
-            .await
-            .into_iter()
-            .map(|info| worktree_removal::TerminalUse {
-                terminal_id: info.id,
-                cwd: info.cwd,
-                running: info.exit.is_none(),
-            })
-            .collect(),
-        workflows,
-        lock,
     };
     let lost = if worktree_removal::needs_lost_work(&path, &in_use, body.force) {
         let (git, path) = (git.clone(), path.clone());

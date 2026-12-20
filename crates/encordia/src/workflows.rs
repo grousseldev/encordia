@@ -4575,39 +4575,17 @@ impl WorktreeCleaner {
                 "kept: the project has no root directory".to_string(),
             )));
         };
-        let mut workflows = Vec::new();
-        for other in archive::list_workflows(&conn, stored.project_id)? {
-            if other.id == workflow_id {
-                continue;
-            }
-            workflows.push(worktree_removal::WorkflowUse {
-                workflow_id: other.id,
-                name: other.name.clone(),
-                status: view(&other)?.status,
-                directory: PathBuf::from(&other.cwd),
-            });
-        }
-        let terminals = self
-            .terminals
-            .list_blocking(None)
-            .into_iter()
-            .map(|info| worktree_removal::TerminalUse {
-                terminal_id: info.id,
-                cwd: info.cwd,
-                running: info.exit.is_none(),
-            })
-            .collect();
         let result = match self.git.worktree_lock(&root, &path) {
-            Ok(lock) => worktree_removal::cleanup(
-                &self.git,
-                &root,
-                &path,
-                &worktree_removal::WorktreeUse {
-                    terminals,
-                    workflows,
+            Ok(lock) => {
+                let in_use = worktree_removal::WorktreeUse::gather(
+                    &conn,
+                    stored.project_id,
+                    Some(workflow_id),
+                    self.terminals.list_blocking(None),
                     lock,
-                },
-            ),
+                )?;
+                worktree_removal::cleanup(&self.git, &root, &path, &in_use)
+            }
             Err(err) => worktree_removal::kept(&format!("{err:#}")),
         };
         Ok(Some((stored.project_id, result)))
