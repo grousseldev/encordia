@@ -89,6 +89,7 @@ describe('runTemplate', () => {
     description: null,
     errors: [],
     inputs: [],
+    start_from: null,
     warnings: [],
     in_repository: true,
   }

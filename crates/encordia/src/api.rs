@@ -1810,6 +1810,8 @@ struct TemplateDetail {
     /// The Workflow inputs the Run box asks, in declaration order; `[]`
     /// for an invalid template and for one that declares none.
     inputs: Vec<WorkflowInput>,
+    /// The template's Start ref, `null` when it has none or is invalid.
+    start_from: Option<String>,
     /// `[]` for an invalid template and for a frozen one.
     warnings: Vec<TemplateWarning>,
     in_repository: bool,
@@ -1822,14 +1824,15 @@ impl TemplateDetail {
         result: Result<Template, Vec<TemplateError>>,
         in_repository: bool,
     ) -> Self {
-        let (steps, inputs, errors, warnings) = match result {
+        let (steps, inputs, start_from, errors, warnings) = match result {
             Ok(template) => (
                 Some(template.steps),
                 template.inputs,
+                template.start_from,
                 Vec::new(),
                 template.warnings,
             ),
-            Err(errors) => (None, Vec::new(), errors, Vec::new()),
+            Err(errors) => (None, Vec::new(), None, errors, Vec::new()),
         };
         TemplateDetail {
             name,
@@ -1837,6 +1840,7 @@ impl TemplateDetail {
             steps,
             errors,
             inputs,
+            start_from,
             warnings,
             in_repository,
         }
@@ -9357,6 +9361,7 @@ mod tests {
                 "description": "Two steps",
                 "errors": [],
                 "inputs": [],
+                "start_from": null,
                 "warnings": [{
                     "line": 21,
                     "message": "step \"two\": \"input\" is deprecated: declare it in \"inputs\" and use {{<id>}} in the prompt",
@@ -9432,6 +9437,7 @@ mod tests {
                 "in_repository": false,
                 "errors": [],
                 "inputs": [],
+                "start_from": null,
                 "warnings": [],
                 "steps": [{
                     "id": "last", "source": "omp", "model": "m", "effort": "low",
