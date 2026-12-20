@@ -57,6 +57,7 @@ function render(
           pause: { state: triggerPause(), error: null, busy: false, onSet: () => {} },
           onDisarm: () => {},
           arm: {
+            startFrom: null,
             open: null,
             startPoints: { points: null, error: null },
             error: null,

@@ -103,6 +103,7 @@ describe('runTemplate', () => {
       state: 'ready',
       inputs: [],
       steps,
+      startFrom: null,
     })
   })
 
@@ -113,6 +114,7 @@ describe('runTemplate', () => {
       state: 'ready',
       inputs,
       steps,
+      startFrom: null,
     })
   })
 
@@ -142,6 +144,7 @@ describe('runTemplate', () => {
       state: 'ready',
       inputs: [],
       steps,
+      startFrom: null,
     })
   })
 })

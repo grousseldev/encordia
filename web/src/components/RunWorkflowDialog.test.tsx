@@ -6,7 +6,7 @@ import { repositoryStatus, startPoint, templateStep } from '../test-data'
 import { RunWorkflowDialog } from './RunWorkflowDialog'
 
 function render(error: string | null = null, steps: Step[] = []) {
-  return renderTemplate({ state: 'ready', inputs: [], steps }, error)
+  return renderTemplate({ state: 'ready', inputs: [], steps, startFrom: null }, error)
 }
 
 function renderTemplate(template: RunTemplate, error: string | null = null) {
@@ -92,6 +92,7 @@ describe('RunWorkflowDialog', () => {
       state: 'ready',
       inputs: [{ id: 'branch', question: 'The branch to start from' }],
       steps: [],
+      startFrom: null,
     })
 
     expect(markup).toContain('The branch to start from')
