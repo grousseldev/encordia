@@ -4536,7 +4536,7 @@ impl WorktreeCleaner {
         let (project_id, result) = result;
         let recorded = ask_writer(&self.writer, |reply| WriterRequest::RecordWorktreeCleanup {
             workflow_id,
-            result,
+            result: result.to_string(),
             reply,
         });
         match recorded {
@@ -4554,7 +4554,7 @@ impl WorktreeCleaner {
 
     /// The project and the result to record, `None` when the Workflow has
     /// no Workflow worktree or is not `done` nor `cancelled`.
-    fn decide(&self, workflow_id: i64) -> Result<Option<(i64, String)>> {
+    fn decide(&self, workflow_id: i64) -> Result<Option<(i64, worktree_removal::WorktreeCleanup)>> {
         let conn = archive::open_read_only(&self.db_path)?;
         let Some(stored) = archive::read_workflow(&conn, workflow_id)? else {
             return Ok(None);
@@ -4572,7 +4572,7 @@ impl WorktreeCleaner {
         let Some(root) = archive::project_root(&conn, stored.project_id)?.map(PathBuf::from) else {
             return Ok(Some((
                 stored.project_id,
-                "kept: the project has no root directory".to_string(),
+                worktree_removal::kept("the project has no root directory"),
             )));
         };
         let result = match self.git.worktree_lock(&root, &path) {
