@@ -50,8 +50,8 @@ YAML templates.
 brew install grousseldev/tap/encordia
 ```
 
-Other ways to install (a Release archive, from source), update, uninstall and
-switching over from the former `vibetrace` name are in the
+Other ways to install (APT, a Release archive, from source), update, uninstall
+and switching over from the former `vibetrace` name are in the
 [guide](docs/guide.md#install).
 
 ## Quick start
