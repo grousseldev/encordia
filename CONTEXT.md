@@ -486,6 +486,12 @@ _Avoid_: tool use, function call, action
 What a tool call returned to the agent; an error result carries the error text.
 _Avoid_: tool output, tool response
 
+### Distribution
+
+**Package channel**:
+A repository from which a package manager installs and updates Encordia (today the Homebrew tap `grousseldev/homebrew-tap`). The Release pipeline publishes every final Release to them.
+_Avoid_: store, registry, distribution
+
 ### Fixtures
 
 **Real fixture**:

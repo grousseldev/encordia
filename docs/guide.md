@@ -95,6 +95,22 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
 
 ## Install
 
+**With Homebrew (macOS, Linux).** The tap `grousseldev/homebrew-tap` installs
+the prebuilt binary of the latest final Release (no Rust or Node needed, no
+dependency pulled), on macOS (Apple Silicon and Intel) and on Linux (`x86_64`
+and `aarch64`, Linuxbrew):
+
+```sh
+brew install grousseldev/tap/encordia
+encordia --version
+```
+
+Homebrew checks the archive against the SHA-256 published with the Release.
+`brew info encordia` reminds you that the Sources (Claude Code, oh-my-pi,
+OpenCode, Copilot CLI) are installed separately and that `git` is
+recommended. A pre-release is never published to the tap. The Linux binaries
+are built on Ubuntu 22.04, so they need glibc 2.35 at most.
+
 **From a GitHub Release** (no Rust or Node needed; macOS and Linux, the
 archive is built for the machine that cut the release). Download
 `encordia-v<version>-<target>.tar.gz` and its `.sha256` from the
@@ -158,16 +174,36 @@ commit is pushed with the `RELEASE_TOKEN` repository secret (a fine-grained
 token with `Contents: Read and write`, or a GitHub App token), so that a branch
 protection requiring pull requests on `main` can let its owner bypass it.
 
-**Update.** `git pull`, then run `scripts/install.sh` again. Your Archive and
-access token are kept.
+**Publishing to the Package channels.** After `publish`, the `Release`
+workflow calls the reusable workflow `.github/workflows/packages.yml` for a
+final version (never for a pre-release). Its `homebrew` job writes the formula
+with `scripts/homebrew-formula.sh <tag> <dir with the four .sha256 files>`,
+pushes it to `grousseldev/homebrew-tap` with the `HOMEBREW_TAP_TOKEN`
+repository secret (a fine-grained token with `Contents: Read and write` on the
+tap only), then runs `brew install grousseldev/tap/encordia` and
+`encordia --version` on macOS. The Release is already published by then: a
+failure there only turns the run red. To redo it, start the `Publish packages`
+workflow from the Actions tab with the `tag` of the Release (for example
+`v1.4.0`); it refuses a pre-release and a tag with no Release.
 
-**Uninstall.**
+**Update.** With Homebrew: `brew update && brew upgrade encordia`. From a
+checkout: `git pull`, then run `scripts/install.sh` again. From a Release
+archive: download the new one and replace the binary. Your Archive and access
+token are kept.
+
+**Uninstall.** With Homebrew:
+
+```sh
+brew uninstall encordia
+```
+
+From source:
 
 ```sh
 cargo uninstall Encordia          # add --root "$CARGO_INSTALL_ROOT" if you set it
 ```
 
-That removes the binary only. What Encordia wrote stays until you delete it
+Either removes the binary only. What Encordia wrote stays until you delete it
 by hand:
 
 | | macOS | Linux |
@@ -3174,6 +3210,9 @@ refresh button. Encordia only reads the Project context, it never writes it.
    the history of a trigger disarmed then deleted, #405); 10b the `command` kind, with its edge and structured modes and
    the Baseline check (done: see Triggers); 10c the `agent` kind, its checks
    being sessions outside any Workflow, with their cost (done: see Triggers).
+14. Distribution through package managers: 14a Homebrew (`brew install
+   grousseldev/tap/encordia`, written by the Release pipeline); 14b an update
+   check and 14c a signed APT repository come next.
 
 Later: re-run a subagent with an edited prompt, control a running agent.
 

@@ -14,6 +14,16 @@ name: Release
 # protection on main that requires pull requests would refuse: the owner of
 # that token must be in the bypass list of the ruleset. A push made with it
 # also runs the CI on the release commit.
+#
+# The Linux binaries are built on Ubuntu 22.04 runners, so they need glibc
+# 2.35 at most. After `publish`, a final Release (not a pre-release) is also
+# published to the Package channels by the `packages` job, which calls the
+# reusable `packages.yml` (job `homebrew`: formula pushed to
+# `grousseldev/homebrew-tap` with the `HOMEBREW_TAP_TOKEN` secret, a
+# fine-grained token with `Contents: Read and write` on the tap only). The
+# Release is already published by then: a failure there only turns the run
+# red. The manual `Publish packages` workflow (`publish-packages.yml`, input
+# `tag`) republishes an existing Release the same way.
 on:
   workflow_dispatch:
     inputs:
@@ -144,10 +154,10 @@ jobs:
             os: macos-latest
             can_run: false
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-22.04
             can_run: true
           - target: aarch64-unknown-linux-gnu
-            os: ubuntu-24.04-arm
+            os: ubuntu-22.04-arm
             can_run: true
     runs-on: ${{ matrix.os }}
     steps:
@@ -248,3 +258,11 @@ jobs:
             --title "$TAG" \
             --generate-notes \
             $flags
+
+  packages:
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.prerelease == 'false'
+    uses: ./.github/workflows/packages.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    secrets: inherit
