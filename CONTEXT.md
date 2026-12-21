@@ -493,7 +493,7 @@ The check, when `serve` or `index` starts, of the latest published version of En
 _Avoid_: self-update, auto-update, version check
 
 **Package channel**:
-A repository from which a package manager installs and updates Encordia (today the Homebrew tap `grousseldev/homebrew-tap`). The Release pipeline publishes every final Release to them.
+A repository from which a package manager installs and updates Encordia (the Homebrew tap `grousseldev/homebrew-tap` and the signed APT repository `grousseldev/apt`). The Release pipeline publishes every final Release to them.
 _Avoid_: store, registry, distribution
 
 ### Fixtures

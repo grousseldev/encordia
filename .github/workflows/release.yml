@@ -20,7 +20,12 @@ name: Release
 # published to the Package channels by the `packages` job, which calls the
 # reusable `packages.yml` (job `homebrew`: formula pushed to
 # `grousseldev/homebrew-tap` with the `HOMEBREW_TAP_TOKEN` secret, a
-# fine-grained token with `Contents: Read and write` on the tap only). The
+# fine-grained token with `Contents: Read and write` on the tap only; job
+# `apt`: `.deb` files for amd64 and arm64 built with cargo-deb, added to the
+# signed APT repository `grousseldev/apt` (GitHub Pages) with the
+# `APT_SIGNING_KEY` secret, an armored GPG private key with no passphrase,
+# and the `APT_REPO_TOKEN` secret, a fine-grained token with
+# `Contents: Read and write` on that repository only). The
 # Release is already published by then: a failure there only turns the run
 # red. The manual `Publish packages` workflow (`publish-packages.yml`, input
 # `tag`) republishes an existing Release the same way.

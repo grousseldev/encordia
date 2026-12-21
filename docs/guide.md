@@ -111,6 +111,25 @@ OpenCode, Copilot CLI) are installed separately and that `git` is
 recommended. A pre-release is never published to the tap. The Linux binaries
 are built on Ubuntu 22.04, so they need glibc 2.35 at most.
 
+**With APT (Ubuntu 22.04+, Debian 12+).** The signed repository
+`grousseldev/apt` serves a `.deb` for `amd64` and `arm64`. Add the key and the
+source once, then install:
+
+```sh
+sudo mkdir -p /etc/apt/keyrings
+curl -fsSL https://grousseldev.github.io/apt/encordia.gpg | sudo tee /etc/apt/keyrings/encordia.gpg >/dev/null
+echo "deb [signed-by=/etc/apt/keyrings/encordia.gpg] https://grousseldev.github.io/apt stable main" | sudo tee /etc/apt/sources.list.d/encordia.list
+sudo apt update
+sudo apt install encordia
+encordia --version
+```
+
+The key is only trusted for this repository (`signed-by=`). The package
+depends on glibc only and recommends `git`. Every version stays in the
+repository (`sudo apt install encordia=<version>` to pin or downgrade); a
+pre-release is never published there. If the signing key is ever rotated,
+download the new `encordia.gpg` the same way.
+
 **From a GitHub Release** (no Rust or Node needed; macOS and Linux, the
 archive is built for the machine that cut the release). Download
 `encordia-v<version>-<target>.tar.gz` and its `.sha256` from the
@@ -181,12 +200,22 @@ with `scripts/homebrew-formula.sh <tag> <dir with the four .sha256 files>`,
 pushes it to `grousseldev/homebrew-tap` with the `HOMEBREW_TAP_TOKEN`
 repository secret (a fine-grained token with `Contents: Read and write` on the
 tap only), then runs `brew install grousseldev/tap/encordia` and
-`encordia --version` on macOS. The Release is already published by then: a
+`encordia --version` on macOS. Its `apt` job builds the `.deb` files with
+`cargo-deb` from the Linux binaries of the Release, adds them to
+`grousseldev/apt`, rebuilds `Packages` and `Release` with `apt-ftparchive`
+(suite `stable`, component `main`), signs `InRelease` and `Release.gpg` with
+the `APT_SIGNING_KEY` repository secret (an armored GPG private key with no
+passphrase), pushes with the `APT_REPO_TOKEN` secret (a fine-grained token
+with `Contents: Read and write` on `grousseldev/apt` only; the repository is
+served by GitHub Pages from `main`), then installs the package in
+`ubuntu:22.04` and `debian:12` containers and runs `encordia --version`. The Release is already published by then: a
 failure there only turns the run red. To redo it, start the `Publish packages`
 workflow from the Actions tab with the `tag` of the Release (for example
 `v1.4.0`); it refuses a pre-release and a tag with no Release.
 
-**Update.** With Homebrew: `brew update && brew upgrade encordia`. From a
+**Update.** With Homebrew: `brew update && brew upgrade encordia`. With APT:
+`sudo apt update && sudo apt install --only-upgrade encordia` (`apt upgrade`
+does it with your other packages). From a
 checkout: `git pull`, then run `scripts/install.sh` again. From a Release
 archive: download the new one and replace the binary. Your Archive and access
 token are kept. When `serve` or `index` starts, Encordia tells you on stderr
@@ -196,6 +225,13 @@ if a newer version exists (see Privacy); it never updates itself.
 
 ```sh
 brew uninstall encordia
+```
+
+With APT (removing the source and the key is optional):
+
+```sh
+sudo apt remove encordia
+sudo rm /etc/apt/sources.list.d/encordia.list /etc/apt/keyrings/encordia.gpg
 ```
 
 From source:
@@ -3212,8 +3248,9 @@ refresh button. Encordia only reads the Project context, it never writes it.
    the Baseline check (done: see Triggers); 10c the `agent` kind, its checks
    being sessions outside any Workflow, with their cost (done: see Triggers).
 14. Distribution through package managers: 14a Homebrew (`brew install
-   grousseldev/tap/encordia`, written by the Release pipeline); 14b an update
-   check and 14c a signed APT repository come next.
+   grousseldev/tap/encordia`, written by the Release pipeline); 14c a signed
+   APT repository (`sudo apt install encordia`); 14b an update check comes
+   next.
 
 Later: re-run a subagent with an edited prompt, control a running agent.
 

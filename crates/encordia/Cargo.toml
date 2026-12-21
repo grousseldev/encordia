@@ -45,3 +45,17 @@ insta.workspace = true
 tempfile.workspace = true
 tokio-tungstenite.workspace = true
 tower.workspace = true
+
+[package.metadata.deb]
+name = "encordia"
+maintainer = "grousseldev <grousseldev@users.noreply.github.com>"
+copyright = "grousseldev, MIT OR Apache-2.0"
+section = "utils"
+priority = "optional"
+extended-description = "Encordia reads the sessions of AI coding agents (Claude Code, oh-my-pi, OpenCode, Copilot CLI), shows them as a live graph and runs Workflows over them."
+depends = "libc6 (>= 2.35)"
+recommends = "git"
+assets = [
+    ["target/release/encordia", "usr/bin/", "755"],
+    ["../../README.md", "usr/share/doc/encordia/README.md", "644"],
+]
