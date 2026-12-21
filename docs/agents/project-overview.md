@@ -96,6 +96,7 @@ System · Light · Dark switch kept per browser) gives the web UI a dark and a l
 Theme: semantic colour tokens in one `@theme` block (dark) and a light set, DM Sans and Space Grotesk bundled into the binary, the Encordia logo as
 favicon, orange reserved for the brand and actions; nothing changes in Rust, the API, the
 Archive or the bindings. To write or edit a workflow
+**Distribution** (milestone 14, spec #645; 14a, ADR 0062, ticket #646): the Release pipeline publishes every final Release to the **Package channels**, today the Homebrew tap `grousseldev/homebrew-tap` (`brew install grousseldev/tap/encordia`, prebuilt binaries, formula written by `scripts/homebrew-formula.sh` in the reusable workflow `.github/workflows/packages.yml`, redone by the manual `Publish packages` workflow); the Linux binaries are built on Ubuntu 22.04. 14b (Update check) and 14c (signed APT repository) follow; nothing changes in the Archive or the API.
 **Project context** (milestone 13, ADR 0058, spec #570; 13a moves the local base to
 `.encordia/context/` and renames its skills and scripts, 13b adds `GET /api/projects/{id}/context`
 and the "Project context" tab of the project page): Encordia reads a project's Project context

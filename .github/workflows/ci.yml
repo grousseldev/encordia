@@ -31,6 +31,26 @@ jobs:
             exit 1
           fi
 
+  packaging:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: the formula script writes the expected formula
+        run: |
+          scripts/homebrew-formula.sh v1.2.3 fixtures/packaging/sha256 > "$RUNNER_TEMP/encordia.rb"
+          diff -u fixtures/packaging/encordia.rb "$RUNNER_TEMP/encordia.rb"
+      - name: brew style on the generated formula
+        if: runner.os == 'macOS'
+        run: |
+          # A file outside a tap is checked with extra cops (Sorbet sigils...).
+          brew tap-new --no-git local/encordia-style
+          mkdir -p "$(brew --repository local/encordia-style)/Formula"
+          cp "$RUNNER_TEMP/encordia.rb" "$(brew --repository local/encordia-style)/Formula/encordia.rb"
+          brew style local/encordia-style/encordia
+
   audit:
     runs-on: ubuntu-latest
     steps:

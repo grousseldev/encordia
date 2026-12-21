@@ -46,26 +46,13 @@ YAML templates.
 
 ## Install
 
-From a [GitHub Release](https://github.com/grousseldev/encordia/releases)
-(macOS and Linux, no Rust or Node needed):
-
 ```sh
-shasum -a 256 -c encordia-v<version>-<target>.tar.gz.sha256
-tar -xzf encordia-v<version>-<target>.tar.gz
-mv encordia-v<version>-<target>/encordia ~/.local/bin/   # a directory on your PATH
-encordia --version
+brew install grousseldev/tap/encordia
 ```
 
-From source (Rust 1.89+, Node 22 and npm):
-
-```sh
-git clone https://github.com/grousseldev/encordia.git
-cd encordia
-scripts/install.sh
-```
-
-Update, uninstall and switching over from the former `vibetrace` name are in
-the [guide](docs/guide.md#install).
+Other ways to install (a Release archive, from source), update, uninstall and
+switching over from the former `vibetrace` name are in the
+[guide](docs/guide.md#install).
 
 ## Quick start
 
