@@ -754,6 +754,29 @@ sequenceDiagram
     X->>P: appel (tag)
 ```
 
+## Update check (jalon 14b, ADR 0064, spec #645)
+- Module `update_check` du binaire : trois règles pures (`newer_release`, semver écrit à la main ; `upgrade_command`, depuis le chemin canonique de `current_exe()` ; `is_fresh`, 24 h) et `spawn`, appelé au démarrage de `serve` et `index` (sauf `--no-update-check` ou `ENCORDIA_NO_UPDATE_CHECK`). Le thread ne retarde rien et ne fait jamais échouer une commande : toute erreur est journalisée en `debug`.
+
+```mermaid
+sequenceDiagram
+    participant C as serve / index
+    participant T as thread update_check
+    participant K as update-check.json
+    participant G as api.github.com
+    C->>T: spawn (retourne aussitôt)
+    T->>K: lire
+    alt cache frais (24 h)
+        K-->>T: version publiée
+    else absent, abîmé ou périmé
+        T->>G: GET releases/latest (3 s)
+        G-->>T: tag_name (ou erreur)
+        T->>K: écrire (version, ou aucune si échec)
+    end
+    opt version publiée strictement plus récente
+        T-->>C: ligne stderr : encordia X is available (you have Y): commande
+    end
+```
+
 ## Déclencheurs (jalon 10, ADR 0042 à 0047 et 0049, spec #387, #407 et #449)
 - Un **Trigger** est un fichier versionné `.encordia/triggers/<nom>.yaml` qui lance un Workflow d'un template du même dépôt quand sa condition est remplie, une fois armé sur la machine. Le jalon se livre en quatre features : 10a (le mécanisme et les genres `cron` et `workflow_end`), 10b (`command`, qui amende l'ADR 0040 : ce qui est décrit ici avec 10a), 10c (`agent`, ADR 0046) et 10d (la vérification manuelle et les triggers manual only, ADR 0049, spec #449). Les diagrammes et les cas d'usage sont dans [`docs/triggers-design.md`](triggers-design.md) ; la spec #387 l'emporte là où ils diffèrent. Aucune crate de plus et aucune dépendance de plus : la règle cron est écrite à la main (`croner` a été écarté, sa gestion de l'heure d'été contredit la règle décidée), donc le tableau du serveur n'a pas de ligne de plus. La CLI ne gagne aucune commande (ADR 0024) : `template check` valide aussi les triggers (ADR 0044, qui complète l'ADR 0007).
 - **`encordia-core`** : des règles pures, testées sur des valeurs, sans I/O.

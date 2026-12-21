@@ -50,6 +50,7 @@ impl Machine {
             .args(args)
             .env("HOME", self.dir.path().join("home"))
             .env("XDG_DATA_HOME", self.data_dir())
+            .env("ENCORDIA_NO_UPDATE_CHECK", "1")
             .output()
             .unwrap()
     }
