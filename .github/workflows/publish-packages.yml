@@ -1,10 +1,10 @@
 name: Publish packages
 
-# Republishes an existing Release to the Package channels (today: the
-# Homebrew tap). Started by hand with the `tag` of the Release (for example
-# v1.4.0), to recover from a failed `homebrew` job without cutting a new
-# version. Refuses a pre-release and a tag with no Release. The jobs
-# themselves are in `packages.yml`, shared with `release.yml`.
+# Republishes an existing Release to the Package channels (the Homebrew tap
+# and the APT repository). Started by hand with the `tag` of the Release (for
+# example v1.4.0), to recover from a failed `homebrew` or `apt` job without
+# cutting a new version. Refuses a pre-release and a tag with no Release. The
+# jobs themselves are in `packages.yml`, shared with `release.yml`.
 on:
   workflow_dispatch:
     inputs:
