@@ -19671,8 +19671,16 @@ async fn the_route_launches_a_start_ref_template_with_no_place_and_refuses_one_g
         .await;
 
     assert_eq!(status, StatusCode::CREATED, "{text}");
-    let dir = PathBuf::from(json_of(&text)["cwd"].as_str().unwrap());
-    assert_eq!(setup.git_in(&dir, &["rev-parse", "HEAD"]).trim(), main);
+    let launched = json_of(&text);
+    let id = launched["id"].as_i64().unwrap();
+    // The step finishes at once and the Worktree cleanup follows: wait for
+    // both before taking the list the refusals must leave unchanged.
+    setup.cleanup_of(id).await;
+    let detail = setup.detail(id).await;
+    assert_eq!(
+        detail["start"],
+        json!({ "ref": "origin/main", "commit": main })
+    );
 
     let before = setup.workflows().await;
     let refusal = setup
