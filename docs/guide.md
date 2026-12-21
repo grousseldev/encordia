@@ -240,7 +240,7 @@ From source:
 cargo uninstall Encordia          # add --root "$CARGO_INSTALL_ROOT" if you set it
 ```
 
-Either removes the binary only. What Encordia wrote stays until you delete it
+Each removes the binary only. What Encordia wrote stays until you delete it
 by hand:
 
 | | macOS | Linux |
