@@ -36,7 +36,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   startup. It reads `update-check.json` (`dirs::cache_dir()/encordia/`, JSON
   `{checked_at, version}`, written atomically); a cache written at most 24 h
   ago (or in the future) is fresh and makes no request, a missing, damaged or
-  stale one triggers `GET https://api.github.com/repos/grousseldev/encordia/releases/latest`
+  stale one sends `GET https://api.github.com/repos/grousseldev/encordia/releases/latest`
   (`ureq`, 3 s, `User-Agent: encordia/<version>`), whose `tag_name` loses its
   leading `v`; a failed request also writes the cache, with no version. When
   `newer_release` (hand-written semver: pre-release below the final version,
