@@ -45,17 +45,3 @@ steps:
       Publish the triage deliverable's verdict on its issue, following the
       triage-apply skill. The only writes are to that issue.
     deliverable: The comment URL, the labels now on the issue and whether it is open.
-
-  - id: cleanup
-    needs: [update]
-    deliverables_from: []
-    source: opencode
-    model: anthropic/claude-haiku-5-5
-    effort: low
-    skills: [workflow-step, remove-workflow-worktree]
-    interactive: false
-    permissions: all
-    prompt: |
-      Remove this Workflow's worktree, following the remove-workflow-worktree
-      skill. Run nothing after the script.
-    deliverable: Whether the worktree was removed or kept, and why.

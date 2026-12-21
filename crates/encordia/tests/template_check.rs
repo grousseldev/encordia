@@ -457,6 +457,8 @@ fn this_repository_s_templates_are_valid_against_its_own_skills() {
 /// The `branch` step branches from the current `HEAD`, never from `main`,
 /// and the cleanup step tells a linked worktree from the root. Both rules
 /// live in the skills the steps load (`start-branch`, `cleanup-after-merge`).
+/// ADR 0061: the cleanup step never removes the Workflow worktree, it
+/// detaches it at `origin/main` and leaves it to the Worktree cleanup.
 #[test]
 fn this_repository_s_templates_branch_from_head_and_clean_up_inside_a_linked_worktree() {
     let repo = fixtures_dir().join("..");
@@ -509,7 +511,7 @@ fn this_repository_s_templates_branch_from_head_and_clean_up_inside_a_linked_wor
     for needle in [
         "--git-dir",
         "--git-common-dir",
-        "git worktree remove",
+        "switch --quiet --detach origin/main",
         "git switch --quiet main",
         "git pull --quiet --ff-only",
         "git fetch --quiet --prune",
@@ -518,6 +520,10 @@ fn this_repository_s_templates_branch_from_head_and_clean_up_inside_a_linked_wor
     ] {
         assert!(cleanup.contains(needle), "cleanup.sh: {needle}");
     }
+    assert!(
+        !cleanup.contains("git worktree remove"),
+        "cleanup.sh must leave the worktree to the Worktree cleanup"
+    );
 }
 
 fn check_template_text(text: &str) -> Output {
