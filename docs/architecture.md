@@ -215,7 +215,7 @@ flowchart LR
 | Surveillance des fichiers | notify + notify-debouncer-full : chaque Source donne les chemins à surveiller et s'ils le sont récursivement (`SourceAdapter::watched_paths` : pour Claude Code et oh-my-pi, leur racine, récursivement ; pour OpenCode, `opencode.db` et `opencode.db-wal` seulement, sans récursion, jamais tout son dossier de données, dont `snapshot/` et `log/` ne cessent de changer), `watch` ne connaît aucune Source en particulier ; un chemin qui n'existe pas au démarrage (le WAL n'existe que pendant les écritures) n'est pas enregistré auprès de notify mais reste dans le lot que la relecture envoie ; une Source est surveillée dès que sa racine ou l'un de ses chemins existe. Plus un lot qui nomme chaque chemin surveillé toutes les 2 s (`watch::RESCAN_INTERVAL`) : FSEvents (macOS) ne signale aucune écriture faite par un fichier tenu ouvert avant sa fermeture, oh-my-pi garde son fichier de session ouvert toute la session, et le service d'arrière-plan d'OpenCode garde sa base ouverte, donc pour OpenCode c'est cette relecture qui fait le vrai travail ; un passage sur des sessions inchangées ne compare que des empreintes (des `stat` pour Claude Code et oh-my-pi, une seule requête pour OpenCode) et ne lit aucune session. Une erreur de Session store (base occupée, illisible, sans `session_v2`) est un avertissement sur stderr : la Source est ignorée pour ce lot (ou pour l'index complet) et retentée au suivant, jamais fatale | 2a |
 | Types partagés avec le front | ts-rs | 3 |
 | Front embarqué | rust-embed | 3 |
-| Distribution | Pipeline de Release écrit à la main (`.github/workflows/release.yml`, archives et `.sha256` d'une GitHub Release) puis Package channels (jalon 14, spec #645) : tap Homebrew `grousseldev/homebrew-tap` (ADR 0062). Pas de cargo-dist | 14 |
+| Distribution | Pipeline de Release écrit à la main (`.github/workflows/release.yml`, archives et `.sha256` d'une GitHub Release) puis Package channels (jalon 14, spec #645) : tap Homebrew `grousseldev/homebrew-tap` (ADR 0062) et dépôt APT signé `grousseldev/apt` (ADR 0063). Pas de cargo-dist | 14 |
 | Jeton d'accès de l'API | `getrandom` (32 octets aléatoires, 64 caractères hex), en-têtes `Origin`/`Host` et jeton vérifiés par un middleware axum | 3 bis |
 | Terminal du navigateur | `portable-pty` (PTY côté serveur), `libc` (signaux), WebSocket d'axum (`tokio-tungstenite` seulement pour les tests) ; côté front `@xterm/xterm` et `@xterm/addon-fit` | 3 bis |
 | Templates de workflow | `serde-saphyr` 1.1 (YAML avec erreurs positionnées : `Spanned` donne la ligne de chaque valeur, `strict_booleans` ne lit comme booléens que `true`/`false`), dépendance du workspace utilisée par `encordia-core` ; la 1.3 demande Rust 1.89 alors que le workspace est en 1.88 | 5 |
@@ -719,9 +719,10 @@ sequenceDiagram
     M-->>U: workflow-change (en-tête du Workflow)
 ```
 
-## Distribution : Release et Package channels (jalon 14a, ADR 0062, spec #645)
+## Distribution : Release et Package channels (jalons 14a et 14c, ADR 0062 et 0063, spec #645)
 - `release.yml` construit les quatre cibles (les jobs Linux sur Ubuntu 22.04, donc glibc 2.35 au plus), commite le bump, tague et publie la Release (job `publish`), puis appelle `packages.yml` pour une version finale (jamais une pré-release).
 - `packages.yml` (workflow réutilisable, `workflow_call`, entrée `tag`) : job `homebrew`. Il télécharge les `.sha256` de la Release, écrit la formule avec `scripts/homebrew-formula.sh <tag> <dossier>` (formule sur stdout, testée contre `fixtures/packaging/` par la CI), la pousse dans `Formula/encordia.rb` du tap avec `HOMEBREW_TAP_TOKEN`, puis installe depuis le tap et vérifie `encordia --version`.
+- `packages.yml`, job `apt` (ADR 0063) : il télécharge les archives Linux de la Release, construit un `.deb` par architecture avec `cargo-deb` (`amd64` depuis `x86_64-unknown-linux-gnu`, `arm64` depuis `aarch64-unknown-linux-gnu`, métadonnées dans `crates/encordia/Cargo.toml`), les ajoute au pool de `grousseldev/apt` (toutes les versions sont gardées), régénère `Packages` et `Release` avec `apt-ftparchive` (suite `stable`, composant `main`), signe `InRelease` et `Release.gpg` avec `APT_SIGNING_KEY`, publie la clé publique à la racine, pousse avec `APT_REPO_TOKEN` (GitHub Pages sert le dépôt), puis installe le paquet dans `ubuntu:22.04` et `debian:12` et vérifie `encordia --version`.
 - `publish-packages.yml` (`Publish packages`, `workflow_dispatch`, entrée `tag`) refuse une pré-release ou un tag sans Release, puis appelle le même `packages.yml`.
 - Un échec de `packages` ne défait ni ne fait échouer la Release : elle est déjà publiée ; il suffit de relancer `Publish packages`.
 
@@ -732,9 +733,10 @@ sequenceDiagram
     actor M as Mainteneur
     participant R as release.yml
     participant GH as GitHub Release
-    participant P as packages.yml (homebrew)
+    participant P as packages.yml (homebrew, apt)
     participant S as homebrew-formula.sh
     participant T as grousseldev/homebrew-tap
+    participant A as grousseldev/apt (Pages)
     participant X as publish-packages.yml
 
     M->>R: lancer Release (bump ou version)
@@ -746,6 +748,9 @@ sequenceDiagram
         S-->>P: formule (stdout)
         P->>T: push Formula/encordia.rb (HOMEBREW_TAP_TOKEN)
         P->>P: brew install + encordia --version
+        P->>P: cargo-deb (.deb amd64 et arm64)
+        P->>A: pool, Packages, Release signés (APT_SIGNING_KEY, APT_REPO_TOKEN)
+        P->>P: apt install dans ubuntu:22.04 et debian:12 + encordia --version
     else pré-release
         Note over R,P: aucun Package channel
     end
