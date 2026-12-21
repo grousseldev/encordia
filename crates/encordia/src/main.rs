@@ -255,7 +255,7 @@ fn main() -> Result<()> {
             max_parallel_items,
             no_update_check,
         } => {
-            update_check::spawn(no_update_check);
+            let _ = update_check::spawn(no_update_check);
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
@@ -268,7 +268,7 @@ fn main() -> Result<()> {
             watch,
             no_update_check,
         } => {
-            update_check::spawn(no_update_check);
+            let update_check = update_check::spawn(no_update_check);
             let db_path = resolve_db_path(db)?;
             let conn = archive::open(&db_path)?;
 
@@ -327,6 +327,11 @@ fn main() -> Result<()> {
             handle
                 .join()
                 .map_err(|_| anyhow::anyhow!("writer thread panicked"))??;
+
+            // A short run waits for the Update check (3 s at most) so its line is not lost.
+            if let Some(update_check) = update_check {
+                let _ = update_check.join();
+            }
         }
     }
     Ok(())

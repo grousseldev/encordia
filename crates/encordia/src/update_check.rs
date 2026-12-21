@@ -211,13 +211,15 @@ fn cache_path() -> Option<PathBuf> {
 }
 
 /// Starts the check in a background thread and returns at once. Does
-/// nothing when turned off by `--no-update-check` or the environment.
-pub fn spawn(no_update_check: bool) {
+/// nothing (`None`) when turned off by `--no-update-check` or the
+/// environment. The handle lets a short command wait for the check at its
+/// end (the request gives up after 3 s).
+pub fn spawn(no_update_check: bool) -> Option<std::thread::JoinHandle<()>> {
     let env = std::env::var("ENCORDIA_NO_UPDATE_CHECK").ok();
     if no_update_check || disabled_by_env(env.as_deref()) {
-        return;
+        return None;
     }
-    std::thread::spawn(|| {
+    Some(std::thread::spawn(|| {
         let Some(path) = cache_path() else {
             return;
         };
@@ -234,7 +236,7 @@ pub fn spawn(no_update_check: bool) {
         ) {
             eprintln!("{line}");
         }
-    });
+    }))
 }
 
 #[cfg(test)]
