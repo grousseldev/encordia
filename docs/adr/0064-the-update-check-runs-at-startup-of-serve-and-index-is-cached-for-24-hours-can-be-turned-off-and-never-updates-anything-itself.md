@@ -5,7 +5,7 @@ Spec #645 (milestone 14b, ticket #647). Users kept running an old binary until t
 ## Decision
 
 - **When.** `serve` and `index` start a background thread before any other work; it never delays startup and never fails a command. Every error (network, HTTP status, JSON, cache I/O) is logged at `debug` and prints nothing. `template check`, `token rotate` and `prices update` never run it.
-- **What.** `GET https://api.github.com/repos/grousseldev/encordia/releases/latest` with `ureq` (3 s, `User-Agent: encordia/<version>`); `/releases/latest` never returns a pre-release. The `tag_name` loses its leading `v`.
+- **What.** `GET https://api.github.com/repos/grousseldev/encordia/releases/latest` with `ureq` (3 s, `User-Agent: encordia/<version>`, `Accept: application/vnd.github+json`); `/releases/latest` never returns a pre-release. The `tag_name` loses its leading `v`.
 - **Cache.** `update-check.json` in `dirs::cache_dir()/encordia/`, written atomically, holds the time of the check and the published version. Fresh for 24 hours (a write time in the future counts as fresh); a damaged cache is a missing one; a failed request writes a cache with no version, so an offline machine retries once a day.
 - **Message.** Only when the published version is strictly newer (semver written by hand, no dependency; a pre-release is below its final version; an unparsable version is never newer): `encordia <latest> is available (you have <current>): <command>`, once per process, on stderr.
 - **Command.** From the canonical path of `current_exe()`: a path containing `/Cellar/encordia/` gives `brew upgrade encordia`; exactly `/usr/bin/encordia` gives `sudo apt update && sudo apt install --only-upgrade encordia`; anything else gives the Releases page.
