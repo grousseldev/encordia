@@ -23,4 +23,4 @@ Spec #645 (milestone 14b, ticket #647). Users kept running an old binary until t
 
 - One more network call, documented in the Privacy section of the guide and off with one variable.
 - The proposed command depends on where the binary lives: an unusual install gets the Releases link.
-- A short `index` run may end before the thread has printed anything.
+- A short `index` run waits at its end for the check (3 s at most, never at startup), so its line is not lost.

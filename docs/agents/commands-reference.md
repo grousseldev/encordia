@@ -33,7 +33,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   session).
 - Update check (milestone 14b, ADR 0064, spec #645, ticket #647): `serve` and
   `index` start, before any other work, a background thread that never delays
-  startup. It reads `update-check.json` (`dirs::cache_dir()/encordia/`, JSON
+  startup (`index` waits for it before exiting, 3 s at most). It reads `update-check.json` (`dirs::cache_dir()/encordia/`, JSON
   `{checked_at, version}`, written atomically); a cache written at most 24 h
   ago (or in the future) is fresh and makes no request, a missing, damaged or
   stale one sends `GET https://api.github.com/repos/grousseldev/encordia/releases/latest`

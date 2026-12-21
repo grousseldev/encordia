@@ -760,7 +760,7 @@ sequenceDiagram
 ```
 
 ## Update check (jalon 14b, ADR 0064, spec #645)
-- Module `update_check` du binaire : trois règles pures (`newer_release`, semver écrit à la main ; `upgrade_command`, depuis le chemin canonique de `current_exe()` ; `is_fresh`, 24 h) et `spawn`, appelé au démarrage de `serve` et `index` (sauf `--no-update-check` ou `ENCORDIA_NO_UPDATE_CHECK`). Le thread ne retarde rien et ne fait jamais échouer une commande : toute erreur est journalisée en `debug`.
+- Module `update_check` du binaire : trois règles pures (`newer_release`, semver écrit à la main ; `upgrade_command`, depuis le chemin canonique de `current_exe()` ; `is_fresh`, 24 h) et `spawn`, appelé au démarrage de `serve` et `index` (sauf `--no-update-check` ou `ENCORDIA_NO_UPDATE_CHECK`). Le thread ne retarde rien au démarrage (`index` l'attend avant de sortir, 3 s au plus, pour que sa ligne ne soit pas perdue) et ne fait jamais échouer une commande : toute erreur est journalisée en `debug`.
 
 ```mermaid
 sequenceDiagram

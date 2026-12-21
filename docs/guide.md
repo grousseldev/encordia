@@ -3340,7 +3340,8 @@ Homebrew, `sudo apt update && sudo apt install --only-upgrade encordia` for
 APT, the Releases page otherwise. The answer is cached for 24 hours in
 `update-check.json` of the cache directory (`encordia/`), so GitHub is called
 at most once a day; an offline machine retries at most once a day too. It
-never delays startup, never fails a command and never updates anything.
+never delays startup (a short `index` run waits for it, 3 s at most, before
+exiting), never fails a command and never updates anything.
 `template check`, `token rotate` and `prices update` never run it. Turn it
 off with `ENCORDIA_NO_UPDATE_CHECK=1` (any non-empty value except `0`), or
 for one run with `serve --no-update-check` or `index --no-update-check`.
