@@ -3332,7 +3332,8 @@ read. Your transcripts are still sent nowhere.
 
 When `serve` or `index` starts, a background thread asks GitHub
 (`GET https://api.github.com/repos/grousseldev/encordia/releases/latest`, 3 s
-timeout, `User-Agent: encordia/<version>`, nothing else about you or your
+timeout, `User-Agent: encordia/<version>` and
+`Accept: application/vnd.github+json` headers, nothing else about you or your
 sessions) whether a newer final version was published, and prints one stderr
 line: `encordia <latest> is available (you have <current>): <command>`. The
 command matches how Encordia was installed: `brew upgrade encordia` for
