@@ -24,6 +24,7 @@ mod terminal;
 mod token;
 mod trigger_store;
 mod triggers;
+mod update_check;
 mod watch;
 mod workflow_worktree;
 mod workflows;
@@ -153,6 +154,10 @@ enum Command {
             value_parser = clap::value_parser!(u32).range(1..)
         )]
         max_parallel_items: u32,
+        /// Do not check at startup whether a newer Encordia was published
+        /// (also off with `ENCORDIA_NO_UPDATE_CHECK`).
+        #[arg(long)]
+        no_update_check: bool,
     },
     /// Copy every session found in a Source's Session store into the local
     /// Archive, so it survives the Source's own cleanup. `--source` omitted
@@ -171,6 +176,10 @@ enum Command {
         /// (`<source> <id>: new|updated`) until Ctrl-C.
         #[arg(long)]
         watch: bool,
+        /// Do not check at startup whether a newer Encordia was published
+        /// (also off with `ENCORDIA_NO_UPDATE_CHECK`).
+        #[arg(long)]
+        no_update_check: bool,
     },
 }
 
@@ -244,14 +253,22 @@ fn main() -> Result<()> {
             db,
             prices,
             max_parallel_items,
+            no_update_check,
         } => {
+            update_check::spawn(no_update_check);
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
                 .context("building the async runtime")?;
             runtime.block_on(run_serve(port, source, db, prices, max_parallel_items))?;
         }
-        Command::Index { source, db, watch } => {
+        Command::Index {
+            source,
+            db,
+            watch,
+            no_update_check,
+        } => {
+            update_check::spawn(no_update_check);
             let db_path = resolve_db_path(db)?;
             let conn = archive::open(&db_path)?;
 

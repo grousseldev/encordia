@@ -488,6 +488,10 @@ _Avoid_: tool output, tool response
 
 ### Distribution
 
+**Update check**:
+The check, when `serve` or `index` starts, of the latest published version of Encordia. It shows one stderr line with the command that updates it the way it was installed, at most once every 24 hours, and never updates anything itself.
+_Avoid_: self-update, auto-update, version check
+
 **Package channel**:
 A repository from which a package manager installs and updates Encordia (today the Homebrew tap `grousseldev/homebrew-tap`). The Release pipeline publishes every final Release to them.
 _Avoid_: store, registry, distribution

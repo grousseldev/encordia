@@ -7,7 +7,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
 - `cargo run -- prices update`: force a fresh download of the price table now,
   whatever the cached file's age (`serve` downloads and caches it automatically
   unless `--prices` is given).
-- `cargo run -- index [--source omp|claude-code|opencode|copilot] [--db <path>] [--watch]`: copy
+- `cargo run -- index [--source omp|claude-code|opencode|copilot] [--db <path>] [--watch] [--no-update-check]`: copy
   sessions into the local SQLite Archive (all four sources by default; default archive path is the
   system data dir). Copilot CLI (milestone 12a, spec #522, ADRs 0054 and
   0055) is read from `~/.copilot/session-state/<uuid>/events.jsonl` (the
@@ -31,7 +31,26 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   directory, a path that does not exist at startup is named by the rescan
   only, and an unchanged store costs one fingerprint query and reads no
   session).
-- `cargo run -- serve [--port 4317] [--source omp|claude-code|opencode|copilot] [--db <path>] [--prices prices.json] [--max-parallel-items 3]`:
+- Update check (milestone 14b, ADR 0064, spec #645, ticket #647): `serve` and
+  `index` start, before any other work, a background thread that never delays
+  startup. It reads `update-check.json` (`dirs::cache_dir()/encordia/`, JSON
+  `{checked_at, version}`, written atomically); a cache written at most 24 h
+  ago (or in the future) is fresh and makes no request, a missing, damaged or
+  stale one triggers `GET https://api.github.com/repos/grousseldev/encordia/releases/latest`
+  (`ureq`, 3 s, `User-Agent: encordia/<version>`), whose `tag_name` loses its
+  leading `v`; a failed request also writes the cache, with no version. When
+  `newer_release` (hand-written semver: pre-release below the final version,
+  unparsable gives false) holds, one stderr line is printed:
+  `encordia <latest> is available (you have <current>): <command>`, where
+  `<command>` comes from the canonical `current_exe()` (`/Cellar/encordia/` in
+  the path: `brew upgrade encordia`; exactly `/usr/bin/encordia`:
+  `sudo apt update && sudo apt install --only-upgrade encordia`; else
+  `https://github.com/grousseldev/encordia/releases/latest`). Every error is
+  logged at `debug` only. `--no-update-check` (on `serve` and `index`) or
+  `ENCORDIA_NO_UPDATE_CHECK` set to a non-empty value other than `0` means no
+  thread, no cache read, no request. `template check`, `token rotate` and
+  `prices update` never run it.
+- `cargo run -- serve [--port 4317] [--source omp|claude-code|opencode|copilot] [--db <path>] [--prices prices.json] [--max-parallel-items 3] [--no-update-check]`:
   full index then watch (like `index --watch`, all four sources by default),
   while serving the Archive on `http://127.0.0.1:<port>` until Ctrl-C. One
   `serve` per Archive (issue #259): it takes a non-blocking exclusive lock on

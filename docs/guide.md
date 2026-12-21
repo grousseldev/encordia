@@ -189,7 +189,8 @@ workflow from the Actions tab with the `tag` of the Release (for example
 **Update.** With Homebrew: `brew update && brew upgrade encordia`. From a
 checkout: `git pull`, then run `scripts/install.sh` again. From a Release
 archive: download the new one and replace the binary. Your Archive and access
-token are kept.
+token are kept. When `serve` or `index` starts, Encordia tells you on stderr
+if a newer version exists (see Privacy); it never updates itself.
 
 **Uninstall.** With Homebrew:
 
@@ -3288,6 +3289,23 @@ make. Claude Code's Subscription is read from the cache it keeps in
 `~/.claude.json`, with no network and no token (Encordia never reads the macOS
 Keychain or `~/.claude/.credentials.json`). A Source you do not track is never
 read. Your transcripts are still sent nowhere.
+
+### Update check
+
+When `serve` or `index` starts, a background thread asks GitHub
+(`GET https://api.github.com/repos/grousseldev/encordia/releases/latest`, 3 s
+timeout, `User-Agent: encordia/<version>`, nothing else about you or your
+sessions) whether a newer final version was published, and prints one stderr
+line: `encordia <latest> is available (you have <current>): <command>`. The
+command matches how Encordia was installed: `brew upgrade encordia` for
+Homebrew, `sudo apt update && sudo apt install --only-upgrade encordia` for
+APT, the Releases page otherwise. The answer is cached for 24 hours in
+`update-check.json` of the cache directory (`encordia/`), so GitHub is called
+at most once a day; an offline machine retries at most once a day too. It
+never delays startup, never fails a command and never updates anything.
+`template check`, `token rotate` and `prices update` never run it. Turn it
+off with `ENCORDIA_NO_UPDATE_CHECK=1` (any non-empty value except `0`), or
+for one run with `serve --no-update-check` or `index --no-update-check`.
 
 ## License
 
