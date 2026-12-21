@@ -3249,8 +3249,9 @@ refresh button. Encordia only reads the Project context, it never writes it.
    being sessions outside any Workflow, with their cost (done: see Triggers).
 14. Distribution through package managers: 14a Homebrew (`brew install
    grousseldev/tap/encordia`, written by the Release pipeline); 14c a signed
-   APT repository (`sudo apt install encordia`); 14b an update check comes
-   next.
+   APT repository (`sudo apt install encordia`); 14b the Update check (one
+   stderr line at `serve` and `index` startup when a newer version is
+   published).
 
 Later: re-run a subagent with an edited prompt, control a running agent.
 
