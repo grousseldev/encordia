@@ -311,10 +311,9 @@ mod tests {
         assert!(disabled_by_env(Some("yes")));
     }
 
-    /// Answers every connection with `body` (HTTP 200) and counts them.
+    /// Answers one connection with `body` (HTTP 200); the handle gives the number of requests served (1).
     fn serve_once(body: &'static str) -> (String, std::thread::JoinHandle<usize>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(false).unwrap();
         let url = format!("http://{}/latest", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
