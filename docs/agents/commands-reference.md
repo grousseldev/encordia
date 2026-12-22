@@ -2044,6 +2044,18 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   line of the name. Output: an `includes (<path>)` block, `ok (N includes)`
   or one `line <n>: <message>` per error, after the template and trigger
   blocks. Pinned by the `fixtures/includes/` snapshot.
+  Include cache (milestone 15a, ADR 0066 and 0067): `GET
+  /api/projects/{id}/includes` gives `{includes: [{name, repository, ref,
+  state: "fetched" | "not_fetched", commit, error}], errors}` (`errors` are
+  those of an invalid `includes.yaml`, then no Include; `[]` for none; `404`
+  for an unknown project or `none`), read from the cache only, never
+  fetching. `POST /api/projects/{id}/includes/fetch` fetches every Include
+  (all branches and tags, the user's git credentials,
+  `GIT_TERMINAL_PROMPT=0`, 60 s each) and answers the same body, each failing
+  Include carrying git's first stderr line in `error` without hiding the
+  others. The project page shows the Includes (alias, repository, ref, short
+  commit or "not fetched") with a "Fetch includes" button; the cache is under
+  `<data dir>/encordia/includes/<hash of the URL>/`.
   A `gate: true` on an `interactive` step is an error on the `gate` line:
   ending an interactive step approves it (ADR 0009), so it has no gate.
   `source: opencode` is a valid step Source (milestone 9c, spec #270, ticket

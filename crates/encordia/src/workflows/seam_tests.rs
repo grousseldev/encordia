@@ -578,6 +578,9 @@ impl Setup {
             ),
             trigger_changes: tokio::sync::broadcast::channel(16).0,
             trigger_manager: crate::triggers::TriggerHandle::default(),
+            include_cache_root: std::sync::Arc::new(std::path::PathBuf::from(
+                "/nonexistent/includes",
+            )),
         };
         let triggers = Triggers::start(
             state.launch_context(),

@@ -39,6 +39,13 @@ function render(
         terminals={terminals}
         templates={templates}
         workflows={workflows}
+        includes={{
+          body: null,
+          error: null,
+          fetching: false,
+          fetchError: null,
+          onFetch: () => {},
+        }}
         launch={{ error: null, pending: false, onSubmit: () => {}, onReset: () => {} }}
         run={{
           open: null,

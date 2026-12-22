@@ -8,6 +8,7 @@ mod command_check;
 mod directory_diff;
 mod front;
 mod git;
+mod include_cache;
 mod launch;
 #[cfg(test)]
 mod opencode_store;
@@ -553,6 +554,7 @@ async fn run_serve(
     let worktree_root = encordia_dir.join("worktrees");
     let session_worktree_root = encordia_dir.join("session-worktrees");
     let workflow_worktree_root = encordia_dir.join("workflow-worktrees");
+    let include_cache_root = encordia_dir.join("includes");
     let mut conn = archive::open(&db_path)?;
 
     let from_cache = prices_path.is_none();
@@ -681,6 +683,7 @@ async fn run_serve(
         subscriptions,
         trigger_changes: broadcast::channel(16).0,
         trigger_manager: triggers::TriggerHandle::default(),
+        include_cache_root: Arc::new(include_cache_root),
     };
     let _triggers = triggers::Triggers::start(
         state.launch_context(),

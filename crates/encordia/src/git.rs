@@ -192,6 +192,70 @@ impl Git {
             .to_string())
     }
 
+    /// `git init --bare` of the new directory `git_dir`, the first step of
+    /// an Include cache entry (ADR 0066).
+    pub fn init_bare(&self, git_dir: &Path) -> Result<()> {
+        let parent = git_dir
+            .parent()
+            .ok_or_else(|| anyhow!("{} has no parent", git_dir.display()))?;
+        std::fs::create_dir_all(parent)?;
+        let target = git_dir.to_string_lossy();
+        self.run(parent, &["init", "--bare", "--quiet", "--", &target])?;
+        Ok(())
+    }
+
+    /// Fetches every branch and tag of the repository `url` into the bare
+    /// repository `git_dir`, with the user's git credentials, never asking
+    /// for one (`GIT_TERMINAL_PROMPT=0`), killed after 60 s. The error is the
+    /// first line of git's stderr, or `timed out after 60s`.
+    pub fn fetch_all(&self, git_dir: &Path, url: &str) -> Result<(), String> {
+        let budget = ReadBudget {
+            deadline: Instant::now() + FETCH_TIMEOUT,
+        };
+        let (status, _, stderr) = self
+            .spawn_bounded(
+                git_dir,
+                false,
+                &[
+                    "fetch",
+                    "--quiet",
+                    "--update-head-ok",
+                    "--end-of-options",
+                    url,
+                    "+refs/heads/*:refs/heads/*",
+                    "+refs/tags/*:refs/tags/*",
+                ],
+                &[("GIT_TERMINAL_PROMPT", OsStr::new("0"))],
+                &budget,
+                "timed out after 60s",
+            )
+            .map_err(|err| format!("{err:#}"))?;
+        if status.success() {
+            return Ok(());
+        }
+        Err(stderr
+            .lines()
+            .next()
+            .unwrap_or("git fetch failed")
+            .to_string())
+    }
+
+    /// Writes the tree of `commit` as a tar archive to `tar_path`
+    /// (`git archive`), from the repository `git_dir`.
+    pub fn archive(&self, git_dir: &Path, commit: &str, tar_path: &Path) -> Result<()> {
+        let output = tar_path.to_string_lossy();
+        self.run(
+            git_dir,
+            &[
+                "archive",
+                "--format=tar",
+                &format!("--output={output}"),
+                commit,
+            ],
+        )?;
+        Ok(())
+    }
+
     /// The commit the ref `reference` resolves to (`git rev-parse --verify
     /// --end-of-options <ref>^{commit}`), `None` when it resolves to none.
     pub fn rev_parse_commit(&self, dir: &Path, reference: &str) -> Result<Option<String>> {

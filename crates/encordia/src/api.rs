@@ -118,6 +118,9 @@ pub struct AppState {
     /// Asks the trigger manager for a Manual check (milestone 10d, spec
     /// #449); `Triggers::start` connects it.
     pub trigger_manager: crate::triggers::TriggerHandle,
+    /// `<data dir>/encordia/includes` in `serve` (milestone 15a, ADR 0066):
+    /// the Include cache, one entry per Shared repository.
+    pub include_cache_root: Arc<PathBuf>,
 }
 
 impl AppState {
@@ -190,6 +193,11 @@ pub fn router(state: AppState) -> Router {
             get(triggers::trigger_pause).put(triggers::set_trigger_pause),
         )
         .route("/api/projects/{project_id}/stats", get(project_stats))
+        .route("/api/projects/{project_id}/includes", get(list_includes))
+        .route(
+            "/api/projects/{project_id}/includes/fetch",
+            post(fetch_includes),
+        )
         .route("/api/projects/{project_id}/templates", get(list_templates))
         .route(
             "/api/projects/{project_id}/templates/{name}",
@@ -1844,6 +1852,17 @@ async fn read_project_templates(
     state: &AppState,
     project_id: &str,
 ) -> Result<Vec<TemplateReport>, Box<Response>> {
+    let root = project_repository_root(state, project_id).await?;
+    run_blocking(move || template::read_templates(&PathBuf::from(root))).await
+}
+
+/// The root of the project `project_id` names. `Err` is the response to
+/// send: `404` for "No project" (it has no repository) or an unknown or
+/// malformed id.
+async fn project_repository_root(
+    state: &AppState,
+    project_id: &str,
+) -> Result<String, Box<Response>> {
     let not_found = || Box::new((StatusCode::NOT_FOUND, "unknown project").into_response());
     let Some(archive::ProjectKey::Id(id)) = parse_project_key(project_id) else {
         return Err(not_found());
@@ -1852,10 +1871,122 @@ async fn read_project_templates(
         archive::ProjectReadOutcome::Found { project, .. } => project.root,
         archive::ProjectReadOutcome::NotFound => return Err(not_found()),
     };
-    let Some(root) = root else {
-        return Err(not_found());
-    };
-    run_blocking(move || template::read_templates(&PathBuf::from(root))).await
+    root.ok_or_else(not_found)
+}
+
+/// One Include of `GET /api/projects/{project_id}/includes`.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct IncludeRow {
+    name: String,
+    repository: String,
+    #[serde(rename = "ref")]
+    #[ts(rename = "ref")]
+    reference: String,
+    state: IncludeState,
+    /// The Include commit the cache holds for the ref; `None` when not
+    /// fetched.
+    commit: Option<String>,
+    /// Why the last "Fetch includes" failed for this Include (git's message);
+    /// always `None` for a read.
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+enum IncludeState {
+    Fetched,
+    NotFetched,
+}
+
+/// Body of `GET /api/projects/{project_id}/includes` and of `POST
+/// .../includes/fetch`: the Includes in declaration order, or the errors of
+/// an invalid `includes.yaml` (then no Include).
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct IncludesBody {
+    includes: Vec<IncludeRow>,
+    errors: Vec<TemplateError>,
+}
+
+/// Reads the project's Includes from the Include cache, fetching first when
+/// `fetch` (ADR 0066): a failing Include carries its error and does not stop
+/// the others.
+async fn project_includes(
+    state: &AppState,
+    project_id: &str,
+    fetch: bool,
+) -> Result<IncludesBody, Box<Response>> {
+    let root = project_repository_root(state, project_id).await?;
+    let cache = crate::include_cache::IncludeCache::new(
+        state.include_cache_root.as_ref().clone(),
+        state.workflows.git().clone(),
+    );
+    run_blocking(move || {
+        let file = match template::read_includes(&PathBuf::from(root))? {
+            None => Ok(Vec::new()),
+            Some(Ok(file)) => Ok(file.includes),
+            Some(Err(errors)) => Err(errors),
+        };
+        let includes = match file {
+            Ok(includes) => includes,
+            Err(errors) => {
+                return Ok(IncludesBody {
+                    includes: Vec::new(),
+                    errors,
+                });
+            }
+        };
+        let rows = includes
+            .into_iter()
+            .map(|include| {
+                let error = if fetch {
+                    cache.fetch(&include.repository, &include.reference).err()
+                } else {
+                    None
+                };
+                let commit = cache.cached_commit(&include.repository, &include.reference);
+                IncludeRow {
+                    name: include.name,
+                    state: if commit.is_some() {
+                        IncludeState::Fetched
+                    } else {
+                        IncludeState::NotFetched
+                    },
+                    repository: include.repository,
+                    reference: include.reference,
+                    commit,
+                    error,
+                }
+            })
+            .collect();
+        Ok(IncludesBody {
+            includes: rows,
+            errors: Vec::new(),
+        })
+    })
+    .await
+}
+
+/// `GET /api/projects/{project_id}/includes`: the project's Includes with
+/// their ref, cached commit and state. Reads the Include cache only, never
+/// fetches (ADR 0066); `404` as [`project_repository_root`].
+async fn list_includes(State(state): State<AppState>, Path(project_id): Path<String>) -> Response {
+    match project_includes(&state, &project_id, false).await {
+        Ok(body) => Json(body).into_response(),
+        Err(response) => *response,
+    }
+}
+
+/// `POST /api/projects/{project_id}/includes/fetch`: fetches every Include
+/// of the project into the Include cache, then answers as
+/// [`list_includes`] with the error of each Include that failed.
+async fn fetch_includes(State(state): State<AppState>, Path(project_id): Path<String>) -> Response {
+    match project_includes(&state, &project_id, true).await {
+        Ok(body) => Json(body).into_response(),
+        Err(response) => *response,
+    }
 }
 
 /// `GET /api/projects/{project_id}/templates`: the project's templates in
@@ -5824,6 +5955,7 @@ mod tests {
             sources: Arc::new(crate::selected_sources(None)),
             session_worktree_root: Arc::new(PathBuf::from("/nonexistent/session-worktrees")),
             workflow_worktree_root: Arc::new(PathBuf::from("/nonexistent/workflow-worktrees")),
+            include_cache_root: Arc::new(PathBuf::from("/nonexistent/includes")),
             subscription_changes: subscription_changes.clone(),
             subscriptions: crate::subscription::Subscriptions::start(
                 crate::subscription::SubscriptionConfig::unavailable(),
@@ -7039,6 +7171,9 @@ mod tests {
             ),
             trigger_changes: broadcast::channel(16).0,
             trigger_manager: crate::triggers::TriggerHandle::default(),
+            include_cache_root: std::sync::Arc::new(std::path::PathBuf::from(
+                "/nonexistent/includes",
+            )),
         }
     }
 
@@ -16010,7 +16145,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 47] = [
+    const API_ROUTES: [(&str, &str); 49] = [
         ("GET", "/api/subscriptions"),
         // An unknown Source: the request ends at the `404`, it writes nothing.
         ("PUT", "/api/subscriptions/some-source"),
@@ -16035,6 +16170,9 @@ mod tests {
         // An empty body: the request ends at the `422`, it removes nothing.
         ("POST", "/api/projects/1/worktrees/remove"),
         ("PATCH", "/api/projects/1"),
+        ("GET", "/api/projects/1/includes"),
+        // An unknown project: the request ends at the `404`, it fetches nothing.
+        ("POST", "/api/projects/1/includes/fetch"),
         ("GET", "/api/projects/1/templates"),
         ("GET", "/api/projects/1/templates/some-template"),
         ("GET", "/api/projects/1/templates/some-template/workflows"),
@@ -18388,5 +18526,139 @@ mod tests {
             "{shares:?}"
         );
         assert_eq!(stats["cache_rewrites"]["count"], 0);
+    }
+
+    /// A project whose root holds this `includes.yaml` (when given), with
+    /// the Include cache under `cache`; returns the router and the id.
+    async fn includes_project(
+        temp: &tempfile::TempDir,
+        path: &Path,
+        cache: &Path,
+        includes: Option<&str>,
+    ) -> (Router, i64) {
+        let repo = std::fs::canonicalize(temp.path()).unwrap().join("repo");
+        std::fs::create_dir_all(repo.join(".encordia")).unwrap();
+        if let Some(text) = includes {
+            std::fs::write(repo.join(".encordia/includes.yaml"), text).unwrap();
+        }
+        Connection::open(path)
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (root) VALUES (?1)",
+                [repo.to_str().unwrap()],
+            )
+            .unwrap();
+        let router = router(AppState {
+            include_cache_root: Arc::new(cache.to_path_buf()),
+            ..state_with_git_at(path)
+        });
+        let id = project_id_of(&router, repo.to_str().unwrap()).await;
+        (router, id)
+    }
+
+    fn shared_repository(files: &[(&str, &str)]) -> crate::include_cache::tests::SharedRepo {
+        let shared = crate::include_cache::tests::SharedRepo::new();
+        for (path, text) in files {
+            shared.commit(path, text);
+        }
+        shared
+    }
+
+    fn includes_text(shared: &[(&str, &crate::include_cache::tests::SharedRepo)]) -> String {
+        let mut text = String::from("version: 1\nincludes:\n");
+        for (name, repo) in shared {
+            text.push_str(&format!(
+                "  - name: {name}\n    repository: {}\n    ref: main\n",
+                repo.url()
+            ));
+        }
+        text
+    }
+
+    #[tokio::test]
+    async fn an_include_never_fetched_is_listed_as_not_fetched_without_touching_the_network() {
+        let (temp, path) = temp_archive();
+        let shared = shared_repository(&[("a.txt", "one")]);
+        let text = includes_text(&[("shared", &shared)]);
+        let (router, id) =
+            includes_project(&temp, &path, &temp.path().join("cache"), Some(&text)).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/includes")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "includes": [{
+                    "name": "shared", "repository": shared.url(), "ref": "main",
+                    "state": "not_fetched", "commit": null, "error": null,
+                }],
+                "errors": [],
+            })
+        );
+        assert!(!temp.path().join("cache").exists());
+    }
+
+    #[tokio::test]
+    async fn fetching_includes_caches_each_one_and_a_failing_one_does_not_hide_the_others() {
+        let (temp, path) = temp_archive();
+        let shared = shared_repository(&[("a.txt", "one")]);
+        let commit = shared.git(&["rev-parse", "HEAD"]);
+        let missing = format!("file://{}/missing", temp.path().display());
+        let text = format!(
+            "version: 1\nincludes:\n  - name: broken\n    repository: {missing}\n    ref: main\n  - name: shared\n    repository: {}\n    ref: main\n",
+            shared.url()
+        );
+        let (router, id) =
+            includes_project(&temp, &path, &temp.path().join("cache"), Some(&text)).await;
+
+        let (status, body) = json_request(
+            &router,
+            "POST",
+            &format!("/api/projects/{id}/includes/fetch"),
+            Value::Null,
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let rows = body["includes"].as_array().unwrap();
+        assert_eq!(rows[0]["name"], "broken");
+        assert_eq!(rows[0]["state"], "not_fetched");
+        assert!(!rows[0]["error"].as_str().unwrap().is_empty());
+        assert_eq!(rows[1]["name"], "shared");
+        assert_eq!(rows[1]["state"], "fetched");
+        assert_eq!(rows[1]["commit"], commit);
+        assert_eq!(rows[1]["error"], Value::Null);
+
+        let (_, listed) = request(&router, &format!("/api/projects/{id}/includes")).await;
+        assert_eq!(listed["includes"][1]["state"], "fetched");
+        assert_eq!(listed["includes"][1]["commit"], commit);
+        assert_eq!(listed["includes"][0]["state"], "not_fetched");
+    }
+
+    #[tokio::test]
+    async fn a_project_without_includes_yaml_lists_none_and_an_invalid_one_gives_its_errors() {
+        let (temp, path) = temp_archive();
+        let cache = temp.path().join("cache");
+        let (router, id) = includes_project(&temp, &path, &cache, None).await;
+        let uri = format!("/api/projects/{id}/includes");
+
+        let (status, body) = request(&router, &uri).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, serde_json::json!({"includes": [], "errors": []}));
+
+        std::fs::write(
+            temp.path().join("repo/.encordia/includes.yaml"),
+            "version: 2\nincludes: []\n",
+        )
+        .unwrap();
+        let (status, body) = request(&router, &uri).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["includes"], serde_json::json!([]));
+        assert_eq!(body["errors"].as_array().unwrap().len(), 1);
+
+        let (status, _) = request(&router, "/api/projects/none/includes").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }
