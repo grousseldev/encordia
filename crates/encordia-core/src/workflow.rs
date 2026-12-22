@@ -323,7 +323,7 @@ fn is_id_char(c: char) -> bool {
 /// the errors that have no line last. `skills` is the set of skill names
 /// the repository has: this module never touches the disk.
 pub fn check(text: &str, skills: &HashSet<String>) -> Result<Template, Vec<TemplateError>> {
-    check_shared(text, skills, &SharedSkills::default())
+    check_with_shared_skills(text, skills, &SharedSkills::default())
 }
 
 /// The Shared skills a project's Includes bring (spec #651): the skill names
@@ -337,7 +337,7 @@ pub struct SharedSkills {
 
 /// [`check`] with the Shared skills a local template may name as
 /// `<alias>/<skill>`.
-pub fn check_shared(
+pub fn check_with_shared_skills(
     text: &str,
     skills: &HashSet<String>,
     shared: &SharedSkills,
@@ -1955,7 +1955,7 @@ steps:
 
     fn shared_skill_errors(skill: &str, shared: &SharedSkills) -> Vec<String> {
         let text = template_of(&[step("a", &format!("skills: [{skill}]"))]);
-        match check_shared(&text, &HashSet::new(), shared) {
+        match check_with_shared_skills(&text, &HashSet::new(), shared) {
             Ok(_) => Vec::new(),
             Err(errors) => errors.into_iter().map(|error| error.message).collect(),
         }
