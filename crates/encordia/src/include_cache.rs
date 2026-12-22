@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use anyhow::{Result, anyhow, bail};
+
 use crate::git::Git;
 
 /// The cache under `root`, whose git calls go through `git`.
@@ -58,21 +60,17 @@ impl IncludeCache {
 
     /// Fetches `repository` into the cache, resolves `reference` and extracts
     /// that commit: the Include commit. The error is git's message.
-    pub fn fetch(&self, repository: &str, reference: &str) -> Result<String, String> {
+    pub fn fetch(&self, repository: &str, reference: &str) -> Result<String> {
         let git_dir = self.git_dir(repository);
         if !git_dir.is_dir() {
-            self.git
-                .init_bare(&git_dir)
-                .map_err(|err| format!("{err:#}"))?;
+            self.git.init_bare(&git_dir)?;
         }
         self.git.fetch_all(&git_dir, repository)?;
         let commit = self
             .git
-            .rev_parse_commit(&git_dir, reference)
-            .map_err(|err| format!("{err:#}"))?
-            .ok_or_else(|| format!("ref {reference} not found in {repository}"))?;
-        self.extract(repository, &commit)
-            .map_err(|err| format!("{err:#}"))?;
+            .rev_parse_commit(&git_dir, reference)?
+            .ok_or_else(|| anyhow!("ref {reference} not found in {repository}"))?;
+        self.extract(repository, &commit)?;
         Ok(commit)
     }
 
@@ -80,7 +78,7 @@ impl IncludeCache {
     /// is fetched first, so that the Workflow runs its latest texts; a tag
     /// or a SHA already in the cache is not (no network). A failed fetch is
     /// an error with git's message, never a fall back on an older commit.
-    pub fn resolve(&self, repository: &str, reference: &str) -> Result<String, String> {
+    pub fn resolve(&self, repository: &str, reference: &str) -> Result<String> {
         let git_dir = self.git_dir(repository);
         let is_branch = git_dir.is_dir() && self.git.branch_exists(&git_dir, reference);
         if !is_branch && let Some(commit) = self.cached_commit(repository, reference) {
@@ -91,7 +89,7 @@ impl IncludeCache {
 
     /// Makes sure the extraction of the frozen `commit` is in the cache, for
     /// a Retry or a Resume: it fetches only when the extraction is missing.
-    pub fn ensure_commit(&self, repository: &str, commit: &str) -> Result<(), String> {
+    pub fn ensure_commit(&self, repository: &str, commit: &str) -> Result<()> {
         if self.extraction(repository, commit).is_dir() {
             return Ok(());
         }
@@ -99,21 +97,19 @@ impl IncludeCache {
         if found == commit {
             Ok(())
         } else {
-            Err(format!("commit {commit} not found in {repository}"))
+            bail!("commit {commit} not found in {repository}")
         }
     }
 
     /// Extracts `commit` unless it already is, through a temporary
     /// directory renamed into place so that a reader never sees half of it.
-    fn extract(&self, repository: &str, commit: &str) -> anyhow::Result<()> {
+    fn extract(&self, repository: &str, commit: &str) -> Result<()> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let target = self.extraction(repository, commit);
         if target.is_dir() {
             return Ok(());
         }
-        let parent = target
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("no parent"))?;
+        let parent = target.parent().ok_or_else(|| anyhow!("no parent"))?;
         fs::create_dir_all(parent)?;
         let suffix = format!(
             "{}-{}",
@@ -147,7 +143,7 @@ impl IncludeCache {
         commit: &str,
         tar: &Path,
         staging: &Path,
-    ) -> anyhow::Result<()> {
+    ) -> Result<()> {
         self.git.archive(&self.git_dir(repository), commit, tar)?;
         fs::create_dir_all(staging)?;
         let output = Command::new("tar")
@@ -157,7 +153,7 @@ impl IncludeCache {
             .arg(staging)
             .output()?;
         if !output.status.success() {
-            anyhow::bail!("tar: {}", String::from_utf8_lossy(&output.stderr).trim());
+            bail!("tar: {}", String::from_utf8_lossy(&output.stderr).trim());
         }
         Ok(())
     }
@@ -165,7 +161,7 @@ impl IncludeCache {
 
 /// Removes the write bits of every file under `dir`. Directories stay
 /// writable, so that the cache can still be deleted.
-fn make_read_only(dir: &Path) -> anyhow::Result<()> {
+fn make_read_only(dir: &Path) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
@@ -317,11 +313,12 @@ pub(crate) mod tests {
         let temp = tempfile::tempdir().unwrap();
         let cache = cache(temp.path());
 
-        let unknown_ref = cache.fetch(&shared.url(), "nope").unwrap_err();
+        let unknown_ref = cache.fetch(&shared.url(), "nope").unwrap_err().to_string();
         assert!(unknown_ref.contains("nope"), "{unknown_ref}");
         let missing = cache
             .fetch(&format!("file://{}/missing", temp.path().display()), "main")
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(!missing.is_empty());
     }
 

@@ -1952,7 +1952,10 @@ async fn project_includes(
             .into_iter()
             .map(|include| {
                 let error = if fetch {
-                    cache.fetch(&include.repository, &include.reference).err()
+                    cache
+                        .fetch(&include.repository, &include.reference)
+                        .err()
+                        .map(|err| format!("{err:#}"))
                 } else {
                     None
                 };
