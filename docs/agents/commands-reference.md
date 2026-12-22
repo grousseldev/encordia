@@ -2034,6 +2034,11 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `.agents/skills/` and `.claude/skills/` there); with `<file>`, only that
   file (its stem is its name). Exit status: non-zero when any template is
   invalid, when `<file>` does not exist or when no template is found.
+  A step may list a Shared skill as `<alias>/<skill>` in `skills`
+  (milestone 15a, ticket #654): `template check` accepts it when the skill
+  is in the Include cache for that alias, and reports an unknown alias, an
+  unknown skill, or (when the Include is not fetched) that the skill cannot
+  be checked because the Include is not fetched. It reads the cache only.
   `template check` also validates `.encordia/includes.yaml` (milestone 15a,
   spec #651, ADR 0065) when it exists, or when it is given as `<file>`
   (file name `includes.yaml`): `version: 1`, `includes` a list of `name`

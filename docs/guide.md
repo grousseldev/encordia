@@ -554,7 +554,10 @@ the prompt instead.
 templates and triggers taken by name from another git repository (`version: 1`,
 then `includes`, each with `name`, `repository`, `ref`, and optionally
 `templates` and `triggers`). `template check` validates it strictly, with the
-line of each error. Fetching them comes in a later release.
+line of each error. Fetching them comes in a later release. A local template
+may list a skill of a Shared repository as `<alias>/<skill>` in `skills`;
+`template check` looks for it in the Include cache only, and says so when the
+Include is not fetched yet.
 
 **`encordia template check [--project <dir>] [<file>]`** validates
 templates and lists every error in one run:
