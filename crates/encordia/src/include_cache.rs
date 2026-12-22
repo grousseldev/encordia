@@ -90,7 +90,7 @@ impl IncludeCache {
     }
 
     /// Makes sure the extraction of the frozen `commit` is in the cache, for
-    /// a Relance or a Reprise: it fetches only when the extraction is missing.
+    /// a Retry or a Resume: it fetches only when the extraction is missing.
     pub fn ensure_commit(&self, repository: &str, commit: &str) -> Result<(), String> {
         if self.extraction(repository, commit).is_dir() {
             return Ok(());
@@ -293,7 +293,7 @@ pub(crate) mod tests {
         );
         assert_eq!(cache.fetch(&shared.url(), "main").unwrap(), second);
         assert_eq!(cache.cached_commit(&shared.url(), "main"), Some(second));
-        // The first commit stays extracted, for a Relance.
+        // The first commit stays extracted, for a Retry.
         assert!(cache.extraction(&shared.url(), &first).is_dir());
     }
 

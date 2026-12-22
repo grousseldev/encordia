@@ -174,7 +174,7 @@ pub struct WorkflowConfig {
     /// user at once, all Workflows together (`serve --max-parallel-items`).
     pub max_parallel_items: usize,
     /// `<data dir>/encordia/includes` in `serve`: the Include cache, where a
-    /// Relance or a Reprise reads the extraction of a frozen Include commit
+    /// Retry or a Resume reads the extraction of a frozen Include commit
     /// (ADR 0066).
     pub include_cache_root: PathBuf,
 }
