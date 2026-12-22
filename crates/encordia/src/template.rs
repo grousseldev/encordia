@@ -63,12 +63,15 @@ pub struct TemplateReport {
 /// against the repository's skills; a template may name Shared skills
 /// (`<alias>/<skill>`), checked against the Include cache (it reads only).
 /// No templates directory, no template.
-pub fn read_templates_shared(repo: &Path, cache: &IncludeCache) -> Result<Vec<TemplateReport>> {
+pub fn read_templates_with_shared_skills(
+    repo: &Path,
+    cache: &IncludeCache,
+) -> Result<Vec<TemplateReport>> {
     let skills = list_skills(repo)?;
     let shared = shared_skills(repo, cache)?;
     Ok(list_files(repo)?
         .iter()
-        .map(|path| check_file_shared(path, &skills, &shared))
+        .map(|path| check_file_with_shared_skills(path, &skills, &shared))
         .collect())
 }
 
@@ -138,7 +141,7 @@ fn freeze_included_template(
     Ok(BTreeMap::from([(include.name.clone(), frozen)]))
 }
 
-/// [`read_templates_shared`] plus the Included templates the project's Includes
+/// [`read_templates_with_shared_skills`] plus the Included templates the project's Includes
 /// select, read from the Include cache only (never fetched, ADR 0066), in name
 /// order. A template of an Include is validated against the skills of its
 /// Shared repository only; one whose Include is not cached, or that the Shared
@@ -148,7 +151,7 @@ pub fn read_templates_with_includes(
     repo: &Path,
     cache: &IncludeCache,
 ) -> Result<Vec<TemplateReport>> {
-    let mut reports = read_templates_shared(repo, cache)?;
+    let mut reports = read_templates_with_shared_skills(repo, cache)?;
     let Some(Ok(file)) = read_includes(repo)? else {
         return Ok(reports);
     };
@@ -882,7 +885,7 @@ pub fn check(
                 None,
             ),
             _ => (
-                vec![check_file_shared(&file, &skills, &shared)],
+                vec![check_file_with_shared_skills(&file, &skills, &shared)],
                 Vec::new(),
                 None,
             ),
@@ -904,7 +907,7 @@ pub fn check(
                 .collect();
             let templates = template_files
                 .iter()
-                .map(|path| check_file_shared(path, &skills, &shared))
+                .map(|path| check_file_with_shared_skills(path, &skills, &shared))
                 .collect();
             (templates, triggers, includes_report)
         }
@@ -1042,7 +1045,7 @@ impl TriggerContext {
     ) -> Self {
         let templates = template_files
             .iter()
-            .map(|path| check_file_shared(path, skills, shared))
+            .map(|path| check_file_with_shared_skills(path, skills, shared))
             .map(|report| match &report.result {
                 Ok(template) => TemplateFacts::of(&report.name, template),
                 Err(_) => TemplateFacts::invalid(&report.name),
@@ -1115,11 +1118,11 @@ fn check_trigger_file(path: &Path, context: &TriggerContext) -> TriggerReport {
 /// errors are still reported). A file that cannot be read is invalid with
 /// one error without a line.
 fn check_file(path: &Path, skills: &HashSet<String>) -> TemplateReport {
-    check_file_shared(path, skills, &SharedSkills::default())
+    check_file_with_shared_skills(path, skills, &SharedSkills::default())
 }
 
 /// [`check_file`] with the Shared skills of the project's cached Includes.
-fn check_file_shared(
+fn check_file_with_shared_skills(
     path: &Path,
     skills: &HashSet<String>,
     shared: &SharedSkills,
@@ -1131,7 +1134,7 @@ fn check_file_shared(
     let read = fs::read_to_string(path);
     let (description, result) = match &read {
         Ok(text) => {
-            let result = workflow::check_shared(text, skills, shared);
+            let result = workflow::check_with_shared_skills(text, skills, shared);
             let description = match &result {
                 Ok(template) => template.description.clone(),
                 Err(_) => workflow::description_of(text),
