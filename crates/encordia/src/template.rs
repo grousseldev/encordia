@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use encordia_core::arming::ArmingText;
+use encordia_core::includes;
 use encordia_core::trigger::{self, Edge, TemplateFacts, Trigger, TriggerKind, When};
 use encordia_core::workflow::{self, Template, TemplateError};
 
@@ -17,6 +18,9 @@ use crate::workflows;
 
 /// Where a repository keeps its templates, relative to its root.
 const WORKFLOWS_DIR: &str = ".encordia/workflows";
+
+/// Where a repository declares its Includes, relative to its root (ADR 0065).
+const INCLUDES_FILE: &str = ".encordia/includes.yaml";
 
 /// Where a repository keeps its triggers, relative to its root (ADR 0044).
 const TRIGGERS_DIR: &str = ".encordia/triggers";
@@ -355,17 +359,26 @@ pub fn check(project: Option<PathBuf>, file: Option<PathBuf>, cwd: &Path) -> Res
     let skills = list_skills(&repo)?;
     let template_files = list_files(&repo)?;
     let trigger_files = list_trigger_files(&repo)?;
-    let (templates, triggers) = match file {
+    let includes_path = repo.join(INCLUDES_FILE);
+    let (templates, triggers, includes_report) = match file {
+        Some(file) if file.file_name().is_some_and(|name| name == "includes.yaml") => (
+            Vec::new(),
+            Vec::new(),
+            Some(check_includes_file(&file, &template_files, &trigger_files)),
+        ),
         // A file with a top-level `when` is a trigger, any other a template.
         Some(file) => match fs::read_to_string(&file) {
             Ok(text) if trigger::is_trigger(&text) => {
                 let context = TriggerContext::read(&template_files, &trigger_files, &skills);
-                (Vec::new(), vec![check_trigger_file(&file, &context)])
+                (Vec::new(), vec![check_trigger_file(&file, &context)], None)
             }
-            _ => (vec![check_file(&file, &skills)], Vec::new()),
+            _ => (vec![check_file(&file, &skills)], Vec::new(), None),
         },
         None => {
-            if template_files.is_empty() && trigger_files.is_empty() {
+            let includes_report = includes_path
+                .is_file()
+                .then(|| check_includes_file(&includes_path, &template_files, &trigger_files));
+            if template_files.is_empty() && trigger_files.is_empty() && includes_report.is_none() {
                 bail!(
                     "no template found in {}",
                     repo.join(WORKFLOWS_DIR).display()
@@ -380,7 +393,7 @@ pub fn check(project: Option<PathBuf>, file: Option<PathBuf>, cwd: &Path) -> Res
                 .iter()
                 .map(|path| check_file(path, &skills))
                 .collect();
-            (templates, triggers)
+            (templates, triggers, includes_report)
         }
     };
     let mut output = String::new();
@@ -390,9 +403,15 @@ pub fn check(project: Option<PathBuf>, file: Option<PathBuf>, cwd: &Path) -> Res
     if !triggers.is_empty() {
         output.push_str(&render_triggers(&triggers));
     }
+    if let Some(report) = &includes_report {
+        output.push_str(&render_includes(report));
+    }
     Ok(CheckOutcome {
         output,
-        all_valid: templates.iter().all(|report| report.result.is_ok())
+        all_valid: includes_report
+            .as_ref()
+            .is_none_or(|report| report.result.is_ok())
+            && templates.iter().all(|report| report.result.is_ok())
             && triggers.iter().all(|report| report.result.is_ok()),
     })
 }
@@ -670,5 +689,55 @@ fn render_triggers(reports: &[TriggerReport]) -> String {
         "{} trigger(s) checked, {invalid} invalid\n",
         reports.len()
     ));
+    out
+}
+
+/// `includes.yaml`, read and validated.
+struct IncludesReport {
+    path: PathBuf,
+    result: Result<includes::IncludesFile, Vec<TemplateError>>,
+}
+
+/// Reads and validates `includes.yaml` against the project's own template
+/// and Trigger names. A file that cannot be read is invalid with one error
+/// without a line.
+fn check_includes_file(
+    path: &Path,
+    template_files: &[PathBuf],
+    trigger_files: &[PathBuf],
+) -> IncludesReport {
+    let stems = |files: &[PathBuf]| files.iter().map(|file| stem_of(file)).collect();
+    let result = match fs::read_to_string(path) {
+        Ok(text) => includes::check_includes(&text, &stems(template_files), &stems(trigger_files)),
+        Err(err) => Err(vec![TemplateError {
+            line: None,
+            message: format!("cannot read the file: {err}"),
+        }]),
+    };
+    IncludesReport {
+        path: path.to_path_buf(),
+        result,
+    }
+}
+
+/// The block of `includes.yaml`: its path, then `ok` with its Include
+/// count, or its errors, one per line.
+fn render_includes(report: &IncludesReport) -> String {
+    let mut out = format!("includes ({})\n", report.path.display());
+    match &report.result {
+        Ok(file) => {
+            let count = file.includes.len();
+            let noun = if count == 1 { "include" } else { "includes" };
+            out.push_str(&format!("  ok ({count} {noun})\n"));
+        }
+        Err(errors) => {
+            for error in errors {
+                match error.line {
+                    Some(line) => out.push_str(&format!("  line {line}: {}\n", error.message)),
+                    None => out.push_str(&format!("  {}\n", error.message)),
+                }
+            }
+        }
+    }
     out
 }

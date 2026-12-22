@@ -9,6 +9,7 @@
 //! - [`opencode`]: the OpenCode adapter (a database, read only).
 //! - [`pricing`]: API-equivalent cost from a price table.
 //! - [`workflow`]: template parsing and validation.
+//! - [`includes`]: `.encordia/includes.yaml`, read and validated.
 //! - [`arming`]: the fingerprint and the state of a Trigger's Arming.
 //! - [`trigger`]: trigger parsing and validation, and the Next due time.
 //! - [`cron`]: the cron rule of a trigger and its next due time.
@@ -29,6 +30,7 @@ pub mod diff;
 pub mod execution;
 pub mod firing;
 mod fs_util;
+pub mod includes;
 mod jsonl;
 pub mod model;
 pub mod omp;

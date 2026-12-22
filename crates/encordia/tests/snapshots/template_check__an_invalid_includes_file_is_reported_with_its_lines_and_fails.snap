@@ -1,0 +1,23 @@
+---
+source: crates/encordia/tests/template_check.rs
+expression: stdout(&output)
+---
+local (includes/.encordia/workflows/local.yaml)
+  ok (1 step)
+1 template(s) checked, 0 invalid
+trigger nightly:
+  ok (cron, launches local)
+1 trigger(s) checked, 0 invalid
+includes (includes/.encordia/includes.yaml)
+  line 2: unknown key "extra" at the top level, expected version, includes
+  line 7: include "shared": the template "local" is already taken by the project
+  line 8: include "shared": the trigger "nightly" is already taken by the project
+  line 8: include "shared": malformed trigger name "Bad Name", use a-z, 0-9 and "-", not starting with "-"
+  line 9: include "shared": duplicate include name, already used at line 4
+  line 10: include "shared": "repository" must not be empty
+  line 11: include "shared": "ref" must be a string, found a number (quote it to use it as text)
+  line 12: include "shared": "templates" must be a list, found the string "feature-spec"
+  line 13: include "Bad_Alias": malformed id "Bad_Alias", use a-z, 0-9 and "-", not starting with "-"
+  line 13: include "Bad_Alias": missing required key "ref"
+  line 15: include "Bad_Alias": unknown key "branch", expected name, repository, ref, templates, triggers
+  line 16: include #4 must be a mapping, found the string "just text"
