@@ -244,7 +244,7 @@ pub async fn launch_workflow(
     let reports = {
         let root = PathBuf::from(&project_root);
         let cache = context.include_cache.clone();
-        blocking(move || template::read_templates_shared(&root, &cache)).await?
+        blocking(move || template::read_templates_with_includes(&root, &cache)).await?
     };
     let Some(report) = reports
         .into_iter()
@@ -384,12 +384,14 @@ fn shared_extractions(
 ) -> workflows::SharedExtractions {
     includes
         .iter()
-        .map(|(alias, frozen)| {
-            (
-                alias.clone(),
-                cache.extraction(&frozen.repository, &frozen.commit),
-            )
+        .flat_map(|(alias, frozen)| {
+            let extraction = cache.extraction(&frozen.repository, &frozen.commit);
+            let own = frozen
+                .template
+                .then(|| (workflows::OWN_SKILLS.to_string(), extraction.clone()));
+            [Some((alias.clone(), extraction)), own]
         })
+        .flatten()
         .collect()
 }
 

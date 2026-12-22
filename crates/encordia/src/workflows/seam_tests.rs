@@ -24557,6 +24557,7 @@ async fn a_shared_skill_is_inlined_under_its_absolute_path_and_its_include_commi
                 repository: shared.url(),
                 reference: "main".to_string(),
                 commit,
+                template: false,
             }
         )]
         .into()
@@ -24646,4 +24647,90 @@ async fn a_launch_whose_include_cannot_be_fetched_answers_409_with_git_s_message
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
     assert!(text.starts_with("include shared: "), "{text}");
     assert_eq!(setup.workflows().await, json!([]));
+}
+
+// --- Included templates (spec #651, ticket #657): the skills are those of the
+// Shared repository, at the frozen Include commit.
+
+impl Setup {
+    /// A Shared repository holding the template `flow` (one step using the
+    /// skill `review`) and that skill, selected by the project's Include
+    /// `shared`; the project has no `flow` of its own.
+    fn shared_template(&self, skill: &str) -> SharedRepo {
+        let shared = SharedRepo::new();
+        shared.commit(
+            ".encordia/workflows/flow.yaml",
+            &template_of(&[step_with("only", "omp", "Review it.", "skills: [review]")]),
+        );
+        shared.commit(".agents/skills/review/SKILL.md", skill);
+        std::fs::write(
+            self.repo.join(".encordia/includes.yaml"),
+            format!(
+                "version: 1\nincludes:\n  - name: shared\n    repository: {}\n    ref: main\n    templates: [flow]\n",
+                shared.url()
+            ),
+        )
+        .unwrap();
+        shared
+    }
+}
+
+#[tokio::test]
+async fn an_included_template_runs_with_the_skills_of_its_shared_repository_at_the_frozen_commit() {
+    let setup = Setup::faked().await;
+    std::fs::create_dir_all(setup.repo.join(".encordia")).unwrap();
+    let shared = setup.shared_template("# shared review\n");
+    let commit = shared.git(&["rev-parse", "HEAD"]);
+
+    let id = setup.launch_ok(json!({})).await;
+
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let path = format!(
+        "{}/.agents/skills/review/SKILL.md",
+        setup.extraction_of(&shared, &commit)
+    );
+    assert!(
+        deliverable(&detail, "only").contains(&format!("# Skill `{path}`\n\n# shared review\n")),
+        "{detail:#}"
+    );
+    let frozen = &setup.frozen_includes(id)["shared"];
+    assert_eq!(frozen.commit, commit);
+    assert!(frozen.template);
+}
+
+#[tokio::test]
+async fn a_retry_of_an_included_template_reuses_the_frozen_commit_and_its_skills() {
+    let setup = Setup::faked().await;
+    std::fs::create_dir_all(setup.repo.join(".encordia")).unwrap();
+    let shared = setup.shared_template("# first review\n");
+    let (marker, release) = setup.fail_until("only");
+    shared.commit(
+        ".encordia/workflows/flow.yaml",
+        &template_of(&[step_with(
+            "only",
+            "omp",
+            &format!("{marker} Review it."),
+            "skills: [review]",
+        )]),
+    );
+    let first = shared.git(&["rev-parse", "HEAD"]);
+    let id = setup.launch_ok(json!({})).await;
+    let failed = setup.finished(id).await;
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    shared.commit(".agents/skills/review/SKILL.md", "# second review\n");
+    std::fs::remove_dir_all(shared.dir.path().join(".git")).unwrap();
+    std::fs::write(&release, "").unwrap();
+
+    let (status, body) = setup.retry(id, "only").await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let echoed = deliverable(&detail, "only");
+    assert!(echoed.contains("# first review"), "{echoed:?}");
+    assert!(
+        echoed.contains(&setup.extraction_of(&shared, &first)),
+        "{echoed:?}"
+    );
 }

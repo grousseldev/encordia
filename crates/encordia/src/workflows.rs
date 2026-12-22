@@ -2292,18 +2292,26 @@ impl Manager {
         steps: &[Step],
     ) -> std::result::Result<SharedExtractions, String> {
         let cache = self.include_cache();
-        shared_aliases(steps)
-            .into_iter()
-            .map(|alias| {
-                let frozen = includes
-                    .get(&alias)
-                    .ok_or_else(|| format!("include {alias} is not frozen with the workflow"))?;
-                cache
-                    .ensure_commit(&frozen.repository, &frozen.commit)
-                    .map_err(|err| format!("include {alias}: {err}"))?;
-                Ok((alias, cache.extraction(&frozen.repository, &frozen.commit)))
-            })
-            .collect()
+        let mut extractions = SharedExtractions::new();
+        for alias in shared_aliases(steps) {
+            let frozen = includes
+                .get(&alias)
+                .ok_or_else(|| format!("include {alias} is not frozen with the workflow"))?;
+            cache
+                .ensure_commit(&frozen.repository, &frozen.commit)
+                .map_err(|err| format!("include {alias}: {err}"))?;
+            extractions.insert(alias, cache.extraction(&frozen.repository, &frozen.commit));
+        }
+        if let Some((alias, frozen)) = includes.iter().find(|(_, frozen)| frozen.template) {
+            cache
+                .ensure_commit(&frozen.repository, &frozen.commit)
+                .map_err(|err| format!("include {alias}: {err}"))?;
+            extractions.insert(
+                OWN_SKILLS.to_string(),
+                cache.extraction(&frozen.repository, &frozen.commit),
+            );
+        }
+        Ok(extractions)
     }
 
     fn include_cache(&self) -> IncludeCache {
@@ -2320,10 +2328,12 @@ impl Manager {
             return Vec::new();
         };
         let cache = self.include_cache();
-        shared_aliases(std::slice::from_ref(step))
+        let shared = shared_aliases(std::slice::from_ref(step));
+        active
+            .includes
             .iter()
-            .filter_map(|alias| active.includes.get(alias))
-            .map(|frozen| cache.extraction(&frozen.repository, &frozen.commit))
+            .filter(|(alias, frozen)| frozen.template || shared.contains(*alias))
+            .map(|(_, frozen)| cache.extraction(&frozen.repository, &frozen.commit))
             .collect()
     }
 
@@ -4863,6 +4873,11 @@ impl ReadFailure {
 /// by alias (ADR 0067).
 pub type SharedExtractions = BTreeMap<String, PathBuf>;
 
+/// The key of [`SharedExtractions`] for the extraction an Included template
+/// reads its own skills in (ADR 0067): no alias prefix, the Shared
+/// repository's skills only.
+pub const OWN_SKILLS: &str = "";
+
 /// The alias of each Shared skill (`<alias>/<skill>`) the steps use.
 pub fn shared_aliases(steps: &[Step]) -> BTreeSet<String> {
     steps
@@ -4978,6 +4993,19 @@ pub(crate) fn skill_paths_with(
                     .ok_or_else(|| {
                         format!(
                             "skill {name} not found in {} of include {alias}",
+                            SKILLS_DIRS.join(" or ")
+                        )
+                    });
+            }
+            if let Some(extraction) = shared.get(OWN_SKILLS) {
+                return SKILLS_DIRS
+                    .iter()
+                    .map(|dir| extraction.join(dir).join(name).join("SKILL.md"))
+                    .find(|path| path.is_file())
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .ok_or_else(|| {
+                        format!(
+                            "skill {name} not found in {} of the Shared repository",
                             SKILLS_DIRS.join(" or ")
                         )
                     });

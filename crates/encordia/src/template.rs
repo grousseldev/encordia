@@ -96,7 +96,7 @@ pub fn freeze_includes(
         .into_iter()
         .find(|path| path.file_stem().is_some_and(|stem| stem == name))
     else {
-        return Ok(BTreeMap::new());
+        return freeze_included_template(repo, name, cache);
     };
     let Ok(text) = fs::read_to_string(&path) else {
         return Ok(BTreeMap::new());
@@ -122,10 +122,42 @@ pub fn freeze_includes(
                 repository: include.repository.clone(),
                 reference: include.reference.clone(),
                 commit,
+                template: false,
             },
         );
     }
     Ok(frozen)
+}
+
+/// What a launch of the Included template `name` freezes: the Include that
+/// selects it, marked as the template's own. Nothing when no Include does.
+fn freeze_included_template(
+    repo: &Path,
+    name: &str,
+    cache: &IncludeCache,
+) -> std::result::Result<BTreeMap<String, FrozenInclude>, String> {
+    let Some(Ok(file)) = read_includes(repo).map_err(|err| format!("{err:#}"))? else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(include) = file
+        .includes
+        .iter()
+        .find(|include| include.templates.iter().any(|template| template == name))
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let commit = cache
+        .resolve(&include.repository, &include.reference)
+        .map_err(|err| format!("include {}: {err}", include.name))?;
+    Ok(BTreeMap::from([(
+        include.name.clone(),
+        FrozenInclude {
+            repository: include.repository.clone(),
+            reference: include.reference.clone(),
+            commit,
+            template: true,
+        },
+    )]))
 }
 
 /// [`read_templates`] plus the Included templates the project's Includes
