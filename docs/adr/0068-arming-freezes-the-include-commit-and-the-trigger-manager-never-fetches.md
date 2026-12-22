@@ -5,6 +5,7 @@ Spec #651 (milestone 15c, ticket #658). An Included trigger, or a local Trigger 
 ## Decision
 
 - Arming freezes the Include commit (Archive v24: nullable text `trigger_armings.includes`, JSON alias → `{repository, ref, commit}` plus `uses`, a list holding `trigger` when the Trigger itself comes from the Include and `template` for the Include the template comes from) and every text it accepts: the Trigger, the template, each skill directory and the script of a command Trigger (role `script`). The path of a text read in an extraction is prefixed with `<alias>/`, so it does not depend on the commit.
+- A local Trigger that launches a local template with a Shared skill `<alias>/<skill>` freezes the cached commit of each such Include too (`uses` empty), and the texts of the template's skills, local ones and Shared ones (path `<alias>/…`). An Include of those that is not fetched makes the Trigger invalid.
 - The `template:` of an Included trigger must name a template of the same Include that is in its `templates` list; a local Trigger may name any selected Included template. `trigger::check` gets the templates of the scope it checks.
 - A `run` program that contains a `/` resolves in the extraction at the armed commit for an Included trigger, while the process runs at the project root. An agent Trigger reads its skills in the extraction.
 - Checks and launches use the armed commit: a launch from a Trigger passes the armed Include commits to the launch path, which freezes them without resolving the ref. The Trigger manager never fetches; only "Fetch includes" and a launch from the Run box do.
@@ -20,4 +21,3 @@ Spec #651 (milestone 15c, ticket #658). An Included trigger, or a local Trigger 
 - Amends ADR 0042 and 0060: the armed texts include those of a Shared repository.
 - Nothing from a Shared repository runs without review, and no background work touches the network for Includes.
 - An armed Trigger needs the extraction of its armed commit to stay in the cache (it is never cleaned).
-- A local Trigger that launches a local template with a Shared skill still resolves its ref at launch (known limit).

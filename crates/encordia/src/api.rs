@@ -10487,6 +10487,167 @@ mod tests {
         assert_eq!(state_of(&router, id, "mine").await, "needs_review");
     }
 
+    const SHARED_SKILL_TEMPLATE: &str = "version: 1\ndescription: Tidy with a Shared skill\nsteps:\n  - id: update\n    source: omp\n    model: m1\n    effort: low\n    interactive: false\n    skills: [grilling, shared/tidy]\n    prompt: Update them.\n";
+    const SHARED_SKILL_TRIGGER: &str =
+        "version: 1\nwhen:\n  cron: \"0 3 * * *\"\ntemplate: tidy-up\n";
+
+    /// A project with the local Trigger `mine`, which launches the local
+    /// template `tidy-up`, whose step lists the local skill `grilling` and the
+    /// Shared skill `shared/tidy` of the Include `shared` (declared, not
+    /// fetched). Returns the router, the project id, the root and the
+    /// Shared repository.
+    async fn project_with_a_shared_skill_trigger(
+        temp: &tempfile::TempDir,
+        path: &Path,
+    ) -> (
+        Router,
+        i64,
+        PathBuf,
+        crate::include_cache::tests::SharedRepo,
+    ) {
+        let shared = shared_repository(&[
+            (".agents/skills/tidy/SKILL.md", "tidy\n"),
+            (".agents/skills/tidy/notes.md", "notes\n"),
+        ]);
+        let repo = std::fs::canonicalize(temp.path()).unwrap().join("repo");
+        std::fs::create_dir_all(repo.join(".encordia/workflows")).unwrap();
+        std::fs::write(
+            repo.join(".encordia/includes.yaml"),
+            includes_text(&[("shared", &shared)]),
+        )
+        .unwrap();
+        let (router, id, repo) = triggers_project_with_cache(
+            &repo,
+            path,
+            &[("mine.yaml", SHARED_SKILL_TRIGGER)],
+            Some(&temp.path().join("cache")),
+        )
+        .await;
+        std::fs::write(
+            repo.join(".encordia/workflows/tidy-up.yaml"),
+            SHARED_SKILL_TEMPLATE,
+        )
+        .unwrap();
+        (router, id, repo, shared)
+    }
+
+    async fn fetch_includes_of(router: &Router, id: i64) {
+        let (status, body) = json_request(
+            router,
+            "POST",
+            &format!("/api/projects/{id}/includes/fetch"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_local_trigger_of_a_template_with_a_shared_skill_is_invalid_while_its_include_is_not_fetched()
+     {
+        let (temp, path) = temp_archive();
+        let (router, id, repo, _shared) = project_with_a_shared_skill_trigger(&temp, &path).await;
+
+        let (_, detail) = request(&router, &format!("/api/projects/{id}/triggers/mine")).await;
+
+        let messages: Vec<&str> = detail["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|error| error["message"].as_str().unwrap())
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("\"shared\" is not fetched")),
+            "{messages:?}"
+        );
+        let (status, _) = arm_at_root(&router, id, "mine", &repo).await;
+        assert_ne!(status, StatusCode::OK);
+        assert!(armed_includes_or_none(&path, id, "mine").is_empty());
+    }
+
+    fn armed_includes_or_none(
+        path: &Path,
+        id: i64,
+        name: &str,
+    ) -> std::collections::BTreeMap<String, crate::archive::FrozenInclude> {
+        let conn = Connection::open(path).unwrap();
+        crate::trigger_store::read_arming(&conn, id, name)
+            .unwrap()
+            .map(|arming| arming.includes)
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn arming_a_local_trigger_of_a_template_with_a_shared_skill_freezes_the_commit_and_the_texts_of_every_skill()
+     {
+        let (temp, path) = temp_archive();
+        let (router, id, repo, shared) = project_with_a_shared_skill_trigger(&temp, &path).await;
+        fetch_includes_of(&router, id).await;
+        let first = shared.git(&["rev-parse", "HEAD"]);
+
+        let (status, armed) = arm_at_root(&router, id, "mine", &repo).await;
+
+        assert_eq!(status, StatusCode::OK, "{armed}");
+        let frozen = &armed_includes(&path, id, "mine")["shared"];
+        assert_eq!(frozen.commit, first);
+        assert_eq!(frozen.repository, shared.url());
+        assert!(frozen.uses.is_empty(), "{:?}", frozen.uses);
+        let armed: Value = serde_json::from_str(&armed).unwrap();
+        let texts: Vec<(&str, &str)> = armed["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t["role"].as_str().unwrap(), t["path"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                ("trigger", ".encordia/triggers/mine.yaml"),
+                ("template", ".encordia/workflows/tidy-up.yaml"),
+                ("skill", ".agents/skills/grilling/SKILL.md"),
+                ("skill", "shared/.agents/skills/tidy/SKILL.md"),
+                ("skill-file", "shared/.agents/skills/tidy/notes.md"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_commit_changing_a_shared_skill_of_an_armed_local_trigger_needs_review_after_a_fetch()
+     {
+        let (temp, path) = temp_archive();
+        let (router, id, repo, shared) = project_with_a_shared_skill_trigger(&temp, &path).await;
+        fetch_includes_of(&router, id).await;
+        let first = shared.git(&["rev-parse", "HEAD"]);
+        let (status, armed) = arm_at_root(&router, id, "mine", &repo).await;
+        assert_eq!(status, StatusCode::OK, "{armed}");
+
+        let second = shared.commit(".agents/skills/tidy/SKILL.md", "tidy twice\n");
+        assert_eq!(state_of(&router, id, "mine").await, "armed");
+        fetch_includes_of(&router, id).await;
+
+        assert_eq!(state_of(&router, id, "mine").await, "needs_review");
+        assert_eq!(armed_includes(&path, id, "mine")["shared"].commit, first);
+        let (status, body) = arm_at_root(&router, id, "mine", &repo).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(armed_includes(&path, id, "mine")["shared"].commit, second);
+        assert_eq!(state_of(&router, id, "mine").await, "armed");
+    }
+
+    #[tokio::test]
+    async fn a_changed_local_skill_of_a_template_with_a_shared_skill_needs_review() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo, _shared) = project_with_a_shared_skill_trigger(&temp, &path).await;
+        fetch_includes_of(&router, id).await;
+        let (status, armed) = arm_at_root(&router, id, "mine", &repo).await;
+        assert_eq!(status, StatusCode::OK, "{armed}");
+
+        std::fs::write(repo.join(".agents/skills/grilling/SKILL.md"), "ask twice\n").unwrap();
+
+        assert_eq!(state_of(&router, id, "mine").await, "needs_review");
+    }
+
     #[tokio::test]
     async fn the_files_of_a_skill_directory_are_armed_and_an_added_changed_or_removed_file_needs_review()
      {

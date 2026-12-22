@@ -2292,7 +2292,13 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   block) against the templates that Include selects only; a local Trigger may
   also name a selected Included template. The texts of such a Trigger (the
   Trigger, the template, the skill directories, the `script` of a command
-  Trigger) have the path `<alias>/<path in the Shared repository>`. Arming
+  Trigger) have the path `<alias>/<path in the Shared repository>`. A local
+  Trigger of a local template that lists Shared skills `<alias>/<skill>`
+  freezes the cached commit of each such Include (`uses` left out) and arms
+  the texts of all the template's skills, local ones and Shared ones (path
+  `<alias>/…`); an Include of those that is not fetched makes the Trigger
+  invalid ("the Include … is not fetched"), and its launches never resolve a
+  ref. Arming
   freezes the Include commit (Archive schema v24: nullable text
   `trigger_armings.includes`, JSON alias → `{repository, ref, commit}` plus
   `"uses"`, a list of `"template"` (the template comes from that Include) and
