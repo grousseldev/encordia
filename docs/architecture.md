@@ -20,7 +20,7 @@ docs/               besoin fonctionnel, architecture
 
 ## Vue d'ensemble
 
-Encordia est un seul processus, `encordia serve`, qui possède tout l'état vivant : l'Archive (un fichier SQLite), les Terminaux, les Workflows, les Triggers et les mesures de Subscription. Le navigateur n'a aucune logique métier : il lit l'API et se rafraîchit sur les événements SSE. Les diagrammes de séquence des fonctionnalités sont placés dans la section de chacune : indexation et affichage (« Serveur »), accès à l'API (« Sécurité »), Terminal (« Terminaux »), validation d'un template, Workflow autonome avec gate, étape interactive et items parallèles (« Workflows »), Trigger (« Déclencheurs »), état du dépôt, coûts et statistiques, Subscription.
+Encordia est un seul processus, `encordia serve`, qui possède tout l'état vivant : l'Archive (un fichier SQLite), les Terminaux, les Workflows, les Triggers et les mesures de Subscription. Le navigateur n'a aucune logique métier : il lit l'API et se rafraîchit sur les événements SSE. Les diagrammes de séquence des fonctionnalités sont placés dans la section de chacune : indexation et affichage (« Serveur »), accès à l'API (« Sécurité »), Terminal (« Terminaux »), validation d'un template, Workflow autonome avec gate, étape interactive et items parallèles (« Workflows »), Includes (« Templates de workflow »), Trigger (« Déclencheurs »), état du dépôt, coûts et statistiques, Subscription.
 
 ### Vue simplifiée (présentation)
 
@@ -47,6 +47,7 @@ flowchart TB
     SRC[("Sessions des agents<br/>Claude Code, oh-my-pi, OpenCode, Copilot CLI")]
     CLI["CLI des agents"]
     GIT[("Dépôt git<br/>templates et triggers")]
+    SHARED[("Shared repositories<br/>via l'Include cache (réseau)")]
 
     WEB <-->|"HTTP + événements"| API
     API --> DB
@@ -57,6 +58,9 @@ flowchart TB
     WF --> CLI
     TG --> WF
     WF --> GIT
+    API -->|"Fetch includes"| SHARED
+    WF -->|"commit gelé"| SHARED
+    TG -.->|"cache seulement"| SHARED
 ```
 
 ### Composants (détaillé)
@@ -88,6 +92,7 @@ flowchart LR
         READ["Lectures de l'API<br/>connexions SQLite en lecture seule"]
         PCTX["Lecture du Project context<br/>(project_context.rs)"]
         GITM["Lecteur / écrivain git<br/>(git.rs, repository.rs, worktree*.rs)"]
+        ICACHE["Include cache<br/>(include_cache.rs, sur git.rs)"]
         PRICES["Table de prix LiteLLM<br/>(prices.rs)"]
     end
 
@@ -104,6 +109,8 @@ flowchart LR
         CLIS["CLI des Sources<br/>claude, omp, opencode, copilot"]
         REPO[("Dépôt git du projet<br/>.encordia/workflows, .encordia/triggers,<br/>.agents/skills")]
         PCFILES[("Project context<br/>.encordia/context/ du dépôt principal")]
+        ICDISK[("Include cache sur disque<br/>un clone nu par Shared repository,<br/>une extraction par commit")]
+        SHARED[("Shared repositories<br/>dépôts git (réseau ou file://)")]
         ANTH["api.anthropic.com<br/>/api/oauth/usage et /profile"]
         LITELLM["Table de prix LiteLLM<br/>(téléchargée)"]
         CJSON[("~/.claude.json")]
@@ -144,6 +151,12 @@ flowchart LR
     GITM --> REPO
     API -->|"état du dépôt, diffs"| GITM
     API -->|"templates, triggers"| REPO
+    API -->|"Fetch includes"| ICACHE
+    WFE -->|"lancement : résout la ref, Relance : commit gelé"| ICACHE
+    ICACHE -->|"clone nu, extractions"| ICDISK
+    ICACHE -->|"git fetch (réseau), seulement à ces moments"| SHARED
+    API -->|"templates Inclus, lecture seule"| ICDISK
+    TRG -.->|"lecture du cache seulement, jamais de fetch"| ICDISK
     TRG -->|"lancement via launch.rs"| WFE
     WFE -.->|"workflow-change"| TRG
     TRG --> CLIS
@@ -410,6 +423,101 @@ sequenceDiagram
 - `encordia template check [--project <dir>] [<fichier>]` (même module) : sans `<fichier>`, tous les templates du dépôt ; avec, ce seul fichier (n'importe quel chemin, son nom est son stem), skills lus dans le dépôt. Le dépôt est `--project` tel quel, sinon l'ancêtre le plus proche du répertoire courant qui contient `.git` (dossier ou fichier : la racine d'un worktree, pas celle du dépôt principal, pour vérifier le template en cours d'édition). Sortie : un bloc par template (nom et chemin, puis `ok (N steps)` ou une erreur par ligne `line <n>: <message>`), puis une ligne de bilan ; code de sortie non nul si un template est invalide, si `<fichier>` n'existe pas ou si aucun template n'est trouvé. Tests : snapshots insta de cette sortie sur `fixtures/templates/` (un dépôt synthétique avec un template valide et des templates invalides par famille d'erreurs), plus un test qui vérifie le `feature.yaml` de ce dépôt contre ses propres skills, pour que la CI casse si l'un dérive.
 - Routes (`api.rs`, en lecture seule, derrière le même garde de sécurité) : `GET /api/projects/{id}/templates` (`[{name, description, step_count, errors}]`, les templates invalides y figurent avec `step_count` nul) et `GET /api/projects/{id}/templates/{nom}` (`{name, description, steps, errors, in_repository}` : `steps` est nul pour un template invalide, qui reste un `200`). Un nom sans fichier mais avec des Workflows dans l'Archive (`workflows.template_name`, dans le projet, quel que soit le `cwd`) répond `200` avec `in_repository: false`, `description`, `steps` et `errors` venant du template gelé du Workflow le plus récent (`workflow::check_frozen`). `404` pour un projet inconnu, `none` (aucun dépôt) ou un nom sans fichier ni Workflow : le nom n'est jamais joint à un chemin, il est comparé aux noms listés puis passé en paramètre de requête SQL. Les types de ligne et de détail (`TemplateRow`, `TemplateDetail`) s'exportent avec ts-rs.
 - Lus à la demande, jamais archivés : chaque requête relit `.encordia/workflows/` à la racine du projet (`projects.root`, le dépôt principal, même quand les sessions ont tourné dans des worktrees), sans cache. Donc pas de table dans l'Archive, pas de migration, pas de requête au thread écrivain (la lecture ne l'utilise pas), pas d'événement SSE : une racine disparue donne `[]`. Le CLI lit l'arbre de travail courant, le serveur la racine du projet : le CLI sert à éditer (souvent dans un worktree), l'interface montre ce qui est sur le dépôt principal.
+
+### Séquence : lancer un Workflow qui utilise un Include
+
+La ref d'un Include est résolue au lancement, jamais par une lecture. Le commit d'Include est gelé avec le Workflow (`workflows.includes`).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Utilisateur ou Trigger
+    participant API as API (serve)
+    participant L as launch.rs
+    participant TPL as template.rs
+    participant IC as include_cache.rs
+    participant G as git
+    participant SH as Shared repository
+    participant WR as Thread écrivain
+    participant WF as Moteur de Workflows
+
+    U->>API: POST /api/projects/ID/workflows (template, lieu)
+    API->>L: launch_workflow
+    alt la requête porte des commits armés (Trigger)
+        L->>L: reprend les Includes armés, ne résout aucune ref
+    else lancement depuis la boîte Run
+        L->>TPL: freeze_includes(racine, template, cache)
+        TPL->>IC: resolve(dépôt, ref) de chaque Include utilisé (skill partagé ou template Inclus)
+        alt ref de branche, ou commit absent du cache
+            IC->>G: init --bare puis fetch (branches et tags, GIT_TERMINAL_PROMPT=0, 60 s)
+            G->>SH: réseau
+            alt fetch en échec
+                IC-->>L: message de git, jamais de repli sur un commit plus ancien
+                L-->>API: 409 include ALIAS: message de git, rien créé
+            else
+                IC->>G: rev-parse ref, puis archive du commit
+                IC->>IC: extraction en lecture seule, déposée par renommage
+            end
+        else tag ou SHA déjà en cache
+            IC->>IC: commit lu dans le cache, aucun réseau
+        end
+        IC-->>TPL: commit d'Include
+        TPL-->>L: Includes figés (dépôt, ref, commit, usages)
+    end
+    L->>TPL: read_templates_with_includes (cache seulement)
+    L->>L: chemins absolus des skills dans l'extraction du commit gelé
+    L->>WR: CreateWorkflow (workflows.includes, Archive v23)
+    L->>WF: Workflows::launch (extractions par alias)
+    WF->>WF: prompt avec le chemin absolu de chaque skill partagé, --add-dir extraction (Claude Code, Copilot CLI)
+    API-->>U: 201 {id, cwd}
+    Note over WF,IC: Relance, Reprise, Reprise en main : ensure_commit du commit gelé, fetch seulement si l'extraction manque
+```
+
+### Séquence : armer un Trigger qui utilise un Include
+
+L'Arming ne fetche jamais : il fige le commit déjà en cache. Le gestionnaire des Triggers lit le cache seulement.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Utilisateur
+    participant WEB as Interface web
+    participant API as API (serve)
+    participant TPL as template.rs
+    participant IC as Include cache (disque)
+    participant WR as Thread écrivain
+    participant TM as Gestionnaire des Triggers
+    participant L as launch.rs
+
+    Note over U,IC: le bouton Fetch includes est le seul moyen d'y mettre un nouveau commit
+    U->>WEB: Arm
+    WEB->>API: POST /api/projects/ID/triggers/NOM/arm (empreinte lue)
+    API->>TPL: read_triggers(racine, cache)
+    TPL->>IC: commit en cache de chaque Include (jamais de fetch)
+    alt un Include nécessaire n'est pas fetché
+        TPL-->>API: Trigger invalide, the Include ALIAS is not fetched
+        API-->>WEB: 422, rien armé
+    else
+        TPL->>TPL: fige le commit en cache des Includes du Trigger, du template Inclus ou des skills partagés d'un template local
+        TPL->>IC: lit Trigger, template, skills et leurs fichiers, script run (chemins ALIAS/...)
+        TPL-->>API: TriggerFile (Includes figés, textes)
+        API->>WR: ArmTrigger (textes, trigger_armings.includes, Archive v24)
+        API-->>WEB: 200
+    end
+    loop chaque vérification ou lancement du gestionnaire
+        TM->>TPL: read_triggers(racine, cache), cache seulement
+        TPL-->>TM: textes actuels
+        alt l'Include ou le nom n'est plus listé
+            TM->>WR: état removed
+        else un texte diffère de l'Arming (nouveau commit après Fetch includes)
+            TM->>TM: needs_review, rien ne part avant un nouvel Arming
+        else
+            TM->>TM: capteur (le programme run d'un Trigger Inclus se résout dans l'extraction du commit armé)
+            TM->>L: launch_workflow (commits armés, sans résoudre la ref)
+            L->>L: gèle les commits armés avec le Workflow, aucun fetch
+        end
+    end
+```
 
 ## Workflows (jalons 6a à 6e)
 - Un **Workflow** est une exécution d'un Template (spec #97, ADR 0008, ADR 0006 pour « une session par étape »). Le moteur vit dans `serve`, qui possède déjà les Terminaux, l'unique écrivain de l'Archive et les événements : pas de commande CLI qui lance des Workflows. Il est porté par le binaire `encordia` (`workflows.rs`, `workflows/args.rs`), pas par `encordia-core` (il lance des processus) ; les règles pures sont dans `encordia-core` (`execution.rs` : quelles étapes peuvent démarrer, statut dérivé du Workflow, assemblage du prompt ; types `StepStatus`, `StopReason`, `WorkflowStatus`) et `workflow::check_frozen` relit le texte figé d'un template (comme `check`, sans chercher les skills, qui appartiennent au dépôt tel qu'il est maintenant).
