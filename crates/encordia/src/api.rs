@@ -10350,7 +10350,13 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{armed}");
         let frozen = &armed_includes(&path, id, "weekly")["shared"];
         assert_eq!(frozen.commit, first);
-        assert!(frozen.trigger && frozen.template);
+        assert_eq!(
+            frozen.uses,
+            [
+                crate::archive::IncludeUse::Template,
+                crate::archive::IncludeUse::Trigger
+            ]
+        );
         let armed: Value = serde_json::from_str(&armed).unwrap();
         let paths: Vec<&str> = armed["texts"]
             .as_array()
@@ -10458,7 +10464,7 @@ mod tests {
         );
         let frozen = &armed_includes(&path, id, "mine")["shared"];
         assert_eq!(frozen.commit, first);
-        assert!(!frozen.trigger && frozen.template);
+        assert_eq!(frozen.uses, [crate::archive::IncludeUse::Template]);
 
         shared.commit("scripts/lint.sh", "#!/bin/sh\nexit 1\n");
         shared.commit(".agents/skills/tidy/SKILL.md", "tidy twice\n");

@@ -55,7 +55,7 @@ use tokio::runtime::Handle;
 use tokio::sync::broadcast::{self, error::RecvError};
 
 use crate::agent_check::{self, AgentSpec};
-use crate::archive::{self, StoredWorkflow};
+use crate::archive::{self, IncludeUse, StoredWorkflow};
 use crate::command_check::{self, CommandOutput, CommandSpec};
 use crate::launch::{self, LaunchContext, LaunchPlace, LaunchRequest};
 use crate::template::{self, TriggerFile};
@@ -1091,7 +1091,7 @@ impl Manager {
         arming
             .includes
             .values()
-            .find(|include| include.trigger)
+            .find(|include| include.is_used_as(IncludeUse::Trigger))
             .map(|include| {
                 self.launch
                     .include_cache

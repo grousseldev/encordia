@@ -2065,29 +2065,42 @@ pub struct FrozenInclude {
     #[serde(rename = "ref")]
     pub reference: String,
     pub commit: String,
-    /// The Trigger of the Arming is an Included trigger of this Include (spec
-    /// #651, ticket #658): its `run` script is read in the extraction. Left
-    /// out of the JSON when false.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub trigger: bool,
+    /// What the Workflow or the Arming takes from this Include besides Shared
+    /// skills, in this order when both; left out of the JSON when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<IncludeUse>,
+}
+
+/// What a frozen Include brings, besides the Shared skills of a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IncludeUse {
     /// The Workflow's template comes from this Include (an Included
     /// template, spec #651, ticket #657): its skills are those of the Shared
-    /// repository, read in the extraction. Left out of the JSON when false.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub template: bool,
+    /// repository, read in the extraction.
+    Template,
+    /// The Trigger of the Arming is an Included trigger of this Include (spec
+    /// #651, ticket #658): its `run` script is read in the extraction.
+    Trigger,
 }
 
 impl FrozenInclude {
-    /// `include` frozen at `commit`; the Include is not marked as the
-    /// Trigger's or the template's own.
-    pub fn new(include: &encordia_core::includes::Include, commit: String) -> FrozenInclude {
+    /// `include` frozen at `commit`, for these `uses`.
+    pub fn new(
+        include: &encordia_core::includes::Include,
+        commit: String,
+        uses: Vec<IncludeUse>,
+    ) -> FrozenInclude {
         FrozenInclude {
             repository: include.repository.clone(),
             reference: include.reference.clone(),
             commit,
-            trigger: false,
-            template: false,
+            uses,
         }
+    }
+
+    pub fn is_used_as(&self, usage: IncludeUse) -> bool {
+        self.uses.contains(&usage)
     }
 }
 
@@ -11041,8 +11054,7 @@ mod tests {
                 repository: "file:///repos/shared".to_string(),
                 reference: "main".to_string(),
                 commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
-                trigger: false,
-                template: false,
+                uses: Vec::new(),
             },
         );
         let id = create_workflow(&mut conn, &workflow, Utc::now()).unwrap();
@@ -11061,6 +11073,38 @@ mod tests {
             raw,
             r#"{"shared":{"repository":"file:///repos/shared","ref":"main","commit":"0123456789abcdef0123456789abcdef01234567"}}"#
         );
+    }
+
+    #[test]
+    fn what_an_include_is_used_for_is_stored_as_a_list_of_uses() {
+        let mut conn = in_memory_archive();
+        let project_id = add_project(&conn, "/work/app");
+        let mut workflow = new_workflow(project_id, "run", &["build"]);
+        workflow.includes.insert(
+            "shared".to_string(),
+            FrozenInclude {
+                repository: "file:///repos/shared".to_string(),
+                reference: "main".to_string(),
+                commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
+                uses: vec![IncludeUse::Template, IncludeUse::Trigger],
+            },
+        );
+        let id = create_workflow(&mut conn, &workflow, Utc::now()).unwrap();
+
+        let raw: String = conn
+            .query_row(
+                "SELECT includes FROM workflows WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+
+        assert_eq!(
+            raw,
+            r#"{"shared":{"repository":"file:///repos/shared","ref":"main","commit":"0123456789abcdef0123456789abcdef01234567","uses":["template","trigger"]}}"#
+        );
+        let stored = read_workflow(&conn, id).unwrap().unwrap();
+        assert_eq!(stored.includes, workflow.includes);
     }
 
     // --- Schema v21 (spec #449, ticket #450): the Last check and each Firing

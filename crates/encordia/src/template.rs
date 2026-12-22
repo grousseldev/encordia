@@ -14,7 +14,7 @@ use encordia_core::includes;
 use encordia_core::trigger::{self, Edge, TemplateFacts, Trigger, TriggerKind, When};
 use encordia_core::workflow::{self, SharedSkills, Template, TemplateError};
 
-use crate::archive::FrozenInclude;
+use crate::archive::{FrozenInclude, IncludeUse};
 use crate::include_cache::IncludeCache;
 use crate::workflows;
 
@@ -115,7 +115,10 @@ pub fn freeze_includes(
         let commit = cache
             .resolve(&include.repository, &include.reference)
             .with_context(|| format!("include {}", include.name))?;
-        frozen.insert(include.name.clone(), FrozenInclude::new(include, commit));
+        frozen.insert(
+            include.name.clone(),
+            FrozenInclude::new(include, commit, Vec::new()),
+        );
     }
     Ok(frozen)
 }
@@ -140,10 +143,7 @@ fn freeze_included_template(
     let commit = cache
         .resolve(&include.repository, &include.reference)
         .with_context(|| format!("include {}", include.name))?;
-    let frozen = FrozenInclude {
-        template: true,
-        ..FrozenInclude::new(include, commit)
-    };
+    let frozen = FrozenInclude::new(include, commit, vec![IncludeUse::Template]);
     Ok(BTreeMap::from([(include.name.clone(), frozen)]))
 }
 
@@ -301,11 +301,11 @@ impl IncludeScope {
     /// template comes from it (`trigger`: and the trigger itself).
     fn frozen(&self, trigger: bool) -> Option<FrozenInclude> {
         let (commit, _) = self.cached.as_ref()?;
-        Some(FrozenInclude {
-            trigger,
-            template: true,
-            ..FrozenInclude::new(&self.include, commit.clone())
-        })
+        let mut uses = vec![IncludeUse::Template];
+        if trigger {
+            uses.push(IncludeUse::Trigger);
+        }
+        Some(FrozenInclude::new(&self.include, commit.clone(), uses))
     }
 
     /// The selected template `name`, read in the extraction.

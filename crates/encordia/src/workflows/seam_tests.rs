@@ -24558,8 +24558,7 @@ async fn a_shared_skill_is_inlined_under_its_absolute_path_and_its_include_commi
                 repository: shared.url(),
                 reference: "main".to_string(),
                 commit,
-                trigger: false,
-                template: false,
+                uses: Vec::new(),
             }
         )]
         .into()
@@ -24729,7 +24728,7 @@ async fn an_included_template_runs_with_the_skills_of_its_shared_repository_at_t
     );
     let frozen = &setup.frozen_includes(id)["shared"];
     assert_eq!(frozen.commit, commit);
-    assert!(frozen.template);
+    assert!(frozen.is_used_as(archive::IncludeUse::Template));
 }
 
 #[tokio::test]

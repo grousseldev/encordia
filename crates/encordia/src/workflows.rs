@@ -102,9 +102,9 @@ use tokio::sync::{broadcast, oneshot};
 
 use crate::Source;
 use crate::archive::{
-    self, DiffUpdate, FrozenDiff, FrozenInclude, ItemConflict, ItemMerge, ItemUpdate, ItemWorktree,
-    ItemsToFreeze, NewWorkflow, ResumeUpdate, ResumedUnit, SessionReadOutcome, StepUpdate,
-    StoredWorkflow, StoredWorkflowStep,
+    self, DiffUpdate, FrozenDiff, FrozenInclude, IncludeUse, ItemConflict, ItemMerge, ItemUpdate,
+    ItemWorktree, ItemsToFreeze, NewWorkflow, ResumeUpdate, ResumedUnit, SessionReadOutcome,
+    StepUpdate, StoredWorkflow, StoredWorkflowStep,
 };
 use crate::git::{Git, Merge};
 use crate::include_cache::IncludeCache;
@@ -2302,7 +2302,10 @@ impl Manager {
                 .map_err(|err| format!("include {alias}: {err:#}"))?;
             extractions.insert(alias, cache.extraction(&frozen.repository, &frozen.commit));
         }
-        if let Some((alias, frozen)) = includes.iter().find(|(_, frozen)| frozen.template) {
+        if let Some((alias, frozen)) = includes
+            .iter()
+            .find(|(_, frozen)| frozen.is_used_as(IncludeUse::Template))
+        {
             cache
                 .ensure_commit(&frozen.repository, &frozen.commit)
                 .map_err(|err| format!("include {alias}: {err:#}"))?;
@@ -2332,7 +2335,9 @@ impl Manager {
         active
             .includes
             .iter()
-            .filter(|(alias, frozen)| frozen.template || shared.contains(*alias))
+            .filter(|(alias, frozen)| {
+                frozen.is_used_as(IncludeUse::Template) || shared.contains(*alias)
+            })
             .map(|(_, frozen)| cache.extraction(&frozen.repository, &frozen.commit))
             .collect()
     }
