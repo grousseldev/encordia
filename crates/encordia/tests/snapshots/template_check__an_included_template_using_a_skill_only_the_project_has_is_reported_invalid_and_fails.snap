@@ -1,0 +1,11 @@
+---
+source: crates/encordia/tests/template_check.rs
+expression: project.stable(&output)
+---
+feature-spec (team @ <commit>)
+  ok (1 step)
+needs-local (team @ <commit>)
+  line 9: step "only": skill "grilling" not found in .agents/skills/ or .claude/skills/
+2 template(s) checked, 1 invalid
+includes (./.encordia/includes.yaml)
+  ok (1 include)
