@@ -32,6 +32,26 @@ describe('ProjectTemplates', () => {
     expect(markup).not.toContain('invalid')
   })
 
+  it('shows the origin of an Included template and of one not fetched, none for a local one', () => {
+    const markup = render([
+      templateRow({ name: 'mine' }),
+      templateRow({
+        name: 'shared-one',
+        origin: { kind: 'included', include: 'team', commit: 'abcdef0123456789' },
+      }),
+      templateRow({
+        name: 'later',
+        step_count: null,
+        origin: { kind: 'not_fetched', include: 'team' },
+        errors: [{ line: null, message: 'the Include "team" is not fetched' }],
+      }),
+    ])
+
+    expect(markup).toContain('team @ abcdef0')
+    expect(markup).toContain('team · not fetched')
+    expect(markup.match(/font-mono text-xs/g)).toHaveLength(2)
+  })
+
   it('says "1 step" for a one-step template', () => {
     const markup = render([templateRow({ step_count: 1 })])
 

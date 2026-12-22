@@ -31,8 +31,22 @@ const TRIGGERS_DIR: &str = ".encordia/triggers";
 /// order.
 pub(crate) const SKILLS_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
 
+/// Where a template of the project's list comes from (spec #651, ADR 0065).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum TemplateOrigin {
+    /// A file of the project's own `.encordia/workflows/`.
+    Local,
+    /// A template of the Include `include`, read at its cached `commit`.
+    Included { include: String, commit: String },
+    /// A template an Include selects, whose Include is not in the cache.
+    NotFetched { include: String },
+}
+
 /// One template file, read and validated.
 pub struct TemplateReport {
+    pub origin: TemplateOrigin,
     /// The file's stem.
     pub name: String,
     pub path: PathBuf,
@@ -112,6 +126,86 @@ pub fn freeze_includes(
         );
     }
     Ok(frozen)
+}
+
+/// [`read_templates`] plus the Included templates the project's Includes
+/// select, read from the Include cache only (never fetched, ADR 0066), in name
+/// order. A template of an Include is validated against the skills of its
+/// Shared repository only; one whose Include is not cached, or that the Shared
+/// repository does not have, is listed invalid. An invalid `includes.yaml`
+/// brings none.
+pub fn read_templates_with_includes(
+    repo: &Path,
+    cache: &IncludeCache,
+) -> Result<Vec<TemplateReport>> {
+    let mut reports = read_templates_shared(repo, cache)?;
+    let Some(Ok(file)) = read_includes(repo)? else {
+        return Ok(reports);
+    };
+    for include in &file.includes {
+        let fetched = cache
+            .cached_commit(&include.repository, &include.reference)
+            .map(|commit| {
+                let extraction = cache.extraction(&include.repository, &commit);
+                (commit, extraction)
+            });
+        for name in &include.templates {
+            let origin = match &fetched {
+                Some((commit, _)) => TemplateOrigin::Included {
+                    include: include.name.clone(),
+                    commit: commit.clone(),
+                },
+                None => TemplateOrigin::NotFetched {
+                    include: include.name.clone(),
+                },
+            };
+            let report = match &fetched {
+                Some((_, extraction)) => {
+                    let path = extraction.join(WORKFLOWS_DIR).join(format!("{name}.yaml"));
+                    if path.is_file() {
+                        let mut report = check_file(&path, &list_skills(extraction)?);
+                        report.name = name.clone();
+                        report.origin = origin;
+                        report
+                    } else {
+                        invalid_included(name, path, origin, missing_template(name))
+                    }
+                }
+                None => invalid_included(
+                    name,
+                    PathBuf::new(),
+                    origin,
+                    format!("the Include {:?} is not fetched", include.name),
+                ),
+            };
+            reports.push(report);
+        }
+    }
+    reports.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(reports)
+}
+
+fn missing_template(name: &str) -> String {
+    format!("the template {name:?} is not in the Shared repository")
+}
+
+fn invalid_included(
+    name: &str,
+    path: PathBuf,
+    origin: TemplateOrigin,
+    message: String,
+) -> TemplateReport {
+    TemplateReport {
+        origin,
+        name: name.to_string(),
+        path,
+        description: None,
+        result: Err(vec![TemplateError {
+            line: None,
+            message,
+        }]),
+        text: None,
+    }
 }
 
 /// One trigger file as an Arming sees it: what the validation says of it and
@@ -431,6 +525,9 @@ pub fn check(
     let template_files = list_files(&repo)?;
     let trigger_files = list_trigger_files(&repo)?;
     let includes_path = repo.join(INCLUDES_FILE);
+    let check_includes_file = |path: &Path, templates: &[PathBuf], triggers: &[PathBuf]| {
+        check_includes_against_cache(check_includes_file(path, templates, triggers), cache)
+    };
     let (templates, triggers, includes_report) = match file {
         Some(file) if file.file_name().is_some_and(|name| name == "includes.yaml") => (
             Vec::new(),
@@ -719,6 +816,7 @@ fn check_file_shared(
         ),
     };
     TemplateReport {
+        origin: TemplateOrigin::Local,
         name,
         path: path.to_path_buf(),
         description,
@@ -806,6 +904,8 @@ fn render_triggers(reports: &[TriggerReport]) -> String {
 /// `includes.yaml`, read and validated.
 struct IncludesReport {
     path: PathBuf,
+    /// Lines printed after an `ok`: what could not be checked offline.
+    notes: Vec<String>,
     result: Result<includes::IncludesFile, Vec<TemplateError>>,
 }
 
@@ -827,8 +927,53 @@ fn check_includes_file(
     };
     IncludesReport {
         path: path.to_path_buf(),
+        notes: Vec::new(),
         result,
     }
+}
+
+/// The report of `includes.yaml` with, for each Include in the cache, an error
+/// at the line of each selected template the Shared repository does not have;
+/// an Include that is not in the cache is a note, not an error (offline is
+/// normal).
+fn check_includes_against_cache(
+    mut report: IncludesReport,
+    cache: &IncludeCache,
+) -> IncludesReport {
+    let Ok(file) = &report.result else {
+        return report;
+    };
+    let mut errors = Vec::new();
+    for include in &file.includes {
+        match cache.cached_commit(&include.repository, &include.reference) {
+            Some(commit) => {
+                let workflows = cache
+                    .extraction(&include.repository, &commit)
+                    .join(WORKFLOWS_DIR);
+                for (name, line) in include.templates.iter().zip(&include.template_lines) {
+                    if !workflows.join(format!("{name}.yaml")).is_file() {
+                        errors.push(TemplateError {
+                            line: *line,
+                            message: format!(
+                                "include {:?}: {}",
+                                include.name,
+                                missing_template(name)
+                            ),
+                        });
+                    }
+                }
+            }
+            None if !include.templates.is_empty() => report.notes.push(format!(
+                "include {:?}: not fetched, its templates are not checked",
+                include.name
+            )),
+            None => {}
+        }
+    }
+    if !errors.is_empty() {
+        report.result = Err(errors);
+    }
+    report
 }
 
 /// The Includes `repo` declares in `.encordia/includes.yaml`: `None` when it
@@ -855,6 +1000,9 @@ fn render_includes(report: &IncludesReport) -> String {
             let count = file.includes.len();
             let noun = if count == 1 { "include" } else { "includes" };
             out.push_str(&format!("  ok ({count} {noun})\n"));
+            for note in &report.notes {
+                out.push_str(&format!("  {note}\n"));
+            }
         }
         Err(errors) => {
             for error in errors {
@@ -979,6 +1127,125 @@ mod tests {
                 "skill \"team/tdd\" cannot be checked: the Include \"team\" is not fetched"
             ),
             "{output}"
+        );
+    }
+    const TEMPLATE: &str = "version: 1\nsteps:\n  - id: only\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Do it\n";
+
+    fn includes_taking(shared: &SharedRepo, templates: &str) -> String {
+        format!("{}    templates: [{templates}]\n", includes_of(shared))
+    }
+
+    fn origins(reports: &[TemplateReport]) -> Vec<(String, TemplateOrigin)> {
+        reports
+            .iter()
+            .map(|report| (report.name.clone(), report.origin.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn an_included_template_is_listed_with_its_name_and_origin() {
+        let shared = SharedRepo::new();
+        let commit = shared.commit(".encordia/workflows/feature-spec.yaml", TEMPLATE);
+        let project = project("x", Some(&includes_taking(&shared, "feature-spec")));
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = cache_in(cache_dir.path());
+        cache.fetch(&shared.url(), "main").unwrap();
+
+        let reports = read_templates_with_includes(project.path(), &cache).unwrap();
+
+        assert_eq!(
+            origins(&reports),
+            vec![
+                (
+                    "feature-spec".to_string(),
+                    TemplateOrigin::Included {
+                        include: "team".to_string(),
+                        commit
+                    }
+                ),
+                ("local".to_string(), TemplateOrigin::Local),
+            ]
+        );
+        assert!(reports[0].result.is_ok());
+    }
+
+    #[test]
+    fn an_included_template_not_fetched_is_listed_as_such() {
+        let shared = SharedRepo::new();
+        let project = project("x", Some(&includes_taking(&shared, "feature-spec")));
+        let cache_dir = tempfile::tempdir().unwrap();
+
+        let reports =
+            read_templates_with_includes(project.path(), &cache_in(cache_dir.path())).unwrap();
+
+        assert_eq!(
+            origins(&reports),
+            vec![
+                (
+                    "feature-spec".to_string(),
+                    TemplateOrigin::NotFetched {
+                        include: "team".to_string()
+                    }
+                ),
+                ("local".to_string(), TemplateOrigin::Local),
+            ]
+        );
+        assert!(reports[0].result.is_err());
+    }
+
+    #[test]
+    fn an_included_template_uses_only_the_skills_of_its_shared_repository() {
+        let shared = SharedRepo::new();
+        shared.commit(
+            ".encordia/workflows/feature-spec.yaml",
+            &format!("{TEMPLATE}    skills: [tdd]\n"),
+        );
+        let project = project("tdd", Some(&includes_taking(&shared, "feature-spec")));
+        fs::create_dir_all(project.path().join(".agents/skills/tdd")).unwrap();
+        fs::write(project.path().join(".agents/skills/tdd/SKILL.md"), "tdd").unwrap();
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = cache_in(cache_dir.path());
+        cache.fetch(&shared.url(), "main").unwrap();
+
+        let reports = read_templates_with_includes(project.path(), &cache).unwrap();
+
+        let errors = reports[0].result.as_ref().unwrap_err();
+        assert!(errors[0].message.contains("\"tdd\""), "{errors:?}");
+    }
+
+    #[test]
+    fn a_selected_template_missing_from_the_shared_repository_is_a_check_error_at_its_line() {
+        let shared = SharedRepo::new();
+        shared.commit(".encordia/workflows/feature-spec.yaml", TEMPLATE);
+        let project = project("x", Some(&includes_taking(&shared, "feature-spec, gone")));
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = cache_in(cache_dir.path());
+        cache.fetch(&shared.url(), "main").unwrap();
+
+        let output = report_of(&project, &cache);
+
+        assert!(
+            output.contains(
+                "  line 6: include \"team\": the template \"gone\" is not in the Shared repository\n"
+            ),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn a_name_taken_by_a_local_template_is_not_listed_twice() {
+        let shared = SharedRepo::new();
+        shared.commit(".encordia/workflows/local.yaml", TEMPLATE);
+        let project = project("x", Some(&includes_taking(&shared, "local")));
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = cache_in(cache_dir.path());
+        cache.fetch(&shared.url(), "main").unwrap();
+
+        let reports = read_templates_with_includes(project.path(), &cache).unwrap();
+
+        assert_eq!(
+            origins(&reports),
+            vec![("local".to_string(), TemplateOrigin::Local)]
         );
     }
 }

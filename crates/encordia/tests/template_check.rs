@@ -603,7 +603,10 @@ fn a_valid_includes_file_checks_ok_alone_and_succeeds() {
 
     assert_eq!(
         stdout(&output),
-        format!("includes ({})\n  ok (1 include)\n", file.display())
+        format!(
+            "includes ({})\n  ok (1 include)\n  include \"shared\": not fetched, its templates are not checked\n",
+            file.display()
+        )
     );
     assert!(output.status.success(), "{}", stderr(&output));
     fs::remove_dir_all(&dir).unwrap();
@@ -646,4 +649,31 @@ fn a_shared_skill_of_an_include_not_fetched_is_reported_as_such_and_fails() {
     );
     assert!(!output.status.success());
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Spec #651, ticket #656: the templates an Include selects cannot be checked
+/// while the Include is not in the Include cache; `check` says so in a note
+/// that does not fail it, instead of reading the network.
+#[test]
+fn the_templates_of_an_include_not_fetched_are_reported_as_not_fetched() {
+    let temp = tempfile::TempDir::new().unwrap();
+    fs::create_dir_all(temp.path().join(".encordia")).unwrap();
+    fs::write(
+        temp.path().join(".encordia/includes.yaml"),
+        "version: 1\nincludes:\n  - name: team\n    repository: file:///nonexistent/shared.git\n    ref: main\n    templates: [feature-spec, feature-impl]\n",
+    )
+    .unwrap();
+    let home = temp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_encordia"))
+        .args(["template", "check", "--project", "."])
+        .current_dir(temp.path())
+        .env("HOME", &home)
+        .env("XDG_DATA_HOME", home.join("data"))
+        .output()
+        .unwrap();
+
+    insta::assert_snapshot!(stdout(&output));
+    assert!(output.status.success(), "{}", stderr(&output));
 }
