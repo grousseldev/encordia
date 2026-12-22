@@ -57,7 +57,7 @@ use crate::project;
 use crate::project_context;
 use crate::repository;
 use crate::session_worktree;
-use crate::template::{self, TemplateReport};
+use crate::template::{self, TemplateOrigin, TemplateReport};
 use crate::terminal::{self, Terminals};
 use crate::workflows::{self, Workflows};
 use crate::worktree;
@@ -1756,6 +1756,7 @@ async fn period_stats(
 #[ts(export)]
 struct TemplateRow {
     name: String,
+    origin: TemplateOrigin,
     description: Option<String>,
     step_count: Option<u32>,
     errors: Vec<TemplateError>,
@@ -1767,6 +1768,7 @@ impl From<&TemplateReport> for TemplateRow {
     fn from(report: &TemplateReport) -> Self {
         TemplateRow {
             name: report.name.clone(),
+            origin: report.origin.clone(),
             description: report.description.clone(),
             step_count: report
                 .result
@@ -1861,7 +1863,7 @@ async fn read_project_templates(
         state.include_cache_root.as_ref().clone(),
         state.workflows.git().clone(),
     );
-    run_blocking(move || template::read_templates_shared(&PathBuf::from(root), &cache)).await
+    run_blocking(move || template::read_templates_with_includes(&PathBuf::from(root), &cache)).await
 }
 
 /// The root of the project `project_id` names. `Err` is the response to
@@ -9435,7 +9437,7 @@ mod tests {
         assert_eq!(
             rows[0],
             serde_json::json!({
-                "name": "a", "description": "Two steps", "step_count": 2, "errors": [],
+                "name": "a", "origin": {"kind": "local"}, "description": "Two steps", "step_count": 2, "errors": [],
                 "warnings": [{
                     "line": 21,
                     "message": "step \"two\": \"input\" is deprecated: declare it in \"inputs\" and use {{<id>}} in the prompt",
@@ -9465,7 +9467,7 @@ mod tests {
         assert_eq!(
             rows[2],
             serde_json::json!({
-                "name": "c", "description": null, "step_count": 1, "errors": [], "warnings": [],
+                "name": "c", "origin": {"kind": "local"}, "description": null, "step_count": 1, "errors": [], "warnings": [],
             })
         );
     }

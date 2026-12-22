@@ -70,6 +70,7 @@ export function sessionRow(overrides: Partial<SessionRow> = {}): SessionRow {
 export function templateRow(overrides: Partial<TemplateRow> = {}): TemplateRow {
   return {
     name: 'feature',
+    origin: { kind: 'local' },
     description: null,
     step_count: 3,
     errors: [],

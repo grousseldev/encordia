@@ -29,6 +29,10 @@ pub struct Include {
     pub reference: String,
     pub templates: Vec<String>,
     pub triggers: Vec<String>,
+    /// The line of each name of `templates`, in the same order.
+    pub template_lines: Vec<Option<u32>>,
+    /// The line of each name of `triggers`, in the same order.
+    pub trigger_lines: Vec<Option<u32>>,
 }
 
 /// Validates the text of `includes.yaml`: the file, or every error sorted
@@ -218,13 +222,17 @@ impl Checker {
         let alias = name.clone().unwrap_or_default();
         let templates = self.names(entries, "templates", &label, &alias, true);
         let triggers = self.names(entries, "triggers", &label, &alias, false);
+        let (templates, template_lines) = templates?;
+        let (triggers, trigger_lines) = triggers?;
 
         Some(Include {
             name: name?,
             repository: repository?,
             reference: reference?,
-            templates: templates?,
-            triggers: triggers?,
+            templates,
+            triggers,
+            template_lines,
+            trigger_lines,
         })
     }
 
@@ -269,9 +277,9 @@ impl Checker {
         label: &str,
         alias: &str,
         templates: bool,
-    ) -> Option<Vec<String>> {
+    ) -> Option<(Vec<String>, Vec<Option<u32>>)> {
         let Some(entry) = find(entries, key) else {
-            return Some(Vec::new());
+            return Some((Vec::new(), Vec::new()));
         };
         let Node::Seq(items) = &entry.value.value else {
             self.error(
@@ -285,6 +293,7 @@ impl Checker {
         };
         let kind = if templates { "template" } else { "trigger" };
         let mut kept = Vec::new();
+        let mut lines = Vec::new();
         let mut valid = true;
         for item in items {
             let item_line = line_of(&item.referenced);
@@ -327,10 +336,11 @@ impl Checker {
                 None => {
                     names.taken.insert(name.clone(), Some(alias.to_string()));
                     kept.push(name);
+                    lines.push(item_line);
                 }
             }
         }
-        valid.then_some(kept)
+        valid.then_some((kept, lines))
     }
 }
 
@@ -366,6 +376,8 @@ mod tests {
                     reference: "main".into(),
                     templates: vec!["feature-spec".into()],
                     triggers: vec!["nightly".into()],
+                    template_lines: vec![Some(6)],
+                    trigger_lines: vec![Some(7)],
                 },
                 Include {
                     name: "other".into(),
@@ -373,6 +385,8 @@ mod tests {
                     reference: "v1".into(),
                     templates: vec![],
                     triggers: vec![],
+                    template_lines: vec![],
+                    trigger_lines: vec![],
                 },
             ]
         );

@@ -2074,6 +2074,18 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   others. The project page shows the Includes (alias, repository, ref, short
   commit or "not fetched") with a "Fetch includes" button; the cache is under
   `<data dir>/encordia/includes/<hash of the URL>/`.
+  Included templates (milestone 15b, spec #651, ticket #656): the templates an
+  Include's `templates` list selects appear in `GET
+  /api/projects/{id}/templates` (and its detail route) under their own name,
+  read from the cached extraction and validated against the skills of their
+  Shared repository only. Each `TemplateRow` has an `origin`: `{kind:
+  "local"}`, `{kind: "included", include, commit}` or `{kind: "not_fetched",
+  include}` (an invalid row with one error). A selected name the Shared
+  repository does not have is an invalid row, and a `template check` error at
+  the line of the name in the `includes` block; an Include with selected
+  templates that is not in the cache gives a note under `ok` (`not fetched,
+  its templates are not checked`) and does not fail `check`. The Shared repository's own `includes.yaml` is ignored. The
+  web list shows the origin next to the description.
   A `gate: true` on an `interactive` step is an error on the `gate` line:
   ending an interactive step approves it (ADR 0009), so it has no gate.
   `source: opencode` is a valid step Source (milestone 9c, spec #270, ticket
