@@ -68,6 +68,9 @@ pub struct WorktreeLock {
 pub struct Git {
     path: Option<OsString>,
     read_budget: Duration,
+    /// Every call sets `GIT_TERMINAL_PROMPT=0`: git never asks for a
+    /// credential.
+    never_prompts: bool,
 }
 
 impl Git {
@@ -77,7 +80,23 @@ impl Git {
         Git {
             path,
             read_budget: READ_BUDGET,
+            never_prompts: false,
         }
+    }
+
+    /// This `git` where every call sets `GIT_TERMINAL_PROMPT=0`, so that none
+    /// asks for a credential (the Include cache, ADR 0066).
+    pub fn never_prompting(self) -> Git {
+        Git {
+            never_prompts: true,
+            ..self
+        }
+    }
+
+    /// `GIT_TERMINAL_PROMPT=0` when this `git` never prompts.
+    fn prompt_env(&self) -> Option<(&'static str, &'static OsStr)> {
+        self.never_prompts
+            .then_some(("GIT_TERMINAL_PROMPT", OsStr::new("0")))
     }
 
     /// This `git` with a shorter budget per directory for its reads of the
@@ -206,7 +225,7 @@ impl Git {
 
     /// Fetches every branch and tag of the repository `url` into the bare
     /// repository `git_dir`, with the user's git credentials, never asking
-    /// for one (`GIT_TERMINAL_PROMPT=0`), killed after 60 s. The error is the
+    /// for one (on a [`Git::never_prompting`]), killed after 60 s. The error is the
     /// first line of git's stderr, or `timed out after 60s`.
     pub fn fetch_all(&self, git_dir: &Path, url: &str) -> Result<()> {
         let budget = ReadBudget {
@@ -819,6 +838,7 @@ impl Git {
         }
         let mut child = command
             .args(args)
+            .envs(self.prompt_env())
             .envs(env.iter().copied())
             .current_dir(dir)
             .stdin(Stdio::null())
@@ -883,6 +903,7 @@ impl Git {
             .ok_or_else(|| anyhow!("git was not found on the PATH"))?;
         Ok(Command::new(program)
             .args(args)
+            .envs(self.prompt_env())
             .envs(env.iter().copied())
             .current_dir(dir)
             .output()?)

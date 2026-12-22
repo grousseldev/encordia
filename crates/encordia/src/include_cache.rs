@@ -24,7 +24,10 @@ pub struct IncludeCache {
 
 impl IncludeCache {
     pub fn new(root: PathBuf, git: Git) -> IncludeCache {
-        IncludeCache { root, git }
+        IncludeCache {
+            root,
+            git: git.never_prompting(),
+        }
     }
 
     /// The directory of a Shared repository: `<root>/<hash of the URL>`.
@@ -387,6 +390,61 @@ pub(crate) mod tests {
             }
             let mode = fs::metadata(&path).unwrap().permissions().mode();
             fs::set_permissions(&path, fs::Permissions::from_mode(mode | 0o700)).unwrap();
+        }
+    }
+
+    /// A `git` that logs the `GIT_TERMINAL_PROMPT` and the arguments of each
+    /// call, then runs the real one. Gives its directory, to put first on a
+    /// `PATH`, and the log.
+    fn recording_git(temp: &Path) -> (PathBuf, PathBuf) {
+        let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join("git"))
+            .find(|path| path.is_file())
+            .unwrap();
+        let bin = temp.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let log = temp.join("git-calls.log");
+        let script = bin.join("git");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"prompt=${{GIT_TERMINAL_PROMPT-unset}} $*\" >> '{}'\nexec '{}' \"$@\"\n",
+                log.display(),
+                real.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        (bin, log)
+    }
+
+    #[test]
+    fn no_git_call_of_the_cache_may_ask_for_credentials() {
+        let shared = SharedRepo::new();
+        shared.commit("a.txt", "one");
+        shared.git(&["tag", "v1"]);
+        let temp = tempfile::tempdir().unwrap();
+        let (bin, log) = recording_git(temp.path());
+        let path = std::env::join_paths(
+            std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let cache = IncludeCache::new(temp.path().join("includes"), Git::new(Some(path)));
+
+        cache.fetch(&shared.url(), "main").unwrap();
+        cache.resolve(&shared.url(), "main").unwrap();
+        cache.resolve(&shared.url(), "v1").unwrap();
+        cache.cached_commit(&shared.url(), "main");
+
+        let calls = fs::read_to_string(&log).unwrap();
+        for subcommand in ["init", "fetch", "rev-parse", "archive"] {
+            assert!(
+                calls.lines().any(|line| line.contains(subcommand)),
+                "no {subcommand} call in {calls}"
+            );
+        }
+        for line in calls.lines() {
+            assert!(line.starts_with("prompt=0 "), "{line}");
         }
     }
 
