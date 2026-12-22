@@ -2077,6 +2077,20 @@ pub struct FrozenInclude {
     pub template: bool,
 }
 
+impl FrozenInclude {
+    /// `include` frozen at `commit`; the Include is not marked as the
+    /// Trigger's or the template's own.
+    pub fn new(include: &encordia_core::includes::Include, commit: String) -> FrozenInclude {
+        FrozenInclude {
+            repository: include.repository.clone(),
+            reference: include.reference.clone(),
+            commit,
+            trigger: false,
+            template: false,
+        }
+    }
+}
+
 /// The Start point a Workflow worktree was created at (milestone 6j, ADR
 /// 0032): its ref as the Start points route names it and the commit that
 /// was checked out.
