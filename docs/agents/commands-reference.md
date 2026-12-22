@@ -676,27 +676,6 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   project and on `resync`/reconnect, a read in flight being neither
   cancelled nor doubled, as `projectKeys.repository`. `serve` also
   runs Workflows (ADR 0008) from those templates, through the routes
-  A step that lists a Shared skill `<alias>/<skill>` (milestone 15a, ticket
-  #655, ADR 0066 and 0067) makes the launch resolve that Include's ref: a
-  branch ref (or a commit missing from the cache) is fetched first, a tag or
-  a SHA already cached is not; a failed fetch answers `409 include <alias>:
-  <git's message>` and creates nothing. The Include commit is frozen with the
-  Workflow (Archive schema v23: nullable text `workflows.includes`, JSON alias
-  → `{repository, ref, commit}`, `NULL` without a Shared skill and for every
-  migrated Workflow; user data `rebuild_derived` never rebuilds). The `# Skill`
-  heading of a Shared skill is the absolute path of its `SKILL.md` in the
-  extraction; Claude Code and Copilot CLI steps get `--add-dir <extraction>`
-  whatever the Permission, OpenCode and oh-my-pi nothing. A Retry, Resume or
-  Takeover reuses the frozen commit (never resolves the ref again) and fetches
-  only when its extraction is missing.
-  An Included template (milestone 15b, ticket #657) is launched by its name:
-  the Include that selects it is resolved as above and frozen with
-  `"template": true` in its `workflows.includes` entry. Its skills are plain
-  names looked up in the Shared repository's extraction only (never in the
-  project), each `# Skill` heading and each script of a skill directory being
-  an absolute path in the extraction; every step of the Workflow gets
-  `--add-dir <extraction>` (Claude Code and Copilot CLI). Retry, Resume and
-  Takeover read the same extraction.
   `POST /api/projects/{id}/workflows` (`{template, name?, inputs?,
   workflow_inputs?, cwd?, new_worktree?: {from}}`, exactly one of `cwd` and
   `new_worktree`: both or neither is `422`, nothing created, as for any
@@ -782,6 +761,27 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `404` as for approve) and
   `POST /api/workflows/{id}/stop` (`204`;
   `409` when the Workflow is already `done`, `failed` or `stopped`; `404`).
+  A step that lists a Shared skill `<alias>/<skill>` (milestone 15a, ticket
+  #655, ADR 0066 and 0067) makes the launch resolve that Include's ref: a
+  branch ref (or a commit missing from the cache) is fetched first, a tag or
+  a SHA already cached is not; a failed fetch answers `409 include <alias>:
+  <git's message>` and creates nothing. The Include commit is frozen with the
+  Workflow (Archive schema v23: nullable text `workflows.includes`, JSON alias
+  → `{repository, ref, commit}`, `NULL` without a Shared skill and for every
+  migrated Workflow; user data `rebuild_derived` never rebuilds). The `# Skill`
+  heading of a Shared skill is the absolute path of its `SKILL.md` in the
+  extraction; Claude Code and Copilot CLI steps get `--add-dir <extraction>`
+  whatever the Permission, OpenCode and oh-my-pi nothing. A Retry, Resume or
+  Takeover reuses the frozen commit (never resolves the ref again) and fetches
+  only when its extraction is missing.
+  An Included template (milestone 15b, ticket #657) is launched by its name:
+  the Include that selects it is resolved as above and frozen with
+  `"template": true` in its `workflows.includes` entry. Its skills are plain
+  names looked up in the Shared repository's extraction only (never in the
+  project), each `# Skill` heading and each script of a skill directory being
+  an absolute path in the extraction; every step of the Workflow gets
+  `--add-dir <extraction>` (Claude Code and Copilot CLI). Retry, Resume and
+  Takeover read the same extraction.
   `POST /api/workflows/{id}/cancel` (milestone 6g, ADR 0021, spec #238,
   tickets #240 and #241: the user cancels a Workflow that is `running`,
   `waiting`, `stopped` or `failed`; `204`; `409` "the workflow is done" for
