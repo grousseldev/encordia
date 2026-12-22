@@ -4302,6 +4302,7 @@ async fn launch_workflow(
         },
         inputs: body.inputs,
         workflow_inputs: body.workflow_inputs,
+        includes: None,
         firing: None,
     };
     match launch::launch_workflow(&state.launch_context(), request).await {
@@ -9791,6 +9792,16 @@ mod tests {
         path: &Path,
         triggers: &[(&str, &str)],
     ) -> (Router, i64, PathBuf) {
+        triggers_project_with_cache(repo, path, triggers, None).await
+    }
+
+    /// [`triggers_project_at`] with the Include cache under `cache`.
+    async fn triggers_project_with_cache(
+        repo: &Path,
+        path: &Path,
+        triggers: &[(&str, &str)],
+        cache: Option<&Path>,
+    ) -> (Router, i64, PathBuf) {
         std::fs::create_dir_all(repo.join(".agents/skills/grilling")).unwrap();
         std::fs::write(repo.join(".agents/skills/grilling/SKILL.md"), "ask\n").unwrap();
         std::fs::create_dir_all(repo.join(".encordia/workflows")).unwrap();
@@ -9816,10 +9827,15 @@ mod tests {
         // one lives as long as the test process.
         let (shutdown_tx, shutdown) = watch::channel(false);
         Box::leak(Box::new(shutdown_tx));
+        let include_cache_root = cache.map_or_else(
+            || state.include_cache_root.clone(),
+            |cache| Arc::new(cache.to_path_buf()),
+        );
         let router = router(AppState {
             terminals,
             workflows,
             shutdown,
+            include_cache_root,
             ..state
         });
         let id = project_id_of(&router, repo.to_str().unwrap()).await;
@@ -10254,6 +10270,182 @@ mod tests {
                 request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
             assert_eq!(restored["state"], "armed", "{what} put back");
         }
+    }
+
+    const SHARED_TEMPLATE: &str = "version: 1\ndescription: Shared update\nsteps:\n  - id: update\n    source: omp\n    model: m1\n    effort: low\n    interactive: false\n    skills: [tidy]\n    prompt: Tidy up.\n";
+    const SHARED_WEEKLY: &str = "version: 1\ndescription: Every week\nwhen:\n  cron: \"0 4 * * 1\"\ntemplate: shared-deps\n";
+    const SHARED_LINT: &str = "version: 1\nwhen:\n  command:\n    run: [scripts/lint.sh]\n    every: 1m\n    on: failure\ntemplate: shared-deps\n";
+    const INCLUDED_ONLY: &str = "version: 1\nincludes:\n  - name: shared\n    repository: URL\n    ref: main\n    templates: [shared-deps]\n    triggers: [weekly, lint]\n";
+
+    /// A project whose `includes.yaml` takes the template `shared-deps` and the
+    /// Triggers `weekly` and `lint` from a Shared repository, fetched once.
+    /// Returns the router, the project id, the root, the repository and its
+    /// first commit.
+    async fn project_with_included_triggers(
+        temp: &tempfile::TempDir,
+        path: &Path,
+        local: &[(&str, &str)],
+    ) -> (
+        Router,
+        i64,
+        PathBuf,
+        crate::include_cache::tests::SharedRepo,
+        String,
+    ) {
+        let shared = shared_repository(&[
+            (".agents/skills/tidy/SKILL.md", "tidy\n"),
+            (".encordia/workflows/shared-deps.yaml", SHARED_TEMPLATE),
+            (".encordia/triggers/weekly.yaml", SHARED_WEEKLY),
+            (".encordia/triggers/lint.yaml", SHARED_LINT),
+            ("scripts/lint.sh", "#!/bin/sh\nexit 0\n"),
+        ]);
+        let first = shared.git(&["rev-parse", "HEAD"]);
+        let repo = std::fs::canonicalize(temp.path()).unwrap().join("repo");
+        std::fs::create_dir_all(repo.join(".encordia")).unwrap();
+        std::fs::write(
+            repo.join(".encordia/includes.yaml"),
+            INCLUDED_ONLY.replace("URL", &shared.url()),
+        )
+        .unwrap();
+        let (router, id, repo) =
+            triggers_project_with_cache(&repo, path, local, Some(&temp.path().join("cache"))).await;
+        let (status, body) = json_request(
+            &router,
+            "POST",
+            &format!("/api/projects/{id}/includes/fetch"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        (router, id, repo, shared, first)
+    }
+
+    fn armed_includes(
+        path: &Path,
+        id: i64,
+        name: &str,
+    ) -> std::collections::BTreeMap<String, crate::archive::FrozenInclude> {
+        let conn = Connection::open(path).unwrap();
+        crate::trigger_store::read_arming(&conn, id, name)
+            .unwrap()
+            .unwrap()
+            .includes
+    }
+
+    #[tokio::test]
+    async fn an_included_trigger_is_armed_with_the_include_commit_and_a_new_commit_changing_a_text_needs_review()
+     {
+        let (temp, path) = temp_archive();
+        let (router, id, repo, shared, first) =
+            project_with_included_triggers(&temp, &path, &[]).await;
+        let (_, detail) = request(&router, &format!("/api/projects/{id}/triggers/weekly")).await;
+        assert_eq!(detail["state"], "unarmed", "{detail}");
+        assert_eq!(detail["errors"], serde_json::json!([]), "{detail}");
+
+        let (status, armed) = arm_at_root(&router, id, "weekly", &repo).await;
+
+        assert_eq!(status, StatusCode::OK, "{armed}");
+        let frozen = &armed_includes(&path, id, "weekly")["shared"];
+        assert_eq!(frozen.commit, first);
+        assert!(frozen.trigger && frozen.template);
+        let armed: Value = serde_json::from_str(&armed).unwrap();
+        let paths: Vec<&str> = armed["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|text| text["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "shared/.encordia/triggers/weekly.yaml",
+                "shared/.encordia/workflows/shared-deps.yaml",
+                "shared/.agents/skills/tidy/SKILL.md",
+            ]
+        );
+
+        // A new commit is seen only after "Fetch includes": no read fetches.
+        let second = shared.commit(".agents/skills/tidy/SKILL.md", "tidy twice\n");
+        assert_eq!(state_of(&router, id, "weekly").await, "armed");
+        let (status, _) = json_request(
+            &router,
+            "POST",
+            &format!("/api/projects/{id}/includes/fetch"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state_of(&router, id, "weekly").await, "needs_review");
+        assert_eq!(armed_includes(&path, id, "weekly")["shared"].commit, first);
+
+        let (status, body) = arm_at_root(&router, id, "weekly", &repo).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(armed_includes(&path, id, "weekly")["shared"].commit, second);
+        assert_eq!(state_of(&router, id, "weekly").await, "armed");
+    }
+
+    #[tokio::test]
+    async fn an_armed_included_trigger_whose_name_is_no_longer_listed_or_whose_include_is_gone_is_removed()
+     {
+        let (temp, path) = temp_archive();
+        let (router, id, repo, shared, _) = project_with_included_triggers(&temp, &path, &[]).await;
+        let includes = repo.join(".encordia/includes.yaml");
+        for name in ["weekly", "lint"] {
+            let (status, body) = arm_at_root(&router, id, name, &repo).await;
+            assert_eq!(status, StatusCode::OK, "{name}: {body}");
+        }
+
+        std::fs::write(
+            &includes,
+            INCLUDED_ONLY
+                .replace("URL", &shared.url())
+                .replace("[weekly, lint]", "[lint]"),
+        )
+        .unwrap();
+        assert_eq!(state_of(&router, id, "weekly").await, "removed");
+        assert_eq!(state_of(&router, id, "lint").await, "armed");
+
+        std::fs::remove_file(&includes).unwrap();
+        assert_eq!(state_of(&router, id, "lint").await, "removed");
+    }
+
+    #[tokio::test]
+    async fn an_included_command_trigger_freezes_its_script_and_a_local_trigger_of_an_included_template_freezes_the_commit()
+     {
+        let (temp, path) = temp_archive();
+        let local = "version: 1\nwhen:\n  cron: \"0 3 * * *\"\ntemplate: shared-deps\n";
+        let (router, id, repo, shared, first) =
+            project_with_included_triggers(&temp, &path, &[("mine.yaml", local)]).await;
+
+        let (status, lint) = arm_at_root(&router, id, "lint", &repo).await;
+        let (status_mine, mine) = arm_at_root(&router, id, "mine", &repo).await;
+
+        assert_eq!(status, StatusCode::OK, "{lint}");
+        assert_eq!(status_mine, StatusCode::OK, "{mine}");
+        let lint: Value = serde_json::from_str(&lint).unwrap();
+        assert!(
+            lint["texts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|text| text["path"] == "shared/scripts/lint.sh"),
+            "{lint}"
+        );
+        let frozen = &armed_includes(&path, id, "mine")["shared"];
+        assert_eq!(frozen.commit, first);
+        assert!(!frozen.trigger && frozen.template);
+
+        shared.commit("scripts/lint.sh", "#!/bin/sh\nexit 1\n");
+        shared.commit(".agents/skills/tidy/SKILL.md", "tidy twice\n");
+        json_request(
+            &router,
+            "POST",
+            &format!("/api/projects/{id}/includes/fetch"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(state_of(&router, id, "lint").await, "needs_review");
+        assert_eq!(state_of(&router, id, "mine").await, "needs_review");
     }
 
     #[tokio::test]

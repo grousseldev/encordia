@@ -455,7 +455,10 @@ impl Manager {
                     let Some(root) = archive::project_root(&conn, arming.project_id)? else {
                         continue;
                     };
-                    unread.insert(template::read_triggers(Path::new(&root))?)
+                    unread.insert(template::read_triggers(
+                        Path::new(&root),
+                        &self.launch.include_cache,
+                    )?)
                 }
             };
             let Some(file) = project_files.iter().find(|file| file.name == arming.name) else {
@@ -556,7 +559,7 @@ impl Manager {
             let paused = trigger_store::read_pause(&conn)?.paused;
             let root = archive::project_root(&conn, project_id)?;
             let files = match &root {
-                Some(root) => template::read_triggers(Path::new(root))?,
+                Some(root) => template::read_triggers(Path::new(root), &self.launch.include_cache)?,
                 None => Vec::new(),
             };
             Ok((arming, files, paused, root))
@@ -615,7 +618,7 @@ impl Manager {
         let Some(root) = archive::project_root(&conn, change.project_id)? else {
             return Ok(());
         };
-        let files = template::read_triggers(Path::new(&root))?;
+        let files = template::read_triggers(Path::new(&root), &self.launch.include_cache)?;
         let paused = trigger_store::read_pause(&conn)?.paused;
         for arming in &armings {
             let checked = self.check(
@@ -861,7 +864,7 @@ impl Manager {
         let Some(root) = archive::project_root(&conn, project_id)? else {
             return Ok(());
         };
-        let files = template::read_triggers(Path::new(&root))?;
+        let files = template::read_triggers(Path::new(&root), &self.launch.include_cache)?;
         let paused = trigger_store::read_pause(&conn)?.paused;
         self.check(&conn, &arming, &files, Sensed::Workflow(None), paused)
             .map(|_| ())
@@ -929,7 +932,10 @@ impl Manager {
                     let Some(root) = archive::project_root(&conn, arming.project_id)? else {
                         continue;
                     };
-                    unread.insert(template::read_triggers(Path::new(&root))?)
+                    unread.insert(template::read_triggers(
+                        Path::new(&root),
+                        &self.launch.include_cache,
+                    )?)
                 }
             };
             let Some(file) = project_files.iter().find(|file| file.name == arming.name) else {
@@ -1020,7 +1026,7 @@ impl Manager {
         match &trigger.when {
             When::Command { run, timeout, .. } => {
                 let spec = CommandSpec {
-                    run: run.clone(),
+                    run: self.shared_run(arming, run),
                     root: PathBuf::from(root),
                     timeout: *timeout,
                     path_var: self.path_var.clone(),
@@ -1031,12 +1037,13 @@ impl Manager {
                 });
             }
             When::Agent { source, .. } => {
-                let spec = self.agent_spec(
+                let mut spec = self.agent_spec(
                     trigger,
                     *source,
                     PathBuf::from(root),
                     (arming.project_id, arming.name.clone()),
                 );
+                spec.skills_root = self.armed_extraction(arming);
                 thread::spawn(move || {
                     end(CheckOutput::Agent(agent_check::run(&spec, &cancel)));
                 });
@@ -1073,7 +1080,36 @@ impl Manager {
             writer: self.writer.clone(),
             index_delay: config.index_delay,
             kill_grace: config.kill_grace,
+            skills_root: None,
         }
+    }
+
+    /// The extraction, at the armed commit, of the Include an Included
+    /// trigger comes from; `None` for any other trigger. Read from the
+    /// Include cache only: a check never fetches (ADR 0068).
+    fn armed_extraction(&self, arming: &StoredArming) -> Option<PathBuf> {
+        arming
+            .includes
+            .values()
+            .find(|include| include.trigger)
+            .map(|include| {
+                self.launch
+                    .include_cache
+                    .extraction(&include.repository, &include.commit)
+            })
+    }
+
+    /// The `run` of a command trigger as a check runs it: the program of an
+    /// Included trigger that holds a `/` resolves in the extraction at the
+    /// armed commit, while the process runs at the project root.
+    fn shared_run(&self, arming: &StoredArming, run: &[String]) -> Vec<String> {
+        let mut run = run.to_vec();
+        if let (Some(extraction), Some(program)) = (self.armed_extraction(arming), run.first_mut())
+            && program.contains('/')
+        {
+            *program = extraction.join(&*program).to_string_lossy().into_owned();
+        }
+        run
     }
 
     /// A command or agent check ended. Nothing is recorded when its Arming
@@ -1126,7 +1162,7 @@ impl Manager {
         let Some(root) = archive::project_root(&conn, done.project_id)? else {
             return Ok(None);
         };
-        let files = template::read_triggers(Path::new(&root))?;
+        let files = template::read_triggers(Path::new(&root), &self.launch.include_cache)?;
         let paused = trigger_store::read_pause(&conn)?.paused;
         let Some(file) = files.iter().find(|file| file.name == arming.name) else {
             return Ok(None);
@@ -1379,6 +1415,7 @@ impl Manager {
         let request = LaunchRequest {
             project_id: arming.project_id,
             template: trigger.template.clone(),
+            includes: (!arming.includes.is_empty()).then(|| arming.includes.clone()),
             name: Some(name),
             place,
             inputs: BTreeMap::new(),

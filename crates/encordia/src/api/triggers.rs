@@ -669,12 +669,13 @@ async fn read_view(state: &AppState, project_segment: &str) -> Result<View, Box<
         return Err(not_found("unknown project"));
     };
     let db_path = Arc::clone(&state.db_path);
+    let cache = state.launch_context().include_cache;
     let read = run_blocking(move || {
         let conn = archive::open_read_only(&db_path)?;
         let Some(root) = archive::project_root(&conn, project_id)? else {
             return Ok(None);
         };
-        let files = template::read_triggers(&PathBuf::from(&root))?;
+        let files = template::read_triggers(&PathBuf::from(&root), &cache)?;
         let armings = trigger_store::read_armings(&conn, project_id)?;
         let paused = trigger_store::read_pause(&conn)?.paused;
         let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
@@ -886,7 +887,7 @@ async fn arm(
             "the valid trigger {name:?} names no kind"
         ))));
     };
-    check_place_fits_template(&view, file.template.as_deref(), &body.place).await?;
+    check_place_fits_template(state, &view, file.template.as_deref(), &body.place).await?;
     match &body.place {
         ArmedPlace::StartRef => {}
         ArmedPlace::Cwd(cwd) => check_cwd(state, view.project_id, cwd).await?,
@@ -910,6 +911,7 @@ async fn arm(
         kind: kind.name().to_string(),
         place: body.place,
         baseline_pending,
+        includes: file.includes.clone(),
         texts: file.texts.clone(),
     };
     let project_id = view.project_id;
@@ -931,13 +933,15 @@ async fn arm(
 /// `422` unless the place fits the template: no place for a template with a
 /// Start ref (`start_from`), one for any other.
 async fn check_place_fits_template(
+    state: &AppState,
     view: &View,
     template_name: Option<&str>,
     place: &ArmedPlace,
 ) -> Result<(), Box<Response>> {
     let (root, name) = (PathBuf::from(&view.root), template_name.map(str::to_string));
+    let cache = state.launch_context().include_cache;
     let start_from = run_blocking(move || {
-        let reports = template::read_templates(&root)?;
+        let reports = template::read_templates_with_includes(&root, &cache)?;
         Ok(reports
             .into_iter()
             .find(|report| Some(&report.name) == name.as_ref())

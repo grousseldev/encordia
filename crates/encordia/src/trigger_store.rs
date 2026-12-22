@@ -16,7 +16,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use encordia_core::trigger::CheckResult;
 
-use crate::archive::parse_utc;
+use crate::archive::{FrozenInclude, parse_utc};
 
 /// One of the texts an Arming accepted: its role (`trigger`, `template`,
 /// `skill`, `script`), its path and the text itself.
@@ -76,6 +76,9 @@ pub struct NewArming {
     pub place: ArmedPlace,
     /// Whether the Baseline check is still to run.
     pub baseline_pending: bool,
+    /// The Include commit the Arming freezes, by alias (ADR 0068): empty for
+    /// a trigger that uses no Include.
+    pub includes: BTreeMap<String, FrozenInclude>,
     pub texts: Vec<ArmingText>,
 }
 
@@ -102,6 +105,8 @@ pub struct StoredArming {
     pub check_in_progress: bool,
     /// The latest finished check of this Arming.
     pub last_check: Option<LastCheck>,
+    /// The Include commit frozen at Arming, by alias; empty when none.
+    pub includes: BTreeMap<String, FrozenInclude>,
     pub texts: Vec<ArmingText>,
 }
 
@@ -294,6 +299,11 @@ fn read_date(text: &str) -> Result<DateTime<Utc>> {
 /// flag and the Last check with the check in progress are reset.
 pub fn arm(conn: &mut Connection, arming: &NewArming, at: DateTime<Utc>) -> Result<()> {
     let tx = conn.transaction().context("starting the Arming")?;
+    let includes = if arming.includes.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&arming.includes).context("encoding the armed includes")?)
+    };
     let (cwd, from) = match &arming.place {
         ArmedPlace::Cwd(cwd) => (Some(cwd), None),
         ArmedPlace::NewWorktree { from } => (None, Some(from)),
@@ -301,10 +311,10 @@ pub fn arm(conn: &mut Connection, arming: &NewArming, at: DateTime<Utc>) -> Resu
     };
     tx.execute(
         "INSERT INTO trigger_armings
-            (project_id, name, kind, armed_at, place_cwd, place_from, baseline_pending)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            (project_id, name, kind, armed_at, place_cwd, place_from, baseline_pending, includes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT (project_id, name) DO UPDATE SET
-            kind = ?3, armed_at = ?4, place_cwd = ?5, place_from = ?6, baseline_pending = ?7,
+            kind = ?3, armed_at = ?4, place_cwd = ?5, place_from = ?6, baseline_pending = ?7, includes = ?8,
             edge_result = NULL, last_refusal = NULL, removed = 0,
             check_started_at = NULL, check_in_progress = NULL, last_check_started_at = NULL,
             last_check_ended_at = NULL, last_check_outcome = NULL, last_check_found = NULL,
@@ -317,7 +327,8 @@ pub fn arm(conn: &mut Connection, arming: &NewArming, at: DateTime<Utc>) -> Resu
             stamp(at),
             cwd,
             from,
-            arming.baseline_pending
+            arming.baseline_pending,
+            includes
         ],
     )
     .context("recording the Arming")?;
@@ -411,6 +422,11 @@ fn arming_from_row(row: &Row) -> Result<StoredArming> {
             .get::<_, Option<bool>>("check_in_progress")?
             .unwrap_or(false),
         last_check: last_check_from_row(row)?,
+        includes: match row.get::<_, Option<String>>("includes")? {
+            Some(text) => serde_json::from_str(&text)
+                .with_context(|| format!("an Arming has the includes {text:?}"))?,
+            None => BTreeMap::new(),
+        },
         texts: Vec::new(),
     })
 }

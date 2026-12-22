@@ -229,7 +229,7 @@ pub struct WorkflowChange {
 
 /// A Workflow to record and run: `workflow.cwd` is where its steps run,
 /// `skill_paths` the paths of each step's skills, by step id, resolved at
-/// launch from the project's root ([`step_skill_paths`]).
+/// launch from the project's root ([`step_skill_paths_with`]).
 pub struct LaunchWorkflow {
     pub workflow: NewWorkflow,
     pub skill_paths: HashMap<String, Vec<String>>,
@@ -4888,18 +4888,10 @@ pub fn shared_aliases(steps: &[Step]) -> BTreeSet<String> {
         .collect()
 }
 
-/// The paths of the skills of every step, by step id: see [`skill_paths`].
+/// The paths of the skills of every step, by step id (see [`skill_paths`]),
+/// with the extractions of the Includes whose Shared skills the steps use.
 /// `Err` names the step and the first of its skills that is in no skills
 /// directory.
-pub fn step_skill_paths(
-    project_root: &Path,
-    steps: &[Step],
-) -> std::result::Result<HashMap<String, Vec<String>>, String> {
-    step_skill_paths_with(project_root, steps, &SharedExtractions::new())
-}
-
-/// [`step_skill_paths`] with the extractions of the Includes whose Shared
-/// skills the steps use.
 pub fn step_skill_paths_with(
     project_root: &Path,
     steps: &[Step],

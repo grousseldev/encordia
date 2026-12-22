@@ -15,6 +15,7 @@
 //! command. A non-zero exit, no Marked reply, no block or several blocks are
 //! Trigger check failures.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -57,6 +58,9 @@ pub struct AgentSpec {
     pub index_delay: Duration,
     /// How long a process group has to end on `SIGTERM` before `SIGKILL`.
     pub kill_grace: Duration,
+    /// The extraction whose skills the trigger reads, for an Included
+    /// trigger (ADR 0068): `None` reads those of the project.
+    pub skills_root: Option<PathBuf>,
 }
 
 /// One start of the Source's process.
@@ -97,7 +101,14 @@ pub fn run(spec: &AgentSpec, cancelled: &AtomicBool) -> Result<StructuredOutput,
             workflows::source_name(step.source)
         ));
     }
-    let skill_paths = workflows::skill_paths(&spec.root, &step.skills)?;
+    let skill_paths = match &spec.skills_root {
+        Some(extraction) => workflows::skill_paths_with(
+            &spec.root,
+            &step.skills,
+            &BTreeMap::from([(workflows::OWN_SKILLS.to_string(), extraction.clone())]),
+        )?,
+        None => workflows::skill_paths(&spec.root, &step.skills)?,
+    };
     let prompt = spec
         .trigger
         .agent_prompt(&skill_paths)

@@ -46,6 +46,10 @@ pub struct LaunchRequest {
     /// The text of each Workflow input the template declares, by input id
     /// (milestone 6i, ADR 0031).
     pub workflow_inputs: BTreeMap<String, String>,
+    /// The Include commits to freeze, by alias: an Arming's (ADR 0068), so
+    /// that nothing is resolved and nothing fetched. `None` resolves the Includes
+    /// the template uses at launch (ADR 0066).
+    pub includes: Option<BTreeMap<String, archive::FrozenInclude>>,
     /// The Firing of the Trigger this launch is for, written with the
     /// Workflow; `None` for the Run box.
     pub firing: Option<NewFiring>,
@@ -234,13 +238,17 @@ pub async fn launch_workflow(
     };
     // The Include commits the Workflow freezes: resolved (and fetched for a
     // branch ref) before the template is checked against the cache.
-    let includes = {
-        let root = PathBuf::from(&project_root);
-        let template = request.template.clone();
-        let cache = context.include_cache.clone();
-        blocking(move || Ok(template::freeze_includes(&root, &template, &cache))).await?
-    }
-    .map_err(LaunchRefusal::FetchFailed)?;
+    let includes = match request.includes.clone() {
+        Some(armed) => armed,
+        None => {
+            let root = PathBuf::from(&project_root);
+            let template = request.template.clone();
+            let cache = context.include_cache.clone();
+            blocking(move || Ok(template::freeze_includes(&root, &template, &cache)))
+                .await?
+                .map_err(LaunchRefusal::FetchFailed)?
+        }
+    };
     let reports = {
         let root = PathBuf::from(&project_root);
         let cache = context.include_cache.clone();
