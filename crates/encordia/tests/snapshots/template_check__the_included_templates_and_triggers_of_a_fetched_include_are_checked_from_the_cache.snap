@@ -1,0 +1,12 @@
+---
+source: crates/encordia/tests/template_check.rs
+expression: stdout(&output)
+---
+local (./.encordia/workflows/local.yaml)
+  ok (1 step)
+1 template(s) checked, 0 invalid
+trigger weekly:
+  ok (cron, launches feature-spec)
+1 trigger(s) checked, 0 invalid
+includes (./.encordia/includes.yaml)
+  ok (1 include)

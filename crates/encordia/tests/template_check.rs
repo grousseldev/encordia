@@ -677,3 +677,251 @@ fn the_templates_of_an_include_not_fetched_are_reported_as_not_fetched() {
     insta::assert_snapshot!(stdout(&output));
     assert!(output.status.success(), "{}", stderr(&output));
 }
+
+/// A Shared repository as a temporary git repository reached over `file://`,
+/// and a project whose Include cache is filled the way `Fetch includes` fills
+/// it (a bare clone and the extraction of the commit), under a home of its
+/// own: `template check` reads the cache only (ADR 0066).
+struct SharedProject {
+    temp: tempfile::TempDir,
+}
+
+impl SharedProject {
+    /// A project holding `includes` as `.encordia/includes.yaml` (`URL` is
+    /// replaced by the Shared repository's) and the `local` files, whose
+    /// Shared repository holds `shared` and is cached when `fetched`.
+    fn new(includes: &str, local: &[(&str, &str)], shared: &[(&str, &str)], fetched: bool) -> Self {
+        let project = SharedProject {
+            temp: tempfile::tempdir().unwrap(),
+        };
+        let repository = project.temp.path().join("shared");
+        fs::create_dir_all(&repository).unwrap();
+        git(&repository, &["init", "--quiet", "--initial-branch=main"]);
+        for (path, text) in shared {
+            let file = repository.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        git(&repository, &["add", "."]);
+        git(&repository, &["commit", "--quiet", "-m", "shared"]);
+        let url = format!("file://{}", repository.display());
+
+        let root = project.root();
+        fs::create_dir_all(root.join(".encordia")).unwrap();
+        fs::write(
+            root.join(".encordia/includes.yaml"),
+            includes.replace("URL", &url),
+        )
+        .unwrap();
+        for (path, text) in local {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        if fetched {
+            project.fill_cache(&repository, &url);
+        }
+        project
+    }
+
+    fn root(&self) -> PathBuf {
+        self.temp.path().join("project")
+    }
+
+    fn home(&self) -> PathBuf {
+        self.temp.path().join("home")
+    }
+
+    /// `<data dir>/encordia/includes`, where the binary looks for the cache.
+    fn cache_root(&self) -> PathBuf {
+        if cfg!(target_os = "macos") {
+            self.home()
+                .join("Library/Application Support/encordia/includes")
+        } else {
+            self.home().join("data/encordia/includes")
+        }
+    }
+
+    /// The layout of the Include cache: `<hash of the URL>/repo.git`, a bare
+    /// clone, and `<hash>/extractions/<commit>`, the tree of the commit.
+    fn fill_cache(&self, repository: &Path, url: &str) {
+        let entry = self.cache_root().join(url_hash(url));
+        fs::create_dir_all(&entry).unwrap();
+        let bare = entry.join("repo.git");
+        git(
+            &entry,
+            &["clone", "--quiet", "--bare", url, bare.to_str().unwrap()],
+        );
+        let commit = git(repository, &["rev-parse", "HEAD"]);
+        let extraction = entry.join("extractions").join(&commit);
+        fs::create_dir_all(&extraction).unwrap();
+        let tar = entry.join("tree.tar");
+        git(
+            &bare,
+            &[
+                "archive",
+                "--format=tar",
+                &format!("--output={}", tar.display()),
+                &commit,
+            ],
+        );
+        let status = Command::new("tar")
+            .args([
+                "-xf",
+                tar.to_str().unwrap(),
+                "-C",
+                extraction.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::remove_file(tar).unwrap();
+    }
+
+    /// `encordia template check --project .` at the project's root.
+    fn check(&self) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_encordia"))
+            .args(["template", "check", "--project", "."])
+            .current_dir(self.root())
+            .env("HOME", self.home())
+            .env("XDG_DATA_HOME", self.home().join("data"))
+            .output()
+            .unwrap()
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// The name of a Shared repository's directory in the Include cache: the
+/// FNV-1a 64 of its URL as written (`include_cache::url_hash`).
+fn url_hash(url: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in url.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+const TEAM_INCLUDE: &str =
+    "version: 1\nincludes:\n  - name: team\n    repository: URL\n    ref: main\n";
+const TEAM_SKILL: (&str, &str) = (".agents/skills/tdd/SKILL.md", "# tdd\n");
+
+/// A local template whose only step lists `skills`.
+fn template_with_skills(skills: &str) -> String {
+    format!(
+        "version: 1\nsteps:\n  - id: only\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Do it\n    skills: [{skills}]\n"
+    )
+}
+
+#[test]
+fn a_local_template_with_a_shared_skill_of_a_fetched_include_checks_ok() {
+    let project = SharedProject::new(
+        TEAM_INCLUDE,
+        &[(
+            ".encordia/workflows/local.yaml",
+            &template_with_skills("team/tdd"),
+        )],
+        &[TEAM_SKILL],
+        true,
+    );
+
+    let output = project.check();
+
+    insta::assert_snapshot!(stdout(&output));
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn a_shared_skill_of_an_unknown_alias_is_reported_and_fails() {
+    let project = SharedProject::new(
+        TEAM_INCLUDE,
+        &[(
+            ".encordia/workflows/local.yaml",
+            &template_with_skills("other/tdd"),
+        )],
+        &[TEAM_SKILL],
+        true,
+    );
+
+    let output = project.check();
+
+    insta::assert_snapshot!(stdout(&output));
+    assert!(!output.status.success());
+}
+
+#[test]
+fn an_unknown_shared_skill_of_a_fetched_include_is_reported_and_fails() {
+    let project = SharedProject::new(
+        TEAM_INCLUDE,
+        &[(
+            ".encordia/workflows/local.yaml",
+            &template_with_skills("team/nope"),
+        )],
+        &[TEAM_SKILL],
+        true,
+    );
+
+    let output = project.check();
+
+    insta::assert_snapshot!(stdout(&output));
+    assert!(!output.status.success());
+}
+
+const SHARED_TEMPLATE: (&str, &str) = (
+    ".encordia/workflows/feature-spec.yaml",
+    "version: 1\nsteps:\n  - id: only\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Do it\n    skills: [tdd]\n",
+);
+const SHARED_TRIGGER: (&str, &str) = (
+    ".encordia/triggers/weekly.yaml",
+    "version: 1\nwhen:\n  cron: \"0 4 * * 1\"\ntemplate: feature-spec\n",
+);
+
+#[test]
+fn the_included_templates_and_triggers_of_a_fetched_include_are_checked_from_the_cache() {
+    let project = SharedProject::new(
+        "version: 1\nincludes:\n  - name: team\n    repository: URL\n    ref: main\n    templates: [feature-spec]\n    triggers: [weekly]\n",
+        &[(
+            ".encordia/workflows/local.yaml",
+            &template_with_skills("team/tdd"),
+        )],
+        &[TEAM_SKILL, SHARED_TEMPLATE, SHARED_TRIGGER],
+        true,
+    );
+
+    let output = project.check();
+
+    insta::assert_snapshot!(stdout(&output));
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn a_selected_name_missing_from_the_shared_repository_is_reported_at_its_line_and_fails() {
+    let project = SharedProject::new(
+        "version: 1\nincludes:\n  - name: team\n    repository: URL\n    ref: main\n    templates: [feature-spec, renamed]\n    triggers: [weekly, gone]\n",
+        &[],
+        &[TEAM_SKILL, SHARED_TEMPLATE, SHARED_TRIGGER],
+        true,
+    );
+
+    let output = project.check();
+
+    insta::assert_snapshot!(stdout(&output));
+    assert!(!output.status.success());
+}
