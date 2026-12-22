@@ -184,7 +184,7 @@ pub enum WriterRequest {
     /// Occurrences it drops, and linked from the Workflow
     /// ([`archive::create_triggered_workflow`]).
     CreateWorkflow {
-        workflow: archive::NewWorkflow,
+        workflow: Box<archive::NewWorkflow>,
         firing: Option<trigger_store::NewFiring>,
         reply: Sender<Result<i64>>,
     },
@@ -1538,6 +1538,7 @@ mod tests {
 
     fn new_workflow(project_id: i64) -> archive::NewWorkflow {
         archive::NewWorkflow {
+            includes: Default::default(),
             project_id,
             template_name: "impl".to_string(),
             template_text: "version: 1\n".to_string(),
@@ -1561,7 +1562,7 @@ mod tests {
         let (reply, answer) = std::sync::mpsc::channel();
         request_tx
             .send(WriterRequest::CreateWorkflow {
-                workflow,
+                workflow: Box::new(workflow),
                 firing,
                 reply,
             })

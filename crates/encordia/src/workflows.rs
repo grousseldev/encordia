@@ -78,7 +78,7 @@
 
 pub(crate) mod args;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -102,11 +102,12 @@ use tokio::sync::{broadcast, oneshot};
 
 use crate::Source;
 use crate::archive::{
-    self, DiffUpdate, FrozenDiff, ItemConflict, ItemMerge, ItemUpdate, ItemWorktree, ItemsToFreeze,
-    NewWorkflow, ResumeUpdate, ResumedUnit, SessionReadOutcome, StepUpdate, StoredWorkflow,
-    StoredWorkflowStep,
+    self, DiffUpdate, FrozenDiff, FrozenInclude, ItemConflict, ItemMerge, ItemUpdate, ItemWorktree,
+    ItemsToFreeze, NewWorkflow, ResumeUpdate, ResumedUnit, SessionReadOutcome, StepUpdate,
+    StoredWorkflow, StoredWorkflowStep,
 };
 use crate::git::{Git, Merge};
+use crate::include_cache::IncludeCache;
 use crate::project;
 use crate::template::SKILLS_DIRS;
 use crate::terminal::{
@@ -172,6 +173,10 @@ pub struct WorkflowConfig {
     /// How many items of parallel steps may be `running` or waiting for the
     /// user at once, all Workflows together (`serve --max-parallel-items`).
     pub max_parallel_items: usize,
+    /// `<data dir>/encordia/includes` in `serve`: the Include cache, where a
+    /// Relance or a Reprise reads the extraction of a frozen Include commit
+    /// (ADR 0066).
+    pub include_cache_root: PathBuf,
 }
 
 impl WorkflowConfig {
@@ -186,8 +191,9 @@ impl WorkflowConfig {
             index_delay: INDEX_DELAY,
             kill_grace: KILL_GRACE,
             git: Git::new(std::env::var_os("PATH")),
-            worktree_root,
             max_parallel_items: DEFAULT_MAX_PARALLEL_ITEMS,
+            include_cache_root: worktree_root.with_file_name("includes"),
+            worktree_root,
         }
     }
 }
@@ -208,6 +214,7 @@ impl WorkflowConfig {
             git: Git::new(None),
             worktree_root: PathBuf::from("/nonexistent/worktrees"),
             max_parallel_items: DEFAULT_MAX_PARALLEL_ITEMS,
+            include_cache_root: PathBuf::from("/nonexistent/includes"),
         }
     }
 }
@@ -920,6 +927,8 @@ struct ActiveWorkflow {
     name: String,
     /// The paths of each step's skills, resolved at launch, by step id.
     skill_paths: HashMap<String, Vec<String>>,
+    /// The Include commits frozen with the Workflow, by alias.
+    includes: BTreeMap<String, FrozenInclude>,
     /// The text the user gave each step that declares an `input`, frozen
     /// with the Workflow, by step id.
     inputs: HashMap<String, String>,
@@ -1617,8 +1626,9 @@ impl Manager {
             .filter_map(|step| Some((step.step_id.clone(), step.input.clone()?)))
             .collect();
         let workflow_inputs = launch.workflow.workflow_inputs.clone();
+        let includes = launch.workflow.includes.clone();
         let workflow_id = ask_writer(&self.writer, |reply| WriterRequest::CreateWorkflow {
-            workflow: launch.workflow,
+            workflow: Box::new(launch.workflow),
             firing: launch.firing,
             reply,
         })?;
@@ -1629,6 +1639,7 @@ impl Manager {
                 project_id,
                 name,
                 skill_paths: launch.skill_paths,
+                includes,
                 inputs,
                 workflow_inputs,
                 cwd,
@@ -2271,6 +2282,51 @@ impl Manager {
         Ok(())
     }
 
+    /// The extraction of each Include `steps` use a Shared skill of, at the
+    /// Include commit frozen with the Workflow. The ref is never resolved
+    /// again; the cache fetches only when an extraction is missing (ADR
+    /// 0066). `Err` is why one cannot be had.
+    fn shared_extractions(
+        &self,
+        includes: &BTreeMap<String, FrozenInclude>,
+        steps: &[Step],
+    ) -> std::result::Result<SharedExtractions, String> {
+        let cache = self.include_cache();
+        shared_aliases(steps)
+            .into_iter()
+            .map(|alias| {
+                let frozen = includes
+                    .get(&alias)
+                    .ok_or_else(|| format!("include {alias} is not frozen with the workflow"))?;
+                cache
+                    .ensure_commit(&frozen.repository, &frozen.commit)
+                    .map_err(|err| format!("include {alias}: {err}"))?;
+                Ok((alias, cache.extraction(&frozen.repository, &frozen.commit)))
+            })
+            .collect()
+    }
+
+    fn include_cache(&self) -> IncludeCache {
+        IncludeCache::new(
+            self.config.include_cache_root.clone(),
+            self.config.git.clone(),
+        )
+    }
+
+    /// The extractions a step gets as `--add-dir` (Claude Code and Copilot
+    /// CLI): those of the Includes its Shared skills come from.
+    fn step_add_dirs(&self, workflow_id: i64, step: &Step) -> Vec<PathBuf> {
+        let Some(active) = self.active.get(&workflow_id) else {
+            return Vec::new();
+        };
+        let cache = self.include_cache();
+        shared_aliases(std::slice::from_ref(step))
+            .iter()
+            .filter_map(|alias| active.includes.get(alias))
+            .map(|frozen| cache.extraction(&frozen.repository, &frozen.commit))
+            .collect()
+    }
+
     /// What a new session of a step or item starts with: its step, the
     /// directory it runs in and its prompt ([`execution::build_prompt`]),
     /// with the text of each skill read from the project's root now (an
@@ -2380,6 +2436,7 @@ impl Manager {
             },
             step: step.clone(),
             prompt,
+            add_dirs: self.step_add_dirs(workflow_id, step),
         };
         let terminal_id = self
             .terminals
@@ -2693,6 +2750,14 @@ impl Manager {
                 };
                 (chosen, launch)
             }
+        };
+        let add_dirs = self.step_add_dirs(workflow_id, step);
+        let launch = Launch {
+            args: args::with_add_dirs(step.source, launch.args, &add_dirs),
+            fallback_args: launch
+                .fallback_args
+                .map(|fallback| args::with_add_dirs(step.source, fallback, &add_dirs)),
+            ..launch
         };
         let process = self.start_process(workflow_id, unit, launch)?;
         Ok((session_id, process))
@@ -3353,6 +3418,7 @@ impl Manager {
         session_id: String,
     ) -> std::result::Result<Resumed, LaunchError> {
         let recorded = self.turn_fact_count(step.source, &session_id);
+        let add_dirs = self.step_add_dirs(workflow_id, &step);
         let active = &self.active[&workflow_id];
         let request = ResumeRequest {
             project_id: active.project_id,
@@ -3369,6 +3435,7 @@ impl Manager {
                     item_id: unit.item_id.clone(),
                 },
                 step,
+                add_dirs,
             }),
         };
         let resumed = self.terminals.resume_blocking(request)?;
@@ -3529,7 +3596,11 @@ impl Manager {
             Ok(None) => return RetryOutcome::Refused("unknown project".to_string()),
             Err(err) => return RetryOutcome::Failed(format!("{err:#}")),
         };
-        let paths = match checked_step_skill_paths(Path::new(&root), &to_start) {
+        let shared = match self.shared_extractions(&active.includes, &to_start) {
+            Ok(shared) => shared,
+            Err(message) => return RetryOutcome::CannotStart(message),
+        };
+        let paths = match checked_step_skill_paths(Path::new(&root), &to_start, &shared) {
             Ok(paths) => paths,
             Err(message) => return RetryOutcome::CannotStart(message),
         };
@@ -3619,7 +3690,11 @@ impl Manager {
             Ok(None) => return ResumeOutcome::Refused("unknown project".to_string()),
             Err(err) => return failed(err),
         };
-        active.skill_paths = match checked_step_skill_paths(Path::new(&root), &to_run) {
+        let shared = match self.shared_extractions(&active.includes, &to_run) {
+            Ok(shared) => shared,
+            Err(message) => return ResumeOutcome::CannotStart(message),
+        };
+        active.skill_paths = match checked_step_skill_paths(Path::new(&root), &to_run, &shared) {
             Ok(paths) => paths,
             Err(message) => return ResumeOutcome::CannotStart(message),
         };
@@ -3965,6 +4040,7 @@ impl Manager {
             project_id: stored.project_id,
             name: stored.name.clone(),
             skill_paths: HashMap::new(),
+            includes: stored.includes.clone(),
             workflow_inputs: stored.workflow_inputs.clone(),
             inputs: view
                 .steps
@@ -4120,7 +4196,10 @@ impl Manager {
                         })
                         .map(|(step, _)| step.clone())
                         .collect();
-                    checked_step_skill_paths(Path::new(&root), &to_start)
+                    self.shared_extractions(&active.includes, &to_start)
+                        .and_then(|shared| {
+                            checked_step_skill_paths(Path::new(&root), &to_start, &shared)
+                        })
                 }
                 Ok(None) => return TakeoverOutcome::Refused("unknown project".to_string()),
                 Err(outcome) => return outcome,
@@ -4780,6 +4859,20 @@ impl ReadFailure {
     }
 }
 
+/// The read-only extraction of each Include a step names a Shared skill of,
+/// by alias (ADR 0067).
+pub type SharedExtractions = BTreeMap<String, PathBuf>;
+
+/// The alias of each Shared skill (`<alias>/<skill>`) the steps use.
+pub fn shared_aliases(steps: &[Step]) -> BTreeSet<String> {
+    steps
+        .iter()
+        .flat_map(|step| &step.skills)
+        .filter_map(|skill| skill.split_once('/'))
+        .map(|(alias, _)| alias.to_string())
+        .collect()
+}
+
 /// The paths of the skills of every step, by step id: see [`skill_paths`].
 /// `Err` names the step and the first of its skills that is in no skills
 /// directory.
@@ -4787,24 +4880,35 @@ pub fn step_skill_paths(
     project_root: &Path,
     steps: &[Step],
 ) -> std::result::Result<HashMap<String, Vec<String>>, String> {
+    step_skill_paths_with(project_root, steps, &SharedExtractions::new())
+}
+
+/// [`step_skill_paths`] with the extractions of the Includes whose Shared
+/// skills the steps use.
+pub fn step_skill_paths_with(
+    project_root: &Path,
+    steps: &[Step],
+    shared: &SharedExtractions,
+) -> std::result::Result<HashMap<String, Vec<String>>, String> {
     steps
         .iter()
         .map(|step| {
-            skill_paths(project_root, &step.skills)
+            skill_paths_with(project_root, &step.skills, shared)
                 .map(|paths| (step.id.clone(), paths))
                 .map_err(|reason| format!("step {}: {reason}", step.id))
         })
         .collect()
 }
 
-/// [`step_skill_paths`] for a request that starts steps (launch, Retry,
+/// [`step_skill_paths_with`] for a request that starts steps (launch, Retry,
 /// Resume, Takeover): the `SKILL.md` of each skill is also read, so that a
 /// file that cannot be read as UTF-8 text is refused before anything starts.
 pub fn checked_step_skill_paths(
     project_root: &Path,
     steps: &[Step],
+    shared: &SharedExtractions,
 ) -> std::result::Result<HashMap<String, Vec<String>>, String> {
-    let paths = step_skill_paths(project_root, steps)?;
+    let paths = step_skill_paths_with(project_root, steps, shared)?;
     for step in steps {
         read_skills(project_root, &paths[&step.id])
             .map_err(|reason| format!("step {}: {reason}", step.id))?;
@@ -4848,9 +4952,36 @@ pub(crate) fn skill_paths(
     project_root: &Path,
     skills: &[String],
 ) -> std::result::Result<Vec<String>, String> {
+    skill_paths_with(project_root, skills, &SharedExtractions::new())
+}
+
+/// [`skill_paths`] where a Shared skill `<alias>/<skill>` is looked up in the
+/// extraction of its Include and gets the absolute path of its `SKILL.md`,
+/// so that the agent can read the skill's annex files (ADR 0067).
+pub(crate) fn skill_paths_with(
+    project_root: &Path,
+    skills: &[String],
+    shared: &SharedExtractions,
+) -> std::result::Result<Vec<String>, String> {
     skills
         .iter()
         .map(|name| {
+            if let Some((alias, skill)) = name.split_once('/') {
+                let extraction = shared.get(alias).ok_or_else(|| {
+                    format!("skill {name}: include {alias} is not frozen with the workflow")
+                })?;
+                return SKILLS_DIRS
+                    .iter()
+                    .map(|dir| extraction.join(dir).join(skill).join("SKILL.md"))
+                    .find(|path| path.is_file())
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .ok_or_else(|| {
+                        format!(
+                            "skill {name} not found in {} of include {alias}",
+                            SKILLS_DIRS.join(" or ")
+                        )
+                    });
+            }
             SKILLS_DIRS
                 .iter()
                 .map(|dir| format!("{dir}/{name}/SKILL.md"))
@@ -5562,6 +5693,7 @@ mod tests {
         let id = archive::create_workflow(
             &mut conn,
             &archive::NewWorkflow {
+                includes: Default::default(),
                 project_id: 1,
                 template_name: "flow".to_string(),
                 template_text: template.to_string(),

@@ -1,0 +1,18 @@
+---
+source: crates/encordia-core/tests/execution.rs
+expression: "build_prompt(&step, &PromptContext { skills, ..PromptContext::default() })"
+---
+# Skill `.agents/skills/grilling/SKILL.md`
+
+Text of the skill at .agents/skills/grilling/SKILL.md.
+
+# Skill `/data/encordia/includes/0f3a9c1d5b7e2a64/extractions/0123456789abcdef0123456789abcdef01234567/.agents/skills/review/SKILL.md`
+
+Text of the skill at /data/encordia/includes/0f3a9c1d5b7e2a64/extractions/0123456789abcdef0123456789abcdef01234567/.agents/skills/review/SKILL.md.
+
+# Step
+
+Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.
+
+Implement the tickets.
+Keep the commits small.

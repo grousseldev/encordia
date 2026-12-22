@@ -132,6 +132,10 @@ impl AppState {
             workflows: self.workflows.clone(),
             sources: Arc::clone(&self.sources),
             workflow_worktree_root: Arc::clone(&self.workflow_worktree_root),
+            include_cache: crate::include_cache::IncludeCache::new(
+                self.include_cache_root.as_ref().clone(),
+                self.workflows.git().clone(),
+            ),
         }
     }
 }
@@ -1853,7 +1857,11 @@ async fn read_project_templates(
     project_id: &str,
 ) -> Result<Vec<TemplateReport>, Box<Response>> {
     let root = project_repository_root(state, project_id).await?;
-    run_blocking(move || template::read_templates(&PathBuf::from(root))).await
+    let cache = crate::include_cache::IncludeCache::new(
+        state.include_cache_root.as_ref().clone(),
+        state.workflows.git().clone(),
+    );
+    run_blocking(move || template::read_templates_shared(&PathBuf::from(root), &cache)).await
 }
 
 /// The root of the project `project_id` names. `Err` is the response to
@@ -11810,6 +11818,7 @@ mod tests {
             let id = archive::create_workflow(
                 &mut conn,
                 &archive::NewWorkflow {
+                    includes: Default::default(),
                     project_id,
                     template_name: "flow".to_string(),
                     template_text: String::new(),
@@ -11927,6 +11936,7 @@ mod tests {
             let id = archive::create_workflow(
                 &mut conn,
                 &archive::NewWorkflow {
+                    includes: Default::default(),
                     project_id,
                     template_name: "flow".to_string(),
                     template_text: String::new(),
@@ -16621,6 +16631,7 @@ mod tests {
             let id = archive::create_workflow(
                 &mut conn,
                 &archive::NewWorkflow {
+                    includes: Default::default(),
                     project_id,
                     template_name: "flow".to_string(),
                     template_text: "version: 1\ndescription: Calls\nsteps:\n  - id: plan\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    gate: true\n    prompt: Plan.\n  - id: build\n    needs: [plan]\n    for_each: plan\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Build.\n".to_string(),
@@ -17714,6 +17725,7 @@ mod tests {
             archive::create_workflow(
                 conn,
                 &archive::NewWorkflow {
+                    includes: Default::default(),
                     project_id,
                     template_name: template.to_string(),
                     template_text: text.to_string(),
@@ -17870,6 +17882,7 @@ mod tests {
         let started = archive::create_workflow(
             &mut conn,
             &archive::NewWorkflow {
+                includes: Default::default(),
                 project_id,
                 template_name: "flow".to_string(),
                 template_text: PLAN_ONLY.to_string(),
@@ -18187,6 +18200,7 @@ mod tests {
         let id = archive::create_workflow(
             &mut conn,
             &archive::NewWorkflow {
+                includes: Default::default(),
                 project_id,
                 template_name: "rewrites".to_string(),
                 template_text: template,

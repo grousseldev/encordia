@@ -3,7 +3,7 @@
 //! `encordia_core::workflow` on each, and renders `template check`'s
 //! report.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use encordia_core::includes;
 use encordia_core::trigger::{self, Edge, TemplateFacts, Trigger, TriggerKind, When};
 use encordia_core::workflow::{self, SharedSkills, Template, TemplateError};
 
+use crate::archive::FrozenInclude;
 use crate::include_cache::IncludeCache;
 use crate::workflows;
 
@@ -53,6 +54,64 @@ pub fn read_templates(repo: &Path) -> Result<Vec<TemplateReport>> {
         .iter()
         .map(|path| check_file(path, &skills))
         .collect())
+}
+
+/// [`read_templates`] where a template may name Shared skills
+/// (`<alias>/<skill>`), checked against the Include cache (it reads only).
+pub fn read_templates_shared(repo: &Path, cache: &IncludeCache) -> Result<Vec<TemplateReport>> {
+    let skills = list_skills(repo)?;
+    let shared = shared_skills(repo, cache)?;
+    Ok(list_files(repo)?
+        .iter()
+        .map(|path| check_file_shared(path, &skills, &shared))
+        .collect())
+}
+
+/// What a launch of the template `name` of `repo` freezes (ADR 0066): the
+/// Include commit of each Include whose Shared skills the template uses.
+/// The ref is resolved by the cache, which fetches for a branch ref or a
+/// commit it lacks. An alias `includes.yaml` does not declare is left out:
+/// the template's check reports it. `Err` is git's message.
+pub fn freeze_includes(
+    repo: &Path,
+    name: &str,
+    cache: &IncludeCache,
+) -> std::result::Result<BTreeMap<String, FrozenInclude>, String> {
+    let Some(path) = list_files(repo)
+        .map_err(|err| format!("{err:#}"))?
+        .into_iter()
+        .find(|path| path.file_stem().is_some_and(|stem| stem == name))
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Ok(BTreeMap::new());
+    };
+    let Ok(template) = workflow::check_frozen(&text) else {
+        return Ok(BTreeMap::new());
+    };
+    let aliases = workflows::shared_aliases(&template.steps);
+    if aliases.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let Some(Ok(file)) = read_includes(repo).map_err(|err| format!("{err:#}"))? else {
+        return Ok(BTreeMap::new());
+    };
+    let mut frozen = BTreeMap::new();
+    for include in file.includes.iter().filter(|i| aliases.contains(&i.name)) {
+        let commit = cache
+            .resolve(&include.repository, &include.reference)
+            .map_err(|err| format!("include {}: {err}", include.name))?;
+        frozen.insert(
+            include.name.clone(),
+            FrozenInclude {
+                repository: include.repository.clone(),
+                reference: include.reference.clone(),
+                commit,
+            },
+        );
+    }
+    Ok(frozen)
 }
 
 /// One trigger file as an Arming sees it: what the validation says of it and
