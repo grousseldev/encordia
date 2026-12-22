@@ -409,7 +409,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   whatever the `cwd`), each with its number of Workflows, `last_cost` (a
   `Cost`: the `WorkflowStats` cost of the newest Workflow, `unknown` while it
   has no call) and `in_repository` (a file of that name in the project's
-  `.encordia/workflows/` now); `404` for an unknown project and for `none`,
+  `.encordia/workflows/` now, or a name an Include selects, read from the
+  Include cache only and never fetched, as the template list does); `404` for an unknown project and for `none`,
   `200` otherwise, a hidden project included; `500` when the Archive cannot be
   read; only reads, with the same token, `Origin` and `Host` guard). The
   project page
