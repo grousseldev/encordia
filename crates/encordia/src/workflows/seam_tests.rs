@@ -24779,6 +24779,48 @@ async fn an_included_template_runs_with_the_skills_of_its_shared_repository_at_t
 }
 
 #[tokio::test]
+async fn the_prompt_of_an_included_template_step_points_at_the_skill_directory_holding_its_script()
+{
+    let setup = Setup::faked().await;
+    std::fs::create_dir_all(setup.repo.join(".encordia")).unwrap();
+    let shared = setup.shared_template("# shared review\nRun scripts/check.sh.\n");
+    shared.commit(
+        ".agents/skills/review/scripts/check.sh",
+        "#!/bin/sh\necho checked\n",
+    );
+    let commit = shared.git(&["rev-parse", "HEAD"]);
+
+    let id = setup.launch_ok(json!({})).await;
+
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let extraction = setup.extraction_of(&shared, &commit);
+    // What the faked agent echoes: its arguments, its directory and the
+    // prompt between `prompt:` and `end`.
+    let echoed = deliverable(&detail, "only");
+    let prompt = echoed
+        .split_once("prompt:\n")
+        .and_then(|(_, rest)| rest.strip_suffix("end"))
+        .unwrap_or_else(|| panic!("no prompt in {echoed:?}"));
+    insta::assert_snapshot!(prompt.replace(&extraction, "[EXTRACTION]"));
+    // The `# Skill` heading is the path of the SKILL.md in the extraction at
+    // the frozen commit: the script next to it is readable there.
+    let heading = prompt
+        .lines()
+        .find_map(|line| line.strip_prefix("# Skill `")?.strip_suffix('`'))
+        .unwrap();
+    let script = Path::new(heading)
+        .parent()
+        .unwrap()
+        .join("scripts/check.sh");
+    assert_eq!(
+        std::fs::read_to_string(&script).unwrap(),
+        "#!/bin/sh\necho checked\n"
+    );
+    assert!(script.starts_with(&extraction), "{}", script.display());
+}
+
+#[tokio::test]
 async fn a_retry_of_an_included_template_reuses_the_frozen_commit_and_its_skills() {
     let setup = Setup::faked().await;
     std::fs::create_dir_all(setup.repo.join(".encordia")).unwrap();
