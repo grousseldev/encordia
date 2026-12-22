@@ -74,6 +74,9 @@ enable or activate for Arming.
   by `rebuild_derived`, user data tables (e.g. `projects`, `subscription_sources`) never.
 - Repository/git reads use `git --no-optional-locks`, never fetch, never write;
   only a launch from a `<remote>/<branch>` Start ref fetches that one branch (ADR 0061).
+  Encordia also fetches a Shared repository into the Include cache at a launch
+  for a branch ref, through "Fetch includes", or when a frozen Include commit is
+  missing (ADR 0066); never on reads, never from the Trigger manager.
 - Costs are `Cost` values computed by the `encordia_core::pricing` rule.
 
 ## Workflow
