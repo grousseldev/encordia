@@ -2289,7 +2289,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   Included triggers (milestone 15c, ticket #658, ADR 0068): the `triggers` list
   of an Include brings Triggers read in the Include cache (never fetched), listed
   with the project's own and checked by `template check` (`trigger <name>:`
-  block) against the templates that Include selects only; a local Trigger may
+  block) against the templates that Include selects only (a selected trigger
+  the Shared repository does not have is also an error at the line of its
+  name in the `includes` block); a local Trigger may
   also name a selected Included template. The texts of such a Trigger (the
   Trigger, the template, the skill directories, the `script` of a command
   Trigger) have the path `<alias>/<path in the Shared repository>`. A local
