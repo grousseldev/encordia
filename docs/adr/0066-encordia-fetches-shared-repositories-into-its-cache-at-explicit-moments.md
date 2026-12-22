@@ -20,5 +20,5 @@ Spec #651 (milestone 15a, ticket #653). Encordia never fetched (ADR 0015), but a
 ## Consequences
 
 - Amends the "never fetch" invariant of ADR 0015 and extends ADR 0061: Encordia now contacts the network for Includes, only at the moments above.
-- An offline Relance fails when its frozen commit is missing from the cache.
+- An offline Retry fails when its frozen commit is missing from the cache.
 - A branch ref gives the commit of the last fetch until the next one.

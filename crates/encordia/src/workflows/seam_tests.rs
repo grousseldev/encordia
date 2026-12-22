@@ -24582,7 +24582,7 @@ async fn a_retry_reuses_the_frozen_include_commit_while_a_new_launch_follows_the
         .await;
     let failed = setup.finished(id).await;
     assert_eq!(failed["status"], "failed", "{failed:#}");
-    // The branch moves and the Shared repository goes away: a Relance fetches
+    // The branch moves and the Shared repository goes away: a Retry fetches
     // nothing and reads the frozen commit.
     let second = shared.commit(".agents/skills/review/SKILL.md", "# second review\n");
     std::fs::remove_dir_all(shared.dir.path().join(".git")).unwrap();
