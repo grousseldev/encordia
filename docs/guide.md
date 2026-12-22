@@ -669,7 +669,9 @@ never fetched is shown as "not fetched", not as an error, and
 list under their own name, with their origin next to the description (the
 alias and short commit, or "not fetched"), and launch like any other. Their
 skills (and the scripts in a skill's directory) are those of the Shared
-repository only, never of the project.
+repository only, never of the project. `template check` validates them too,
+from the cache, after the local templates (`feature-spec (team @ 1a2b3c4)`),
+and a skill they use that only your project has makes them invalid.
 
 **Shared skills.** A step of a local template may list a skill of a Shared
 repository as `<alias>/<skill>` in `skills`, for instance `team/tdd`.

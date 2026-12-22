@@ -778,6 +778,13 @@ impl SharedProject {
         fs::remove_file(tar).unwrap();
     }
 
+    /// The output of `check` with the short commit of the Shared repository,
+    /// which changes at each run, replaced by `<commit>`.
+    fn stable(&self, output: &Output) -> String {
+        let commit = git(&self.temp.path().join("shared"), &["rev-parse", "HEAD"]);
+        stdout(output).replace(&commit[..7], "<commit>")
+    }
+
     /// `encordia template check --project .` at the project's root.
     fn check(&self) -> Output {
         Command::new(env!("CARGO_BIN_EXE_encordia"))
@@ -907,7 +914,7 @@ fn the_included_templates_and_triggers_of_a_fetched_include_are_checked_from_the
 
     let output = project.check();
 
-    insta::assert_snapshot!(stdout(&output));
+    insta::assert_snapshot!(project.stable(&output));
     assert!(output.status.success(), "{}", stderr(&output));
 }
 
@@ -922,6 +929,28 @@ fn a_selected_name_missing_from_the_shared_repository_is_reported_at_its_line_an
 
     let output = project.check();
 
-    insta::assert_snapshot!(stdout(&output));
+    insta::assert_snapshot!(project.stable(&output));
     assert!(!output.status.success());
+}
+
+#[test]
+fn an_included_template_using_a_skill_only_the_project_has_is_reported_invalid_and_fails() {
+    let project = SharedProject::new(
+        "version: 1\nincludes:\n  - name: team\n    repository: URL\n    ref: main\n    templates: [feature-spec, needs-local]\n",
+        &[(".agents/skills/grilling/SKILL.md", "# grilling\n")],
+        &[
+            TEAM_SKILL,
+            SHARED_TEMPLATE,
+            (
+                ".encordia/workflows/needs-local.yaml",
+                &template_with_skills("grilling"),
+            ),
+        ],
+        true,
+    );
+
+    let output = project.check();
+
+    insta::assert_snapshot!(project.stable(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
 }

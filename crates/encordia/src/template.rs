@@ -998,10 +998,11 @@ pub fn check(
                 .iter()
                 .map(|entry| set.check_entry(entry))
                 .collect();
-            let templates = template_files
+            let mut templates: Vec<TemplateReport> = template_files
                 .iter()
                 .map(|path| check_file_with_shared_skills(path, &skills, &shared))
                 .collect();
+            templates.extend(fetched_included_templates(&repo, cache)?);
             (templates, triggers, includes_report)
         }
     };
@@ -1023,6 +1024,18 @@ pub fn check(
             && templates.iter().all(|report| report.result.is_ok())
             && triggers.iter().all(|report| report.result.is_ok()),
     })
+}
+
+/// The templates the fetched Includes select, read and validated as the
+/// template list does ([`read_templates_with_includes`]). A name the Shared
+/// repository lacks is left out, `includes.yaml`'s check reports it at its
+/// line; so is an Include not fetched, which the check only notes.
+fn fetched_included_templates(repo: &Path, cache: &IncludeCache) -> Result<Vec<TemplateReport>> {
+    Ok(read_templates_with_includes(repo, cache)?
+        .into_iter()
+        .filter(|report| matches!(report.origin, TemplateOrigin::Included { .. }))
+        .filter(|report| report.path.is_file())
+        .collect())
 }
 
 /// The Shared skills of the project's Includes, read from the Include cache
@@ -1267,7 +1280,14 @@ fn check_file_with_shared_skills(
 fn render(reports: &[TemplateReport]) -> String {
     let mut out = String::new();
     for report in reports {
-        out.push_str(&format!("{} ({})\n", report.name, report.path.display()));
+        match &report.origin {
+            TemplateOrigin::Included { include, commit } => out.push_str(&format!(
+                "{} ({include} @ {})\n",
+                report.name,
+                commit.get(..7).unwrap_or(commit)
+            )),
+            _ => out.push_str(&format!("{} ({})\n", report.name, report.path.display())),
+        }
         match &report.result {
             Ok(template) => {
                 let count = template.steps.len();

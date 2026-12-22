@@ -2093,7 +2093,13 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   repository does not have is an invalid row, and a `template check` error at
   the line of the name in the `includes` block; an Include with selected
   templates that is not in the cache gives a note under `ok` (`not fetched,
-  its templates are not checked`) and does not fail `check`. The Shared repository's own `includes.yaml` is ignored. The
+  its templates are not checked`) and does not fail `check`. Without
+  `<file>`, `template check` also prints one block per Included template of a
+  fetched Include, after the local templates, headed `<name> (<alias> @ <short
+  commit>)`: it is validated as the list validates it (the skills of its
+  Shared repository only), counted in `N template(s) checked, M invalid`, and
+  an invalid one makes the exit status non-zero (a missing name is left to the
+  `includes` block). The Shared repository's own `includes.yaml` is ignored. The
   web list shows the origin next to the description.
   A `gate: true` on an `interactive` step is an error on the `gate` line:
   ending an interactive step approves it (ADR 0009), so it has no gate.
