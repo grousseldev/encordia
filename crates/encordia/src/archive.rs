@@ -74,7 +74,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 23] = [
+const MIGRATIONS: [&str; 24] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
@@ -98,6 +98,7 @@ const MIGRATIONS: [&str; 23] = [
     MIGRATION_V21_SQL,
     MIGRATION_V22_SQL,
     MIGRATION_V23_SQL,
+    MIGRATION_V24_SQL,
 ];
 
 /// The schema version that last added derived data (`llm_calls` in v11,
@@ -818,6 +819,15 @@ ALTER TABLE workflows ADD COLUMN worktree_cleanup TEXT;
 /// `rebuild_derived` never read, rebuild or delete it.
 const MIGRATION_V23_SQL: &str = "
 ALTER TABLE workflows ADD COLUMN includes TEXT;
+";
+
+/// The v23 -> v24 step (spec #651, ticket #658, ADR 0068):
+/// `trigger_armings` gains `includes`, the Include commit an Arming froze: a
+/// JSON object, alias -> `{repository, ref, commit}`; NULL for an Arming of a
+/// trigger that uses no Include and for every migrated one. User data:
+/// indexing and `rebuild_derived` never read, rebuild or delete it.
+const MIGRATION_V24_SQL: &str = "
+ALTER TABLE trigger_armings ADD COLUMN includes TEXT;
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -2055,6 +2065,11 @@ pub struct FrozenInclude {
     #[serde(rename = "ref")]
     pub reference: String,
     pub commit: String,
+    /// The Trigger of the Arming is an Included trigger of this Include (spec
+    /// #651, ticket #658): its `run` script is read in the extraction. Left
+    /// out of the JSON when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trigger: bool,
     /// The Workflow's template comes from this Include (an Included
     /// template, spec #651, ticket #657): its skills are those of the Shared
     /// repository, read in the extraction. Left out of the JSON when false.
@@ -10959,13 +10974,46 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 23);
+        assert_eq!(version, SCHEMA_VERSION);
         let migrated = read_workflow(&conn, 1).unwrap().unwrap();
         assert_eq!(migrated.name, "flow");
         assert!(
             migrated.includes.is_empty(),
             "a migrated Workflow froze none"
         );
+    }
+
+    // --- Schema v24 (spec #651, ticket #658): `trigger_armings.includes`.
+
+    #[test]
+    fn opening_a_v23_archive_adds_the_armed_includes_and_keeps_every_arming() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..23] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0);
+                 INSERT INTO trigger_armings (project_id, name, kind, armed_at, place_cwd, baseline_pending)
+                 VALUES (1, 'nightly', 'cron', '2026-11-02T10:00:00.000Z', '/work/app', 0);",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 23).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 24);
+        let arming = crate::trigger_store::read_arming(&conn, 1, "nightly")
+            .unwrap()
+            .unwrap();
+        assert_eq!(arming.kind, "cron");
+        assert!(arming.includes.is_empty(), "a migrated Arming froze none");
     }
 
     #[test]
@@ -10979,6 +11027,7 @@ mod tests {
                 repository: "file:///repos/shared".to_string(),
                 reference: "main".to_string(),
                 commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
+                trigger: false,
                 template: false,
             },
         );
@@ -11069,6 +11118,7 @@ mod tests {
                 kind: "workflow_end".to_string(),
                 place: ArmedPlace::Cwd("/work/app".to_string()),
                 baseline_pending: true,
+                includes: BTreeMap::new(),
                 texts: vec![ArmingText {
                     role: "trigger".to_string(),
                     path: ".encordia/triggers/chain.yaml".to_string(),

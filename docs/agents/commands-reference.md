@@ -2285,6 +2285,23 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   0043; one migration from v18 in one transaction, every row kept) holds the
   user data of Triggers, which indexing and `rebuild_derived` never read,
   rebuild or delete. A trigger is identified by (`project_id`, `name`).
+  Included triggers (milestone 15c, ticket #658, ADR 0068): the `triggers` list
+  of an Include brings Triggers read in the Include cache (never fetched), listed
+  with the project's own and checked by `template check` (`trigger <name>:`
+  block) against the templates that Include selects only; a local Trigger may
+  also name a selected Included template. The texts of such a Trigger (the
+  Trigger, the template, the skill directories, the `script` of a command
+  Trigger) have the path `<alias>/<path in the Shared repository>`. Arming
+  freezes the Include commit (Archive schema v24: nullable text
+  `trigger_armings.includes`, JSON alias → `{repository, ref, commit}` plus
+  `"trigger": true` when the Trigger is an Included trigger and `"template":
+  true`; `NULL` for a Trigger with no Include and every migrated Arming; user
+  data `rebuild_derived` never rebuilds). Checks and launches use the armed
+  commit and never fetch: a `run` program with a `/` of an Included trigger
+  resolves in the extraction of the armed commit while the process runs at the
+  project root, an Included agent trigger reads its skills there, and a launch
+  freezes the armed commits as they are. A new cached commit that changes an
+  armed text gives `needs_review`; a vanished Include or name gives `removed`.
   New tables: `trigger_armings` (the current Arming only: kind, `armed_at`,
   the local choice as `place_cwd` or `place_from`, `baseline_pending`, the
   edge mode's `edge_result`, `last_refusal`, `removed`), `trigger_texts` (the

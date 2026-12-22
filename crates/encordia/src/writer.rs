@@ -1236,6 +1236,7 @@ mod tests {
             kind: "workflow_end".to_string(),
             place: ArmedPlace::Cwd("/work/app".to_string()),
             baseline_pending: false,
+            includes: Default::default(),
             texts: vec![
                 text("trigger", ".encordia/triggers/a.yaml", "version: 1\n"),
                 text("template", ".encordia/workflows/t.yaml", "steps: []\n"),

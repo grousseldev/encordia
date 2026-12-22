@@ -122,6 +122,7 @@ pub fn freeze_includes(
                 repository: include.repository.clone(),
                 reference: include.reference.clone(),
                 commit,
+                trigger: false,
                 template: false,
             },
         );
@@ -155,6 +156,7 @@ fn freeze_included_template(
             repository: include.repository.clone(),
             reference: include.reference.clone(),
             commit,
+            trigger: false,
             template: true,
         },
     )]))
@@ -254,6 +256,10 @@ pub struct TriggerFile {
     pub trigger: Option<Trigger>,
     /// The validation's errors; empty for a valid trigger.
     pub errors: Vec<TemplateError>,
+    /// The Include an Arming of it freezes, at its cached commit, by alias:
+    /// the one an Included trigger comes from, or the one a local trigger's
+    /// Included template comes from; empty otherwise.
+    pub includes: BTreeMap<String, FrozenInclude>,
     /// In order: the trigger file, the launched template, then the
     /// `SKILL.md` of each skill of its steps (once each) followed by the other
     /// text files of its directory in path order (`skill-file`), each with its
@@ -269,78 +275,353 @@ impl TriggerFile {
 }
 
 /// Every trigger of the repository at `repo`, in name order, validated as
-/// `template check` validates them. No triggers directory, no trigger.
-pub fn read_triggers(repo: &Path) -> Result<Vec<TriggerFile>> {
+/// `template check` validates them: its own, then those its Includes select
+/// (Included triggers), read from the Include cache only (never fetched, ADR
+/// 0068). No triggers directory, no trigger.
+pub fn read_triggers(repo: &Path, cache: &IncludeCache) -> Result<Vec<TriggerFile>> {
     let skills = list_skills(repo)?;
     let template_files = list_files(repo)?;
-    let trigger_files = list_trigger_files(repo)?;
-    let context = TriggerContext::read(
-        &template_files,
-        &trigger_files,
-        &skills,
-        &SharedSkills::default(),
-    );
-    Ok(trigger_files
+    let shared = shared_skills(repo, cache)?;
+    let set = ProjectTriggers::read(repo, cache, &skills, &template_files, &shared)?;
+    Ok(set
+        .entries
         .iter()
-        .map(|path| {
-            let report = check_trigger_file(path, &context);
-            let text = fs::read_to_string(path).ok();
-            let peek = text.as_deref().map(trigger::peek);
-            let template = peek.as_ref().and_then(|peek| peek.template.clone());
-            let mut texts = Vec::new();
-            if let Some(text) = text {
-                texts.push(ArmingText {
-                    role: "trigger".to_string(),
-                    path: format!("{TRIGGERS_DIR}/{}.yaml", report.name),
-                    text,
+        .map(|entry| trigger_file(repo, &set, &template_files, &skills, entry))
+        .collect())
+}
+
+/// One Include of the project as the reading of triggers sees it.
+struct IncludeScope {
+    include: includes::Include,
+    /// Its cached commit and the extraction of it; `None` when not fetched.
+    cached: Option<(String, PathBuf)>,
+    /// The names of the skills of the extraction.
+    skills: HashSet<String>,
+}
+
+impl IncludeScope {
+    fn extraction(&self) -> Option<&Path> {
+        self.cached
+            .as_ref()
+            .map(|(_, extraction)| extraction.as_path())
+    }
+
+    /// The Include as an Arming or a launch freezes it, for a trigger whose
+    /// template comes from it (`trigger`: and the trigger itself).
+    fn frozen(&self, trigger: bool) -> Option<FrozenInclude> {
+        let (commit, _) = self.cached.as_ref()?;
+        Some(FrozenInclude {
+            repository: self.include.repository.clone(),
+            reference: self.include.reference.clone(),
+            commit: commit.clone(),
+            trigger,
+            template: true,
+        })
+    }
+
+    /// The selected template `name`, read in the extraction.
+    fn template(&self, name: &str) -> Option<TemplateReport> {
+        let path = self
+            .extraction()?
+            .join(WORKFLOWS_DIR)
+            .join(format!("{name}.yaml"));
+        path.is_file().then(|| {
+            let mut report = check_file(&path, &self.skills);
+            report.name = name.to_string();
+            report
+        })
+    }
+
+    /// What the validation of a trigger needs of the selected templates.
+    fn template_facts(&self) -> Vec<TemplateFacts> {
+        self.include
+            .templates
+            .iter()
+            .filter_map(|name| self.template(name))
+            .map(|report| match &report.result {
+                Ok(template) => TemplateFacts::of(&report.name, template),
+                Err(_) => TemplateFacts::invalid(&report.name),
+            })
+            .collect()
+    }
+}
+
+/// One trigger of a project: a file of its own, or one an Include selects.
+struct TriggerEntry {
+    name: String,
+    /// The file; `None` when an Included trigger cannot be read (`problem`).
+    path: Option<PathBuf>,
+    /// The index in [`ProjectTriggers::scopes`] of the Include it comes from.
+    scope: Option<usize>,
+    problem: Option<String>,
+}
+
+/// The triggers of a project and what their validation needs.
+struct ProjectTriggers {
+    scopes: Vec<IncludeScope>,
+    /// In name order.
+    entries: Vec<TriggerEntry>,
+    /// For a trigger of the project: its templates and the selected templates
+    /// of the cached Includes.
+    local: TriggerContext,
+    /// For an Included trigger, by scope: only the templates its Include
+    /// selects, and the skills of its Shared repository.
+    scoped: Vec<TriggerContext>,
+}
+
+impl ProjectTriggers {
+    fn read(
+        repo: &Path,
+        cache: &IncludeCache,
+        skills: &HashSet<String>,
+        template_files: &[PathBuf],
+        shared: &SharedSkills,
+    ) -> Result<ProjectTriggers> {
+        let trigger_files = list_trigger_files(repo)?;
+        let mut scopes = Vec::new();
+        if let Some(Ok(file)) = read_includes(repo)? {
+            for include in file.includes {
+                let cached = cache
+                    .cached_commit(&include.repository, &include.reference)
+                    .map(|commit| {
+                        let extraction = cache.extraction(&include.repository, &commit);
+                        (commit, extraction)
+                    });
+                let skills = match &cached {
+                    Some((_, extraction)) => list_skills(extraction)?,
+                    None => HashSet::new(),
+                };
+                scopes.push(IncludeScope {
+                    include,
+                    cached,
+                    skills,
                 });
             }
-            let (trigger, mut errors) = match report.result {
-                Ok(trigger) => (Some(trigger), Vec::new()),
-                Err(errors) => (None, errors),
-            };
-            if let Some(name) = &template {
-                let (found, unreadable) = template_texts(repo, name, &template_files, &skills);
-                texts.extend(found);
-                // A text that cannot be read cannot be shown, so it cannot be
-                // armed: the trigger is invalid.
-                errors.extend(unreadable);
-            }
-            match &trigger {
-                Some(Trigger {
-                    when: When::Command { run, .. },
-                    ..
-                }) => texts.extend(script_texts(repo, run)),
-                Some(Trigger {
-                    when: When::Agent { skills: agent, .. },
-                    ..
-                }) => {
-                    let (found, unreadable) = skill_texts(repo, agent, &texts);
-                    texts.extend(found);
-                    errors.extend(unreadable);
+        }
+        let mut entries: Vec<TriggerEntry> = trigger_files
+            .iter()
+            .map(|path| TriggerEntry {
+                name: stem_of(path),
+                path: Some(path.clone()),
+                scope: None,
+                problem: None,
+            })
+            .collect();
+        let mut included_edges = Vec::new();
+        for (index, scope) in scopes.iter().enumerate() {
+            for name in &scope.include.triggers {
+                let path = scope
+                    .extraction()
+                    .map(|extraction| extraction.join(TRIGGERS_DIR).join(format!("{name}.yaml")));
+                let problem = match &path {
+                    None => Some(format!(
+                        "the Include {:?} is not fetched",
+                        scope.include.name
+                    )),
+                    Some(path) if !path.is_file() => Some(format!(
+                        "the trigger {name:?} is not in the Shared repository"
+                    )),
+                    Some(_) => None,
+                };
+                if problem.is_none()
+                    && let Some(path) = &path
+                    && let Ok(text) = fs::read_to_string(path)
+                    && let Some(edge) = trigger::edge_of(name, &text)
+                {
+                    included_edges.push(edge);
                 }
-                _ => {}
+                entries.push(TriggerEntry {
+                    name: name.clone(),
+                    path: path.filter(|_| problem.is_none()),
+                    scope: Some(index),
+                    problem,
+                });
             }
-            TriggerFile {
-                name: report.name,
-                description: peek.as_ref().and_then(|peek| peek.description.clone()),
-                kind: peek.as_ref().and_then(|peek| peek.kind),
-                template,
-                trigger,
-                errors,
-                texts,
-            }
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut local = TriggerContext::read(template_files, &trigger_files, skills, shared);
+        local
+            .templates
+            .extend(scopes.iter().flat_map(IncludeScope::template_facts));
+        local.edges.extend(included_edges);
+        let scoped = scopes
+            .iter()
+            .map(|scope| TriggerContext {
+                templates: scope.template_facts(),
+                edges: local.edges.clone(),
+                skills: scope.skills.clone(),
+            })
+            .collect();
+        Ok(ProjectTriggers {
+            scopes,
+            entries,
+            local,
+            scoped,
         })
-        .collect())
+    }
+
+    fn context(&self, entry: &TriggerEntry) -> &TriggerContext {
+        match entry.scope {
+            Some(index) => &self.scoped[index],
+            None => &self.local,
+        }
+    }
+
+    /// The entry as `template check` reports it.
+    fn check_entry(&self, entry: &TriggerEntry) -> TriggerReport {
+        match (&entry.path, &entry.problem) {
+            (Some(path), _) => check_trigger_file(path, self.context(entry)),
+            (None, problem) => TriggerReport {
+                name: entry.name.clone(),
+                result: Err(vec![TemplateError {
+                    line: None,
+                    message: problem.clone().unwrap_or_default(),
+                }]),
+            },
+        }
+    }
+}
+
+/// One entry as an Arming sees it. The texts of an Included trigger and of
+/// what it uses, read in the extraction, have their path prefixed with
+/// `<alias>/`.
+fn trigger_file(
+    repo: &Path,
+    set: &ProjectTriggers,
+    template_files: &[PathBuf],
+    skills: &HashSet<String>,
+    entry: &TriggerEntry,
+) -> TriggerFile {
+    let report = set.check_entry(entry);
+    let scope = entry.scope.map(|index| &set.scopes[index]);
+    let prefix = scope
+        .map(|scope| format!("{}/", scope.include.name))
+        .unwrap_or_default();
+    let text = entry
+        .path
+        .as_ref()
+        .and_then(|path| fs::read_to_string(path).ok());
+    let peek = text.as_deref().map(trigger::peek);
+    let template = peek.as_ref().and_then(|peek| peek.template.clone());
+    let mut includes = BTreeMap::new();
+    let mut texts = Vec::new();
+    if let Some(text) = text {
+        texts.push(ArmingText {
+            role: "trigger".to_string(),
+            path: format!("{prefix}{TRIGGERS_DIR}/{}.yaml", report.name),
+            text,
+        });
+    }
+    if let Some(scope) = scope
+        && let Some(frozen) = scope.frozen(true)
+    {
+        includes.insert(scope.include.name.clone(), frozen);
+    }
+    let (trigger, mut errors) = match report.result {
+        Ok(trigger) => (Some(trigger), Vec::new()),
+        Err(errors) => (None, errors),
+    };
+    if let Some(name) = &template {
+        let (found, unreadable) = match scope {
+            Some(scope) => included_template_texts(scope, name),
+            None => {
+                let local = template_files.iter().any(|file| stem_of(file) == *name);
+                let included = set.scopes.iter().find(|scope| {
+                    scope.extraction().is_some() && scope.include.templates.contains(name)
+                });
+                match included.filter(|_| !local) {
+                    Some(scope) => {
+                        includes.insert(
+                            scope.include.name.clone(),
+                            scope.frozen(false).expect("a cached Include"),
+                        );
+                        included_template_texts(scope, name)
+                    }
+                    None => template_texts(repo, "", false, name, template_files, skills),
+                }
+            }
+        };
+        texts.extend(found);
+        // A text that cannot be read cannot be shown, so it cannot be
+        // armed: the trigger is invalid.
+        errors.extend(unreadable);
+    }
+    match &trigger {
+        Some(Trigger {
+            when: When::Command { run, .. },
+            ..
+        }) => match scope.and_then(IncludeScope::extraction) {
+            // A script of the Shared repository is read in the extraction;
+            // the arguments are words of the project.
+            Some(extraction) => {
+                texts.extend(script_texts(extraction, &prefix, run, Words::Program));
+                texts.extend(script_texts(repo, "", run, Words::Arguments));
+            }
+            None => texts.extend(script_texts(repo, "", run, Words::All)),
+        },
+        Some(Trigger {
+            when: When::Agent { skills: agent, .. },
+            ..
+        }) => {
+            let (found, unreadable) = match scope.and_then(IncludeScope::extraction) {
+                Some(extraction) => skill_texts(extraction, &prefix, true, agent, &texts),
+                None => skill_texts(repo, "", false, agent, &texts),
+            };
+            texts.extend(found);
+            errors.extend(unreadable);
+        }
+        _ => {}
+    }
+    TriggerFile {
+        name: report.name,
+        description: peek.as_ref().and_then(|peek| peek.description.clone()),
+        kind: peek.as_ref().and_then(|peek| peek.kind),
+        template,
+        trigger,
+        errors,
+        includes,
+        texts,
+    }
+}
+
+/// The texts of the template `name` an Include selects, and of its skills,
+/// read in the extraction.
+fn included_template_texts(
+    scope: &IncludeScope,
+    name: &str,
+) -> (Vec<ArmingText>, Vec<TemplateError>) {
+    let Some(extraction) = scope.extraction() else {
+        return (Vec::new(), Vec::new());
+    };
+    let files = list_yaml(&extraction.join(WORKFLOWS_DIR)).unwrap_or_default();
+    template_texts(
+        extraction,
+        &format!("{}/", scope.include.name),
+        true,
+        name,
+        &files,
+        &scope.skills,
+    )
+}
+
+/// Which words of a command trigger's `run` [`script_texts`] looks at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Words {
+    All,
+    /// The program, when it holds a `/`.
+    Program,
+    /// The words after the program.
+    Arguments,
 }
 
 /// The scripts of the repository a command trigger runs (ADR 0045), as its
 /// Arming accepts them: the program when it holds a `/` (a path relative to
 /// the project root), and any other word of `run` that names a file of the
-/// repository. Each is a text with its path relative to the repository. A
-/// word that names no file, a file outside the repository (a link out of it
-/// included) and a file that is not text (a compiled program) are left out.
-fn script_texts(repo: &Path, run: &[String]) -> Vec<ArmingText> {
+/// repository. Each is a text with its path relative to the repository, under
+/// `prefix`. A word that names no file, a file outside the repository (a link
+/// out of it included) and a file that is not text (a compiled program) are
+/// left out.
+fn script_texts(repo: &Path, prefix: &str, run: &[String], words: Words) -> Vec<ArmingText> {
     let mut texts: Vec<ArmingText> = Vec::new();
     let Ok(root) = fs::canonicalize(repo) else {
         return texts;
@@ -349,12 +630,16 @@ fn script_texts(repo: &Path, run: &[String]) -> Vec<ArmingText> {
         if index == 0 && !word.contains('/') {
             continue;
         }
+        if (words == Words::Program && index > 0) || (words == Words::Arguments && index == 0) {
+            continue;
+        }
         let Ok(real) = fs::canonicalize(repo.join(word)) else {
             continue;
         };
-        let Some(text) = repo_text(&root, &real, "script") else {
+        let Some(mut text) = repo_text(&root, &real, "script") else {
             continue;
         };
+        text.path = format!("{prefix}{}", text.path);
         if texts.iter().any(|known| known.path == text.path) {
             continue;
         }
@@ -431,9 +716,14 @@ fn collect_files(root: &Path, dir: &Path, visited: &mut Vec<PathBuf>, files: &mu
 /// Arming of a trigger that launches it accepts them, and one error for each
 /// `SKILL.md` that is there and cannot be read. Nothing for a template that
 /// has no file; only the template for one that is invalid (its skills are
-/// not known, and it is reported as invalid on its own).
+/// not known, and it is reported as invalid on its own). `root` is where the
+/// template and its skills are read (the repository, or the extraction of an
+/// Include when `own`, whose skills are those of the Shared repository) and
+/// `prefix` is put before each path (`<alias>/` for an Include).
 fn template_texts(
-    repo: &Path,
+    root: &Path,
+    prefix: &str,
+    own: bool,
     name: &str,
     template_files: &[PathBuf],
     skills: &HashSet<String>,
@@ -449,43 +739,74 @@ fn template_texts(
     };
     texts.push(ArmingText {
         role: "template".to_string(),
-        path: format!("{WORKFLOWS_DIR}/{name}.yaml"),
+        path: format!("{prefix}{WORKFLOWS_DIR}/{name}.yaml"),
         text: template_text,
     });
     let Ok(template) = report.result else {
         return (texts, unreadable);
     };
-    let Ok(skill_paths) = workflows::step_skill_paths(repo, &template.steps) else {
+    let extractions = own_extractions(root, own);
+    let Ok(skill_paths) = workflows::step_skill_paths_with(root, &template.steps, &extractions)
+    else {
         return (texts, unreadable);
     };
     for step in &template.steps {
         for path in skill_paths.get(&step.id).into_iter().flatten() {
-            read_skill(repo, path, &mut texts, &mut unreadable);
+            read_skill(
+                root,
+                prefix,
+                &relative_in(root, path),
+                &mut texts,
+                &mut unreadable,
+            );
         }
     }
     (texts, unreadable)
 }
 
-/// The `SKILL.md` of the skill at `path` (relative to the repository) added
-/// to `texts` unless it is there already, or an error when it cannot be read.
+/// The extractions a read of the skills of `root` looks in: its own when
+/// `own` (the extraction of a Shared repository), none otherwise.
+fn own_extractions(root: &Path, own: bool) -> workflows::SharedExtractions {
+    if own {
+        BTreeMap::from([(workflows::OWN_SKILLS.to_string(), root.to_path_buf())])
+    } else {
+        BTreeMap::new()
+    }
+}
+
+/// `path` relative to `root` when it is under it (an own skill of an
+/// extraction has an absolute path), else as it is.
+fn relative_in(root: &Path, path: &str) -> String {
+    Path::new(path)
+        .strip_prefix(root)
+        .map(|relative| relative.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_string())
+}
+
+/// The `SKILL.md` of the skill at `path` (relative to `root`) added to
+/// `texts` under `prefix` unless it is there already, or an error when it
+/// cannot be read.
 fn read_skill(
-    repo: &Path,
+    root: &Path,
+    prefix: &str,
     path: &str,
     texts: &mut Vec<ArmingText>,
     unreadable: &mut Vec<TemplateError>,
 ) {
-    if texts.iter().any(|text| text.path == path) {
+    let shown = format!("{prefix}{path}");
+    if texts.iter().any(|text| text.path == shown) {
         return;
     }
-    match fs::read_to_string(repo.join(path)) {
+    match fs::read_to_string(root.join(path)) {
         Ok(text) => {
             texts.push(ArmingText {
                 role: "skill".to_string(),
-                path: path.to_string(),
+                path: shown,
                 text,
             });
             if let Some(dir) = Path::new(path).parent() {
-                for file in skill_file_texts(repo, dir) {
+                for mut file in skill_file_texts(root, dir) {
+                    file.path = format!("{prefix}{}", file.path);
                     if !texts.iter().any(|known| known.path == file.path) {
                         texts.push(file);
                     }
@@ -501,18 +822,27 @@ fn read_skill(
 
 /// The `SKILL.md` of each skill an agent trigger reads, as its Arming
 /// accepts them (those already in `known` are left out), and one error for
-/// each that is there and cannot be read.
+/// each that is there and cannot be read. See [`template_texts`] for `root`,
+/// `prefix` and `own`.
 fn skill_texts(
-    repo: &Path,
+    root: &Path,
+    prefix: &str,
+    own: bool,
     skills: &[String],
     known: &[ArmingText],
 ) -> (Vec<ArmingText>, Vec<TemplateError>) {
     let mut texts: Vec<ArmingText> = known.to_vec();
     let mut unreadable = Vec::new();
-    match workflows::skill_paths(repo, skills) {
+    match workflows::skill_paths_with(root, skills, &own_extractions(root, own)) {
         Ok(paths) => {
             for path in &paths {
-                read_skill(repo, path, &mut texts, &mut unreadable);
+                read_skill(
+                    root,
+                    prefix,
+                    &relative_in(root, path),
+                    &mut texts,
+                    &mut unreadable,
+                );
             }
         }
         Err(message) => unreadable.push(TemplateError {
@@ -556,6 +886,7 @@ pub fn check(
     let shared = shared_skills(&repo, cache)?;
     let template_files = list_files(&repo)?;
     let trigger_files = list_trigger_files(&repo)?;
+    let set = ProjectTriggers::read(&repo, cache, &skills, &template_files, &shared)?;
     let includes_path = repo.join(INCLUDES_FILE);
     let check_includes_file = |path: &Path, templates: &[PathBuf], triggers: &[PathBuf]| {
         check_includes_against_cache(check_includes_file(path, templates, triggers), cache)
@@ -568,11 +899,11 @@ pub fn check(
         ),
         // A file with a top-level `when` is a trigger, any other a template.
         Some(file) => match fs::read_to_string(&file) {
-            Ok(text) if trigger::is_trigger(&text) => {
-                let context =
-                    TriggerContext::read(&template_files, &trigger_files, &skills, &shared);
-                (Vec::new(), vec![check_trigger_file(&file, &context)], None)
-            }
+            Ok(text) if trigger::is_trigger(&text) => (
+                Vec::new(),
+                vec![check_trigger_file(&file, &set.local)],
+                None,
+            ),
             _ => (
                 vec![check_file_shared(&file, &skills, &shared)],
                 Vec::new(),
@@ -583,16 +914,16 @@ pub fn check(
             let includes_report = includes_path
                 .is_file()
                 .then(|| check_includes_file(&includes_path, &template_files, &trigger_files));
-            if template_files.is_empty() && trigger_files.is_empty() && includes_report.is_none() {
+            if template_files.is_empty() && set.entries.is_empty() && includes_report.is_none() {
                 bail!(
                     "no template found in {}",
                     repo.join(WORKFLOWS_DIR).display()
                 );
             }
-            let context = TriggerContext::read(&template_files, &trigger_files, &skills, &shared);
-            let triggers = trigger_files
+            let triggers = set
+                .entries
                 .iter()
-                .map(|path| check_trigger_file(path, &context))
+                .map(|entry| set.check_entry(entry))
                 .collect();
             let templates = template_files
                 .iter()
@@ -1162,6 +1493,72 @@ mod tests {
         );
     }
     const TEMPLATE: &str = "version: 1\nsteps:\n  - id: only\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Do it\n";
+
+    #[test]
+    fn an_included_trigger_launches_only_a_template_its_include_selects() {
+        let shared = SharedRepo::new();
+        shared.commit(".encordia/workflows/feature-spec.yaml", TEMPLATE);
+        shared.commit(".encordia/workflows/other.yaml", TEMPLATE);
+        let trigger = |template: &str| {
+            format!("version: 1\nwhen:\n  cron: \"0 3 * * *\"\ntemplate: {template}\n")
+        };
+        shared.commit(".encordia/triggers/good.yaml", &trigger("feature-spec"));
+        shared.commit(".encordia/triggers/unselected.yaml", &trigger("other"));
+        shared.commit(".encordia/triggers/local.yaml", &trigger("local"));
+        let includes = format!(
+            "{}    templates: [feature-spec]\n    triggers: [good, unselected, local]\n",
+            includes_of(&shared)
+        );
+        let project = project("x", Some(&includes));
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = cache_in(cache_dir.path());
+        cache.fetch(&shared.url(), "main").unwrap();
+
+        let output = report_of(&project, &cache);
+
+        assert!(
+            output.contains("trigger good:\n  ok (cron, launches feature-spec)"),
+            "{output}"
+        );
+        for name in ["unselected", "local"] {
+            let block = output.split(&format!("trigger {name}:")).nth(1).unwrap();
+            assert!(
+                block
+                    .lines()
+                    .nth(1)
+                    .unwrap()
+                    .contains("is not a template of this repository"),
+                "{name}: {output}"
+            );
+        }
+        assert!(
+            output.contains("3 trigger(s) checked, 2 invalid"),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn a_local_trigger_may_launch_an_included_template() {
+        let shared = SharedRepo::new();
+        shared.commit(".encordia/workflows/feature-spec.yaml", TEMPLATE);
+        let project = project("x", Some(&includes_taking(&shared, "feature-spec")));
+        fs::create_dir_all(project.path().join(TRIGGERS_DIR)).unwrap();
+        fs::write(
+            project.path().join(TRIGGERS_DIR).join("mine.yaml"),
+            "version: 1\nwhen:\n  cron: \"0 3 * * *\"\ntemplate: feature-spec\n",
+        )
+        .unwrap();
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = cache_in(cache_dir.path());
+        cache.fetch(&shared.url(), "main").unwrap();
+
+        let output = report_of(&project, &cache);
+
+        assert!(
+            output.contains("trigger mine:\n  ok (cron, launches feature-spec)"),
+            "{output}"
+        );
+    }
 
     fn includes_taking(shared: &SharedRepo, templates: &str) -> String {
         format!("{}    templates: [{templates}]\n", includes_of(shared))
