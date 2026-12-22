@@ -115,16 +115,7 @@ pub fn freeze_includes(
         let commit = cache
             .resolve(&include.repository, &include.reference)
             .with_context(|| format!("include {}", include.name))?;
-        frozen.insert(
-            include.name.clone(),
-            FrozenInclude {
-                repository: include.repository.clone(),
-                reference: include.reference.clone(),
-                commit,
-                trigger: false,
-                template: false,
-            },
-        );
+        frozen.insert(include.name.clone(), FrozenInclude::new(include, commit));
     }
     Ok(frozen)
 }
@@ -149,16 +140,11 @@ fn freeze_included_template(
     let commit = cache
         .resolve(&include.repository, &include.reference)
         .with_context(|| format!("include {}", include.name))?;
-    Ok(BTreeMap::from([(
-        include.name.clone(),
-        FrozenInclude {
-            repository: include.repository.clone(),
-            reference: include.reference.clone(),
-            commit,
-            trigger: false,
-            template: true,
-        },
-    )]))
+    let frozen = FrozenInclude {
+        template: true,
+        ..FrozenInclude::new(include, commit)
+    };
+    Ok(BTreeMap::from([(include.name.clone(), frozen)]))
 }
 
 /// [`read_templates`] plus the Included templates the project's Includes
@@ -194,7 +180,7 @@ pub fn read_templates_with_includes(
             };
             let report = match &fetched {
                 Some((_, extraction)) => {
-                    let path = extraction.join(WORKFLOWS_DIR).join(format!("{name}.yaml"));
+                    let path = template_file(extraction, name);
                     if path.is_file() {
                         let mut report = check_file(&path, &list_skills(extraction)?);
                         report.name = name.clone();
@@ -216,6 +202,12 @@ pub fn read_templates_with_includes(
     }
     reports.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(reports)
+}
+
+/// The file of the template `name` in the tree `root` (a repository or an
+/// extraction).
+fn template_file(root: &Path, name: &str) -> PathBuf {
+    root.join(WORKFLOWS_DIR).join(format!("{name}.yaml"))
 }
 
 fn missing_template(name: &str) -> String {
@@ -310,20 +302,15 @@ impl IncludeScope {
     fn frozen(&self, trigger: bool) -> Option<FrozenInclude> {
         let (commit, _) = self.cached.as_ref()?;
         Some(FrozenInclude {
-            repository: self.include.repository.clone(),
-            reference: self.include.reference.clone(),
-            commit: commit.clone(),
             trigger,
             template: true,
+            ..FrozenInclude::new(&self.include, commit.clone())
         })
     }
 
     /// The selected template `name`, read in the extraction.
     fn template(&self, name: &str) -> Option<TemplateReport> {
-        let path = self
-            .extraction()?
-            .join(WORKFLOWS_DIR)
-            .join(format!("{name}.yaml"));
+        let path = template_file(self.extraction()?, name);
         path.is_file().then(|| {
             let mut report = check_file(&path, &self.skills);
             report.name = name.to_string();
@@ -1309,11 +1296,9 @@ fn check_includes_against_cache(
     for include in &file.includes {
         match cache.cached_commit(&include.repository, &include.reference) {
             Some(commit) => {
-                let workflows = cache
-                    .extraction(&include.repository, &commit)
-                    .join(WORKFLOWS_DIR);
+                let extraction = cache.extraction(&include.repository, &commit);
                 for (name, line) in include.templates.iter().zip(&include.template_lines) {
-                    if !workflows.join(format!("{name}.yaml")).is_file() {
+                    if !template_file(&extraction, name).is_file() {
                         errors.push(TemplateError {
                             line: *line,
                             message: format!(
