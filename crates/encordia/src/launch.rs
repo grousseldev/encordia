@@ -15,6 +15,7 @@ use encordia_core::workflow::TemplateError;
 use serde::Serialize;
 
 use crate::archive::{self, SessionSummary};
+use crate::include_cache::IncludeCache;
 use crate::trigger_store::NewFiring;
 use crate::workflows::{self, Workflows};
 use crate::{Source, project, template, terminal, workflow_worktree, worktree};
@@ -29,6 +30,8 @@ pub struct LaunchContext {
     pub workflows: Workflows,
     pub sources: Arc<Vec<Source>>,
     pub workflow_worktree_root: Arc<PathBuf>,
+    /// The Include cache a launch resolves Shared skills in (ADR 0066).
+    pub include_cache: IncludeCache,
 }
 
 /// One launch: the Run box's request, or a Trigger's.
@@ -229,9 +232,19 @@ pub async fn launch_workflow(
     let Some(project_root) = project.root else {
         return Err(LaunchRefusal::UnknownProject);
     };
+    // The Include commits the Workflow freezes: resolved (and fetched for a
+    // branch ref) before the template is checked against the cache.
+    let includes = {
+        let root = PathBuf::from(&project_root);
+        let template = request.template.clone();
+        let cache = context.include_cache.clone();
+        blocking(move || Ok(template::freeze_includes(&root, &template, &cache))).await?
+    }
+    .map_err(LaunchRefusal::FetchFailed)?;
     let reports = {
         let root = PathBuf::from(&project_root);
-        blocking(move || template::read_templates(&root)).await?
+        let cache = context.include_cache.clone();
+        blocking(move || template::read_templates_shared(&root, &cache)).await?
     };
     let Some(report) = reports
         .into_iter()
@@ -279,10 +292,12 @@ pub async fn launch_workflow(
     let skill_paths = {
         let steps = steps.clone();
         let project_root = project_root.clone();
+        let shared = shared_extractions(&context.include_cache, &includes);
         blocking(move || {
             Ok(workflows::checked_step_skill_paths(
                 Path::new(&project_root),
                 &steps,
+                &shared,
             ))
         })
         .await?
@@ -336,6 +351,7 @@ pub async fn launch_workflow(
                 cwd: cwd_text.clone(),
                 start,
                 workflow_inputs: request.workflow_inputs,
+                includes,
                 steps: steps
                     .iter()
                     .map(|step| archive::NewWorkflowStep {
@@ -359,6 +375,22 @@ pub async fn launch_workflow(
             Err(LaunchRefusal::Failed(err))
         }
     }
+}
+
+/// The extraction of each frozen Include, by alias.
+fn shared_extractions(
+    cache: &IncludeCache,
+    includes: &BTreeMap<String, archive::FrozenInclude>,
+) -> workflows::SharedExtractions {
+    includes
+        .iter()
+        .map(|(alias, frozen)| {
+            (
+                alias.clone(),
+                cache.extraction(&frozen.repository, &frozen.commit),
+            )
+        })
+        .collect()
 }
 
 /// Runs `work` on a blocking thread, off the async runtime: a failure or a

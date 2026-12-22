@@ -1506,6 +1506,7 @@ impl Server {
                     link: link(),
                     step,
                     prompt: prompt.to_string(),
+                    add_dirs: Vec::new(),
                 }),
             })
             .await
@@ -1523,7 +1524,11 @@ impl Server {
                 session_id: session_id.to_string(),
                 model: None,
                 name: None,
-                step: Some(StepResume { link: link(), step }),
+                step: Some(StepResume {
+                    link: link(),
+                    step,
+                    add_dirs: Vec::new(),
+                }),
             })
             .await
             .expect("the step Terminal starts");

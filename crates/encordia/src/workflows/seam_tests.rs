@@ -514,6 +514,7 @@ impl Setup {
             git: Git::new(Some(git_bin.clone().into_os_string())),
             worktree_root: worktrees.clone(),
             max_parallel_items,
+            include_cache_root: temp_root.join("includes"),
         };
         let terminal_config = TerminalConfig {
             claude_program: claude_tui,
@@ -578,9 +579,7 @@ impl Setup {
             ),
             trigger_changes: tokio::sync::broadcast::channel(16).0,
             trigger_manager: crate::triggers::TriggerHandle::default(),
-            include_cache_root: std::sync::Arc::new(std::path::PathBuf::from(
-                "/nonexistent/includes",
-            )),
+            include_cache_root: std::sync::Arc::new(temp_root.join("includes")),
         };
         let triggers = Triggers::start(
             state.launch_context(),
@@ -3470,6 +3469,7 @@ fn seed_workflow(
     let id = archive::create_workflow(
         conn,
         &archive::NewWorkflow {
+            includes: Default::default(),
             project_id,
             template_name: "flow".to_string(),
             template_text: template_of(&steps),
@@ -3745,6 +3745,7 @@ impl Setup {
         let id = archive::create_workflow(
             &mut conn,
             &archive::NewWorkflow {
+                includes: Default::default(),
                 project_id: project,
                 template_name: "flow".to_string(),
                 template_text: template_of(&steps),
@@ -4298,6 +4299,7 @@ impl Setup {
         let id = archive::create_workflow(
             &mut conn,
             &archive::NewWorkflow {
+                includes: Default::default(),
                 project_id: self.project_id,
                 template_name: "flow".to_string(),
                 template_text: template_of(steps),
@@ -9098,6 +9100,7 @@ async fn retry_answers_422_naming_a_source_serve_does_not_index_and_changes_noth
         let id = archive::create_workflow(
             conn,
             &archive::NewWorkflow {
+                includes: Default::default(),
                 project_id,
                 template_name: "flow".to_string(),
                 template_text: template_of(&steps),
@@ -9779,6 +9782,7 @@ async fn resume_of_a_workflow_a_previous_serve_left_waiting_puts_the_gate_back_w
         id = archive::create_workflow(
             conn,
             &archive::NewWorkflow {
+                includes: Default::default(),
                 project_id,
                 template_name: "flow".to_string(),
                 template_text: template_of(&steps),
@@ -10208,6 +10212,7 @@ async fn resume_answers_422_naming_a_source_serve_does_not_index_and_changes_not
         let id = archive::create_workflow(
             conn,
             &archive::NewWorkflow {
+                includes: Default::default(),
                 project_id,
                 template_name: "flow".to_string(),
                 template_text: template_of(&steps),
@@ -10721,6 +10726,7 @@ async fn a_resume_after_a_serve_restart_opens_a_terminal_without_a_session_on_th
         id = archive::create_workflow(
             conn,
             &archive::NewWorkflow {
+                includes: Default::default(),
                 project_id,
                 template_name: "flow".to_string(),
                 template_text: template_of(&steps),
@@ -10931,6 +10937,7 @@ fn left_behind_with_inputs(
     let id = archive::create_workflow(
         conn,
         &archive::NewWorkflow {
+            includes: Default::default(),
             project_id,
             template_name: "flow".to_string(),
             template_text: flow_with_inputs(&steps),
@@ -12888,6 +12895,7 @@ fn seed_resolving_item_in_repo(conn: &mut rusqlite::Connection, project_id: i64)
     let id = archive::create_workflow(
         conn,
         &archive::NewWorkflow {
+            includes: Default::default(),
             project_id,
             template_name: "flow".to_string(),
             template_text: template_of(&steps),
@@ -15076,6 +15084,7 @@ fn seed_running_step_in_repo(
     let id = archive::create_workflow(
         conn,
         &archive::NewWorkflow {
+            includes: Default::default(),
             project_id,
             template_name: "flow".to_string(),
             template_text: template_of(&[step_with("work", "omp", "do it", "")]),
@@ -17104,6 +17113,7 @@ async fn a_resume_of_a_step_terminal_that_had_no_session_yet_opens_it_running_on
         id = archive::create_workflow(
             conn,
             &archive::NewWorkflow {
+                includes: Default::default(),
                 project_id,
                 template_name: "flow".to_string(),
                 template_text: template_of(&steps),
@@ -24468,4 +24478,172 @@ async fn a_trigger_of_a_start_ref_template_is_armed_with_no_place_and_retries_a_
     assert_eq!(detail["trigger"]["key"], "7@a", "{detail:#}");
     assert_eq!(setup.consumed_count("prs-behind", 1).await, ["7@a"]);
     std::fs::write(&hold, "").unwrap();
+}
+
+// --- Shared skills (spec #651, ticket #655): the Include commit is frozen
+// with the Workflow.
+
+use crate::include_cache::tests::SharedRepo;
+
+impl Setup {
+    /// A Shared repository holding the skill `review`, declared by the
+    /// project as the Include `shared` (ref `main`).
+    fn shared_skill(&self, text: &str) -> SharedRepo {
+        let shared = SharedRepo::new();
+        shared.commit(".agents/skills/review/SKILL.md", text);
+        let dir = self.repo.join(".encordia");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("includes.yaml"),
+            format!(
+                "version: 1\nincludes:\n  - name: shared\n    repository: {}\n    ref: main\n",
+                shared.url()
+            ),
+        )
+        .unwrap();
+        shared
+    }
+
+    fn frozen_includes(
+        &self,
+        id: i64,
+    ) -> std::collections::BTreeMap<String, archive::FrozenInclude> {
+        let conn = archive::open_read_only(&self.db_path).unwrap();
+        archive::read_workflow(&conn, id).unwrap().unwrap().includes
+    }
+
+    fn extraction_of(&self, shared: &SharedRepo, commit: &str) -> String {
+        crate::include_cache::IncludeCache::new(
+            self.repo.parent().unwrap().join("includes"),
+            Git::new(std::env::var_os("PATH")),
+        )
+        .extraction(&shared.url(), commit)
+        .to_string_lossy()
+        .into_owned()
+    }
+}
+
+#[tokio::test]
+async fn a_shared_skill_is_inlined_under_its_absolute_path_and_its_include_commit_is_frozen() {
+    let setup = Setup::faked().await;
+    let shared = setup.shared_skill("# shared review\n");
+    let commit = shared.git(&["rev-parse", "HEAD"]);
+    let id = setup
+        .run(&[step_with(
+            "only",
+            "omp",
+            "Review it.",
+            "skills: [shared/review]",
+        )])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let echoed = deliverable(&detail, "only");
+    let path = format!(
+        "{}/.agents/skills/review/SKILL.md",
+        setup.extraction_of(&shared, &commit)
+    );
+    assert!(
+        echoed.contains(&format!("# Skill `{path}`\n\n# shared review\n")),
+        "{echoed:?}"
+    );
+    assert_eq!(
+        setup.frozen_includes(id),
+        [(
+            "shared".to_string(),
+            archive::FrozenInclude {
+                repository: shared.url(),
+                reference: "main".to_string(),
+                commit,
+            }
+        )]
+        .into()
+    );
+}
+
+#[tokio::test]
+async fn a_retry_reuses_the_frozen_include_commit_while_a_new_launch_follows_the_branch() {
+    let setup = Setup::faked().await;
+    let shared = setup.shared_skill("# first review\n");
+    let first = shared.git(&["rev-parse", "HEAD"]);
+    let (marker, release) = setup.fail_until("only");
+    let id = setup
+        .run(&[step_with(
+            "only",
+            "omp",
+            &format!("{marker} Review it."),
+            "skills: [shared/review]",
+        )])
+        .await;
+    let failed = setup.finished(id).await;
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    // The branch moves and the Shared repository goes away: a Relance fetches
+    // nothing and reads the frozen commit.
+    let second = shared.commit(".agents/skills/review/SKILL.md", "# second review\n");
+    std::fs::remove_dir_all(shared.dir.path().join(".git")).unwrap();
+    std::fs::write(&release, "").unwrap();
+
+    let (status, body) = setup.retry(id, "only").await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let echoed = deliverable(&detail, "only");
+    assert!(echoed.contains("# first review"), "{echoed:?}");
+    assert!(
+        echoed.contains(&setup.extraction_of(&shared, &first)),
+        "{echoed:?}"
+    );
+    assert_eq!(setup.frozen_includes(id)["shared"].commit, first);
+    assert_ne!(first, second);
+}
+
+#[tokio::test]
+async fn a_launch_follows_a_branch_ref_to_its_latest_commit() {
+    let setup = Setup::faked().await;
+    let shared = setup.shared_skill("# first review\n");
+    let steps = [step_with(
+        "only",
+        "omp",
+        "Review it.",
+        "skills: [shared/review]",
+    )];
+    let first = setup.run(&steps).await;
+    setup.finished(first).await;
+    let second_commit = shared.commit(".agents/skills/review/SKILL.md", "# second review\n");
+
+    let second = setup.run(&steps).await;
+
+    let detail = setup.finished(second).await;
+    assert!(deliverable(&detail, "only").contains("# second review"));
+    assert_eq!(
+        setup.frozen_includes(second)["shared"].commit,
+        second_commit
+    );
+    assert_ne!(setup.frozen_includes(first)["shared"].commit, second_commit);
+}
+
+#[tokio::test]
+async fn a_launch_whose_include_cannot_be_fetched_answers_409_with_git_s_message_and_creates_nothing()
+ {
+    let setup = Setup::faked().await;
+    let shared = setup.shared_skill("# review\n");
+    std::fs::remove_dir_all(shared.dir.path().join(".git")).unwrap();
+    setup.write_template(
+        "flow",
+        &template_of(&[step_with(
+            "only",
+            "omp",
+            "Review it.",
+            "skills: [shared/review]",
+        )]),
+    );
+
+    let (status, text) = setup.launch(json!({})).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    assert!(text.starts_with("include shared: "), "{text}");
+    assert_eq!(setup.workflows().await, json!([]));
 }

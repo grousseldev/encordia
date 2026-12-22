@@ -76,6 +76,33 @@ impl IncludeCache {
         Ok(commit)
     }
 
+    /// The Include commit a launch uses for `reference` (ADR 0066): a branch
+    /// is fetched first, so that the Workflow runs its latest texts; a tag
+    /// or a SHA already in the cache is not (no network). A failed fetch is
+    /// an error with git's message, never a fall back on an older commit.
+    pub fn resolve(&self, repository: &str, reference: &str) -> Result<String, String> {
+        let git_dir = self.git_dir(repository);
+        let is_branch = git_dir.is_dir() && self.git.branch_exists(&git_dir, reference);
+        if !is_branch && let Some(commit) = self.cached_commit(repository, reference) {
+            return Ok(commit);
+        }
+        self.fetch(repository, reference)
+    }
+
+    /// Makes sure the extraction of the frozen `commit` is in the cache, for
+    /// a Relance or a Reprise: it fetches only when the extraction is missing.
+    pub fn ensure_commit(&self, repository: &str, commit: &str) -> Result<(), String> {
+        if self.extraction(repository, commit).is_dir() {
+            return Ok(());
+        }
+        let found = self.fetch(repository, commit)?;
+        if found == commit {
+            Ok(())
+        } else {
+            Err(format!("commit {commit} not found in {repository}"))
+        }
+    }
+
     /// Extracts `commit` unless it already is, through a temporary
     /// directory renamed into place so that a reader never sees half of it.
     fn extract(&self, repository: &str, commit: &str) -> anyhow::Result<()> {
@@ -296,6 +323,74 @@ pub(crate) mod tests {
             .fetch(&format!("file://{}/missing", temp.path().display()), "main")
             .unwrap_err();
         assert!(!missing.is_empty());
+    }
+
+    #[test]
+    fn a_launch_fetches_a_branch_but_not_a_tag_or_a_sha_already_cached() {
+        let shared = SharedRepo::new();
+        let first = shared.commit("a.txt", "one");
+        shared.git(&["tag", "v1"]);
+        let temp = tempfile::tempdir().unwrap();
+        let cache = cache(temp.path());
+        assert_eq!(cache.resolve(&shared.url(), "main").unwrap(), first);
+        assert_eq!(cache.resolve(&shared.url(), "v1").unwrap(), first);
+        let second = shared.commit("a.txt", "two");
+        shared.git(&["tag", "-f", "v1"]);
+
+        assert_eq!(
+            cache.resolve(&shared.url(), "v1").unwrap(),
+            first,
+            "no fetch"
+        );
+        assert_eq!(
+            cache.resolve(&shared.url(), &first).unwrap(),
+            first,
+            "no fetch"
+        );
+        assert_eq!(
+            cache.resolve(&shared.url(), "main").unwrap(),
+            second,
+            "fetched"
+        );
+    }
+
+    #[test]
+    fn a_failed_fetch_at_launch_is_not_hidden_by_an_older_cached_commit() {
+        let shared = SharedRepo::new();
+        shared.commit("a.txt", "one");
+        let temp = tempfile::tempdir().unwrap();
+        let cache = cache(temp.path());
+        cache.resolve(&shared.url(), "main").unwrap();
+        fs::remove_dir_all(shared.dir.path().join(".git")).unwrap();
+
+        assert!(cache.resolve(&shared.url(), "main").is_err());
+    }
+
+    #[test]
+    fn a_frozen_commit_is_fetched_only_when_its_extraction_is_missing() {
+        let shared = SharedRepo::new();
+        let first = shared.commit("a.txt", "one");
+        let temp = tempfile::tempdir().unwrap();
+        let cache = cache(temp.path());
+        cache.fetch(&shared.url(), "main").unwrap();
+        fs::remove_dir_all(shared.dir.path().join(".git")).unwrap();
+        cache.ensure_commit(&shared.url(), &first).unwrap();
+
+        let lost = cache.extraction(&shared.url(), &first);
+        make_writable(&lost);
+        fs::remove_dir_all(&lost).unwrap();
+        assert!(cache.ensure_commit(&shared.url(), &first).is_err());
+    }
+
+    fn make_writable(dir: &Path) {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                make_writable(&path);
+            }
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode | 0o700)).unwrap();
+        }
     }
 
     #[test]
