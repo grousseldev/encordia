@@ -21,6 +21,7 @@ import type { ArmTarget } from '../lib/triggerArming'
 import { formatProject, formatTimestamp } from '../lib/format'
 import { CostText } from './CostText'
 import { NewSessionForm } from './NewSessionForm'
+import { ProjectIncludes, type IncludesState } from './ProjectIncludes'
 import { ProjectTemplates } from './ProjectTemplates'
 import { ProjectRepository, type ProjectRepositoryState } from './ProjectRepository'
 import { ProjectContextTab, type ProjectContextTabProps } from './ProjectContextTab'
@@ -121,6 +122,7 @@ export interface ProjectViewProps {
   templates: TemplateRow[] | null
   /** The project's Workflows, newest first, `null` while they load. */
   workflows: WorkflowRow[] | null
+  includes: IncludesState
   launch: LaunchState
   run: RunState
   triggers: TriggersState
@@ -144,6 +146,7 @@ export function ProjectView({
   terminals,
   templates,
   workflows,
+  includes,
   launch,
   run,
   triggers,
@@ -260,6 +263,7 @@ export function ProjectView({
             </section>
           )}
 
+          {project.root !== null && <ProjectIncludes {...includes} />}
           {project.root !== null && (
             <ProjectTemplates
               projectId={project.id}

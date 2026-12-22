@@ -1,0 +1,307 @@
+//! The Include cache (spec #651, ADR 0066 and 0067): one bare clone per
+//! Shared repository, keyed by a hash of its URL as written, and one
+//! extraction per commit, under `<data dir>/encordia/includes/`. Encordia
+//! fetches only when asked to ([`IncludeCache::fetch`]): every read
+//! ([`IncludeCache::cached_commit`], [`IncludeCache::extraction`]) stays on
+//! the disk.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::git::Git;
+
+/// The cache under `root`, whose git calls go through `git`.
+#[derive(Debug, Clone)]
+pub struct IncludeCache {
+    root: PathBuf,
+    git: Git,
+}
+
+impl IncludeCache {
+    pub fn new(root: PathBuf, git: Git) -> IncludeCache {
+        IncludeCache { root, git }
+    }
+
+    /// The directory of a Shared repository: `<root>/<hash of the URL>`.
+    fn repository_dir(&self, repository: &str) -> PathBuf {
+        self.root.join(url_hash(repository))
+    }
+
+    fn git_dir(&self, repository: &str) -> PathBuf {
+        self.repository_dir(repository).join("repo.git")
+    }
+
+    /// The read-only extraction of `commit` of `repository`; it exists once
+    /// [`IncludeCache::fetch`] gave that commit.
+    pub fn extraction(&self, repository: &str, commit: &str) -> PathBuf {
+        self.repository_dir(repository)
+            .join("extractions")
+            .join(commit)
+    }
+
+    /// The commit `reference` of `repository` resolves to in the cache, with
+    /// its extraction present: `None` when it was never fetched. Never
+    /// touches the network.
+    pub fn cached_commit(&self, repository: &str, reference: &str) -> Option<String> {
+        let git_dir = self.git_dir(repository);
+        if !git_dir.is_dir() {
+            return None;
+        }
+        let commit = self.git.rev_parse_commit(&git_dir, reference).ok()??;
+        self.extraction(repository, &commit)
+            .is_dir()
+            .then_some(commit)
+    }
+
+    /// Fetches `repository` into the cache, resolves `reference` and extracts
+    /// that commit: the Include commit. The error is git's message.
+    pub fn fetch(&self, repository: &str, reference: &str) -> Result<String, String> {
+        let git_dir = self.git_dir(repository);
+        if !git_dir.is_dir() {
+            self.git
+                .init_bare(&git_dir)
+                .map_err(|err| format!("{err:#}"))?;
+        }
+        self.git.fetch_all(&git_dir, repository)?;
+        let commit = self
+            .git
+            .rev_parse_commit(&git_dir, reference)
+            .map_err(|err| format!("{err:#}"))?
+            .ok_or_else(|| format!("ref {reference} not found in {repository}"))?;
+        self.extract(repository, &commit)
+            .map_err(|err| format!("{err:#}"))?;
+        Ok(commit)
+    }
+
+    /// Extracts `commit` unless it already is, through a temporary
+    /// directory renamed into place so that a reader never sees half of it.
+    fn extract(&self, repository: &str, commit: &str) -> anyhow::Result<()> {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let target = self.extraction(repository, commit);
+        if target.is_dir() {
+            return Ok(());
+        }
+        let parent = target
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("no parent"))?;
+        fs::create_dir_all(parent)?;
+        let suffix = format!(
+            "{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let tar = parent.join(format!(".tmp-{suffix}.tar"));
+        let staging = parent.join(format!(".tmp-{suffix}"));
+        let result = self.extract_into(repository, commit, &tar, &staging);
+        let _ = fs::remove_file(&tar);
+        match result.and_then(|()| {
+            make_read_only(&staging)?;
+            Ok(fs::rename(&staging, &target)?)
+        }) {
+            Ok(()) => Ok(()),
+            // Another fetch extracted the same commit meanwhile.
+            Err(_) if target.is_dir() => {
+                let _ = fs::remove_dir_all(&staging);
+                Ok(())
+            }
+            Err(err) => {
+                let _ = fs::remove_dir_all(&staging);
+                Err(err)
+            }
+        }
+    }
+
+    fn extract_into(
+        &self,
+        repository: &str,
+        commit: &str,
+        tar: &Path,
+        staging: &Path,
+    ) -> anyhow::Result<()> {
+        self.git.archive(&self.git_dir(repository), commit, tar)?;
+        fs::create_dir_all(staging)?;
+        let output = Command::new("tar")
+            .arg("-xf")
+            .arg(tar)
+            .arg("-C")
+            .arg(staging)
+            .output()?;
+        if !output.status.success() {
+            anyhow::bail!("tar: {}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        Ok(())
+    }
+}
+
+/// Removes the write bits of every file under `dir`. Directories stay
+/// writable, so that the cache can still be deleted.
+fn make_read_only(dir: &Path) -> anyhow::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            make_read_only(&entry.path())?;
+        } else if file_type.is_file() {
+            let mode = entry.metadata()?.permissions().mode();
+            fs::set_permissions(entry.path(), fs::Permissions::from_mode(mode & !0o222))?;
+        }
+    }
+    Ok(())
+}
+
+/// FNV-1a 64 of the URL as written, in 16 hex digits: stable across
+/// versions and toolchains, so two projects that include the same
+/// repository share its entry.
+fn url_hash(url: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in url.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A git repository in a temporary directory with the files of
+    /// `commits`, one commit per entry, reached over `file://`.
+    pub(crate) struct SharedRepo {
+        pub dir: tempfile::TempDir,
+    }
+
+    impl SharedRepo {
+        pub fn new() -> SharedRepo {
+            let repo = SharedRepo {
+                dir: tempfile::tempdir().unwrap(),
+            };
+            repo.git(&["init", "--quiet", "--initial-branch=main"]);
+            repo
+        }
+
+        pub fn url(&self) -> String {
+            format!("file://{}", self.dir.path().display())
+        }
+
+        pub fn git(&self, args: &[&str]) -> String {
+            let output = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(self.dir.path())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        }
+
+        /// Writes `path` and commits it: the new commit's sha.
+        pub fn commit(&self, path: &str, text: &str) -> String {
+            let file = self.dir.path().join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+            self.git(&["add", "."]);
+            self.git(&["commit", "--quiet", "-m", path]);
+            self.git(&["rev-parse", "HEAD"])
+        }
+    }
+
+    fn cache(temp: &Path) -> IncludeCache {
+        IncludeCache::new(temp.join("includes"), Git::new(std::env::var_os("PATH")))
+    }
+
+    #[test]
+    fn nothing_is_cached_before_a_fetch() {
+        let shared = SharedRepo::new();
+        shared.commit("a.txt", "one");
+        let temp = tempfile::tempdir().unwrap();
+        let cache = cache(temp.path());
+
+        assert_eq!(cache.cached_commit(&shared.url(), "main"), None);
+    }
+
+    #[test]
+    fn a_fetch_gives_the_commit_of_a_branch_and_extracts_it_read_only() {
+        let shared = SharedRepo::new();
+        let first = shared.commit("skills/s/SKILL.md", "skill text");
+        let temp = tempfile::tempdir().unwrap();
+        let cache = cache(temp.path());
+
+        let commit = cache.fetch(&shared.url(), "main").unwrap();
+
+        assert_eq!(commit, first);
+        assert_eq!(
+            cache.cached_commit(&shared.url(), "main"),
+            Some(first.clone())
+        );
+        let file = cache
+            .extraction(&shared.url(), &first)
+            .join("skills/s/SKILL.md");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "skill text");
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o222, 0);
+    }
+
+    #[test]
+    fn a_new_commit_is_seen_only_after_the_next_fetch() {
+        let shared = SharedRepo::new();
+        let first = shared.commit("a.txt", "one");
+        let temp = tempfile::tempdir().unwrap();
+        let cache = cache(temp.path());
+        cache.fetch(&shared.url(), "main").unwrap();
+        let second = shared.commit("a.txt", "two");
+
+        assert_eq!(
+            cache.cached_commit(&shared.url(), "main"),
+            Some(first.clone())
+        );
+        assert_eq!(cache.fetch(&shared.url(), "main").unwrap(), second);
+        assert_eq!(cache.cached_commit(&shared.url(), "main"), Some(second));
+        // The first commit stays extracted, for a Relance.
+        assert!(cache.extraction(&shared.url(), &first).is_dir());
+    }
+
+    #[test]
+    fn a_tag_and_a_sha_are_resolved_in_the_cache() {
+        let shared = SharedRepo::new();
+        let first = shared.commit("a.txt", "one");
+        shared.git(&["tag", "v1"]);
+        shared.commit("a.txt", "two");
+        let temp = tempfile::tempdir().unwrap();
+        let cache = cache(temp.path());
+
+        assert_eq!(cache.fetch(&shared.url(), "v1").unwrap(), first);
+        assert_eq!(cache.fetch(&shared.url(), &first).unwrap(), first);
+    }
+
+    #[test]
+    fn an_unknown_ref_or_repository_is_an_error_with_git_s_message() {
+        let shared = SharedRepo::new();
+        shared.commit("a.txt", "one");
+        let temp = tempfile::tempdir().unwrap();
+        let cache = cache(temp.path());
+
+        let unknown_ref = cache.fetch(&shared.url(), "nope").unwrap_err();
+        assert!(unknown_ref.contains("nope"), "{unknown_ref}");
+        let missing = cache
+            .fetch(&format!("file://{}/missing", temp.path().display()), "main")
+            .unwrap_err();
+        assert!(!missing.is_empty());
+    }
+
+    #[test]
+    fn two_urls_have_two_entries_and_the_same_url_shares_one() {
+        assert_ne!(url_hash("file:///a"), url_hash("file:///b"));
+        assert_eq!(url_hash("file:///a"), url_hash("file:///a"));
+        assert_eq!(url_hash("file:///a").len(), 16);
+    }
+}

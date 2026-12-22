@@ -720,6 +720,21 @@ fn check_includes_file(
     }
 }
 
+/// The Includes `repo` declares in `.encordia/includes.yaml`: `None` when it
+/// has no such file, else the file as [`check_includes_file`] reads it
+/// (valid, or its errors).
+pub fn read_includes(
+    repo: &Path,
+) -> Result<Option<Result<includes::IncludesFile, Vec<TemplateError>>>> {
+    let path = repo.join(INCLUDES_FILE);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(
+        check_includes_file(&path, &list_files(repo)?, &list_trigger_files(repo)?).result,
+    ))
+}
+
 /// The block of `includes.yaml`: its path, then `ok` with its Include
 /// count, or its errors, one per line.
 fn render_includes(report: &IncludesReport) -> String {
