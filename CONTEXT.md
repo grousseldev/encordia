@@ -155,7 +155,7 @@ _Avoid_: delete, prune (that is `git worktree prune`), clean up (that is the Wor
 ### Workflows
 
 **Template**:
-A YAML file versioned in a project's repository that describes the steps of a workflow: for each step its Source, model, effort, skills, prompt and deliverable, the steps it needs, whether it is interactive or gated, the input it asks for at launch, if any, the inputs it asks for at launch and, optionally, its Start ref (`start_from`).
+A YAML file versioned in a project's repository, or in a Shared repository an Include names, that describes the steps of a workflow: for each step its Source, model, effort, skills, prompt and deliverable, the steps it needs, whether it is interactive or gated, the input it asks for at launch, if any, the inputs it asks for at launch and, optionally, its Start ref (`start_from`).
 _Avoid_: workflow (that is one execution of a template), pipeline, definition
 
 **Workflow**:
@@ -363,7 +363,7 @@ _Avoid_: timeline (that is an agent's), log, events
 ### Triggers
 
 **Trigger**:
-A versioned file of a project (`.encordia/triggers/<name>.yaml`) that tells Encordia when to launch a Workflow of one Template, with which Workflow inputs and name. It does nothing on a machine until armed there.
+A versioned file of a project (`.encordia/triggers/<name>.yaml`) that tells Encordia when to launch a Workflow of one Template (which may be an Included template; a Trigger may itself be an Included trigger), with which Workflow inputs and name. It does nothing on a machine until armed there.
 _Avoid_: hook, schedule, automation, rule, watcher (Watching is indexing), event (that names SSE)
 
 **Trigger kind**:
@@ -371,7 +371,7 @@ What a Trigger watches: cron, Workflow end, command or agent.
 _Avoid_: type, source (a Source is a coding agent), sensor, plugin
 
 **Arming**:
-The user accepting a Trigger on one machine, as its file, its template, the directory of each of its skills (`SKILL.md` and every other text file) and its command script are now, together with the local choice of the Workflow directory or of a Workflow worktree and its Start point (no choice when the template has a Start ref: the Workflow worktree is always made at it). Any later change to those texts makes the trigger "needs review" until it is armed again.
+The user accepting a Trigger on one machine, as its file, its template, the directory of each of its skills (`SKILL.md` and every other text file) and its command script are now, together with the local choice of the Workflow directory or of a Workflow worktree and its Start point (no choice when the template has a Start ref: the Workflow worktree is always made at it); when the Trigger or its template comes from an Include, the Include commit is frozen too. Any later change to those texts makes the trigger "needs review" until it is armed again.
 _Avoid_: enable, activate, allow, trust, subscribe
 
 **Trigger check**:
@@ -417,6 +417,32 @@ _Avoid_: next run, schedule, next poll, next fire, ETA
 **Trigger pause**:
 The global switch that suspends every Trigger check.
 _Avoid_: disable, stop (Stop belongs to a Workflow), mute
+
+### Includes
+
+**Include**:
+An entry of `.encordia/includes.yaml`: an alias, a Shared repository, a ref, and the templates and Triggers taken from it by file name.
+_Avoid_: import, dependency, remote, submodule, library
+
+**Shared repository**:
+The git repository an Include names, organised like an Encordia project.
+_Avoid_: library, upstream, common repo, remote
+
+**Include cache**:
+Encordia's local copy of the Shared repositories: one bare clone per Shared repository and one read-only extraction per commit.
+_Avoid_: mirror, vendor, checkout, clone (alone)
+
+**Included template** / **Included trigger**:
+A template or a Trigger taken by name from a Shared repository by an Include.
+_Avoid_: remote template, imported template, external
+
+**Shared skill**:
+A skill of a Shared repository, named `<alias>/<skill>` in `skills`.
+_Avoid_: remote skill, external skill
+
+**Include commit**:
+The commit an Include's ref resolved to, frozen with a Workflow or an Arming.
+_Avoid_: lock, pin, version
 
 ### Home
 

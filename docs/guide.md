@@ -550,6 +550,12 @@ line under the template, and its page shows an amber notice, without ever
 refusing anything; declare the question in `inputs` and write its `{{id}}` in
 the prompt instead.
 
+**`.encordia/includes.yaml`** declares the Includes of a project: shared
+templates and triggers taken by name from another git repository (`version: 1`,
+then `includes`, each with `name`, `repository`, `ref`, and optionally
+`templates` and `triggers`). `template check` validates it strictly, with the
+line of each error. Fetching them comes in a later release.
+
 **`encordia template check [--project <dir>] [<file>]`** validates
 templates and lists every error in one run:
 

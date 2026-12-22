@@ -2034,6 +2034,16 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `.agents/skills/` and `.claude/skills/` there); with `<file>`, only that
   file (its stem is its name). Exit status: non-zero when any template is
   invalid, when `<file>` does not exist or when no template is found.
+  `template check` also validates `.encordia/includes.yaml` (milestone 15a,
+  spec #651, ADR 0065) when it exists, or when it is given as `<file>`
+  (file name `includes.yaml`): `version: 1`, `includes` a list of `name`
+  (alias, id rule, unique), `repository`, `ref` (strings, not empty),
+  optional `templates` and `triggers` (lists of file names without
+  extension, id rule). Unknown keys are errors; a template or trigger name
+  already taken by the project or by an earlier Include is an error at the
+  line of the name. Output: an `includes (<path>)` block, `ok (N includes)`
+  or one `line <n>: <message>` per error, after the template and trigger
+  blocks. Pinned by the `fixtures/includes/` snapshot.
   A `gate: true` on an `interactive` step is an error on the `gate` line:
   ending an interactive step approves it (ADR 0009), so it has no gate.
   `source: opencode` is a valid step Source (milestone 9c, spec #270, ticket
