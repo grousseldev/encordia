@@ -233,7 +233,14 @@ fn main() -> Result<()> {
         Command::Template { command } => match command {
             TemplateCommand::Check { project, file } => {
                 let cwd = std::env::current_dir().context("cannot find the current directory")?;
-                let outcome = template::check(project, file, &cwd)?;
+                let cache = include_cache::IncludeCache::new(
+                    dirs::data_dir()
+                        .context("no standard data directory on this system")?
+                        .join(APP_DIR_NAME)
+                        .join("includes"),
+                    git::Git::new(std::env::var_os("PATH")),
+                );
+                let outcome = template::check(project, file, &cwd, &cache)?;
                 print!("{}", outcome.output);
                 if !outcome.all_valid {
                     std::process::exit(1);

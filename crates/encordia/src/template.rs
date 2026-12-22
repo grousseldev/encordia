@@ -12,8 +12,9 @@ use anyhow::{Context, Result, bail};
 use encordia_core::arming::ArmingText;
 use encordia_core::includes;
 use encordia_core::trigger::{self, Edge, TemplateFacts, Trigger, TriggerKind, When};
-use encordia_core::workflow::{self, Template, TemplateError};
+use encordia_core::workflow::{self, SharedSkills, Template, TemplateError};
 
+use crate::include_cache::IncludeCache;
 use crate::workflows;
 
 /// Where a repository keeps its templates, relative to its root.
@@ -88,7 +89,12 @@ pub fn read_triggers(repo: &Path) -> Result<Vec<TriggerFile>> {
     let skills = list_skills(repo)?;
     let template_files = list_files(repo)?;
     let trigger_files = list_trigger_files(repo)?;
-    let context = TriggerContext::read(&template_files, &trigger_files, &skills);
+    let context = TriggerContext::read(
+        &template_files,
+        &trigger_files,
+        &skills,
+        &SharedSkills::default(),
+    );
     Ok(trigger_files
         .iter()
         .map(|path| {
@@ -343,7 +349,12 @@ pub struct CheckOutcome {
 /// caller to print; a template with errors is not one: it is part of the
 /// outcome. Templates (unless `<file>` is given) and skills both come from
 /// the repository directory.
-pub fn check(project: Option<PathBuf>, file: Option<PathBuf>, cwd: &Path) -> Result<CheckOutcome> {
+pub fn check(
+    project: Option<PathBuf>,
+    file: Option<PathBuf>,
+    cwd: &Path,
+    cache: &IncludeCache,
+) -> Result<CheckOutcome> {
     if let Some(file) = &file {
         fs::metadata(file).with_context(|| format!("cannot find {}", file.display()))?;
     }
@@ -357,6 +368,7 @@ pub fn check(project: Option<PathBuf>, file: Option<PathBuf>, cwd: &Path) -> Res
         })?,
     };
     let skills = list_skills(&repo)?;
+    let shared = shared_skills(&repo, cache)?;
     let template_files = list_files(&repo)?;
     let trigger_files = list_trigger_files(&repo)?;
     let includes_path = repo.join(INCLUDES_FILE);
@@ -369,10 +381,15 @@ pub fn check(project: Option<PathBuf>, file: Option<PathBuf>, cwd: &Path) -> Res
         // A file with a top-level `when` is a trigger, any other a template.
         Some(file) => match fs::read_to_string(&file) {
             Ok(text) if trigger::is_trigger(&text) => {
-                let context = TriggerContext::read(&template_files, &trigger_files, &skills);
+                let context =
+                    TriggerContext::read(&template_files, &trigger_files, &skills, &shared);
                 (Vec::new(), vec![check_trigger_file(&file, &context)], None)
             }
-            _ => (vec![check_file(&file, &skills)], Vec::new(), None),
+            _ => (
+                vec![check_file_shared(&file, &skills, &shared)],
+                Vec::new(),
+                None,
+            ),
         },
         None => {
             let includes_report = includes_path
@@ -384,14 +401,14 @@ pub fn check(project: Option<PathBuf>, file: Option<PathBuf>, cwd: &Path) -> Res
                     repo.join(WORKFLOWS_DIR).display()
                 );
             }
-            let context = TriggerContext::read(&template_files, &trigger_files, &skills);
+            let context = TriggerContext::read(&template_files, &trigger_files, &skills, &shared);
             let triggers = trigger_files
                 .iter()
                 .map(|path| check_trigger_file(path, &context))
                 .collect();
             let templates = template_files
                 .iter()
-                .map(|path| check_file(path, &skills))
+                .map(|path| check_file_shared(path, &skills, &shared))
                 .collect();
             (templates, triggers, includes_report)
         }
@@ -414,6 +431,31 @@ pub fn check(project: Option<PathBuf>, file: Option<PathBuf>, cwd: &Path) -> Res
             && templates.iter().all(|report| report.result.is_ok())
             && triggers.iter().all(|report| report.result.is_ok()),
     })
+}
+
+/// The Shared skills of the project's Includes, read from the Include cache
+/// only: the skills of the extraction of a cached Include, or the alias of
+/// one not fetched. An invalid `includes.yaml` brings none (it is reported
+/// on its own).
+fn shared_skills(repo: &Path, cache: &IncludeCache) -> Result<SharedSkills> {
+    let mut shared = SharedSkills::default();
+    let Some(Ok(file)) = read_includes(repo)? else {
+        return Ok(shared);
+    };
+    for include in file.includes {
+        match cache.cached_commit(&include.repository, &include.reference) {
+            Some(commit) => {
+                let extraction = cache.extraction(&include.repository, &commit);
+                shared
+                    .fetched
+                    .insert(include.name, list_skills(&extraction)?);
+            }
+            None => {
+                shared.not_fetched.insert(include.name);
+            }
+        }
+    }
+    Ok(shared)
 }
 
 /// The names of the repository's skills: the directories of
@@ -500,10 +542,11 @@ impl TriggerContext {
         template_files: &[PathBuf],
         trigger_files: &[PathBuf],
         skills: &HashSet<String>,
+        shared: &SharedSkills,
     ) -> Self {
         let templates = template_files
             .iter()
-            .map(|path| check_file(path, skills))
+            .map(|path| check_file_shared(path, skills, shared))
             .map(|report| match &report.result {
                 Ok(template) => TemplateFacts::of(&report.name, template),
                 Err(_) => TemplateFacts::invalid(&report.name),
@@ -576,6 +619,15 @@ fn check_trigger_file(path: &Path, context: &TriggerContext) -> TriggerReport {
 /// errors are still reported). A file that cannot be read is invalid with
 /// one error without a line.
 fn check_file(path: &Path, skills: &HashSet<String>) -> TemplateReport {
+    check_file_shared(path, skills, &SharedSkills::default())
+}
+
+/// [`check_file`] with the Shared skills of the project's cached Includes.
+fn check_file_shared(
+    path: &Path,
+    skills: &HashSet<String>,
+    shared: &SharedSkills,
+) -> TemplateReport {
     let name = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
@@ -583,7 +635,7 @@ fn check_file(path: &Path, skills: &HashSet<String>) -> TemplateReport {
     let read = fs::read_to_string(path);
     let (description, result) = match &read {
         Ok(text) => {
-            let result = workflow::check(text, skills);
+            let result = workflow::check_shared(text, skills, shared);
             let description = match &result {
                 Ok(template) => template.description.clone(),
                 Err(_) => workflow::description_of(text),
@@ -755,4 +807,119 @@ fn render_includes(report: &IncludesReport) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::Git;
+    use crate::include_cache::tests::SharedRepo;
+
+    fn project(skill: &str, includes: Option<&str>) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let workflows = dir.path().join(WORKFLOWS_DIR);
+        fs::create_dir_all(&workflows).unwrap();
+        fs::write(
+            workflows.join("local.yaml"),
+            format!(
+                "version: 1\nsteps:\n  - id: only\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Do it\n    skills: [{skill}]\n"
+            ),
+        )
+        .unwrap();
+        if let Some(includes) = includes {
+            fs::write(dir.path().join(INCLUDES_FILE), includes).unwrap();
+        }
+        dir
+    }
+
+    fn includes_of(shared: &SharedRepo) -> String {
+        format!(
+            "version: 1\nincludes:\n  - name: team\n    repository: {}\n    ref: main\n",
+            shared.url()
+        )
+    }
+
+    fn cache_in(dir: &Path) -> IncludeCache {
+        IncludeCache::new(dir.join("cache"), Git::new(std::env::var_os("PATH")))
+    }
+
+    fn report_of(project: &tempfile::TempDir, cache: &IncludeCache) -> String {
+        let outcome = check(
+            Some(project.path().to_path_buf()),
+            None,
+            project.path(),
+            cache,
+        )
+        .unwrap();
+        outcome.output
+    }
+
+    fn shared_with_tdd() -> SharedRepo {
+        let shared = SharedRepo::new();
+        shared.commit(".agents/skills/tdd/SKILL.md", "tdd");
+        shared
+    }
+
+    #[test]
+    fn a_shared_skill_of_a_fetched_include_is_accepted() {
+        let shared = shared_with_tdd();
+        let project = project("team/tdd", Some(&includes_of(&shared)));
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = cache_in(cache_dir.path());
+        cache.fetch(&shared.url(), "main").unwrap();
+
+        let output = report_of(&project, &cache);
+
+        assert!(output.contains("  ok (1 step)\n"), "{output}");
+    }
+
+    #[test]
+    fn an_unknown_skill_of_a_fetched_include_is_an_error() {
+        let shared = shared_with_tdd();
+        let project = project("team/nope", Some(&includes_of(&shared)));
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = cache_in(cache_dir.path());
+        cache.fetch(&shared.url(), "main").unwrap();
+
+        let output = report_of(&project, &cache);
+
+        assert!(
+            output.contains(
+                "  line 9: step \"only\": skill \"team/nope\" not found in the Include \"team\"\n"
+            ),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_alias_is_an_error() {
+        let shared = shared_with_tdd();
+        let project = project("other/tdd", Some(&includes_of(&shared)));
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = cache_in(cache_dir.path());
+        cache.fetch(&shared.url(), "main").unwrap();
+
+        let output = report_of(&project, &cache);
+
+        assert!(
+            output.contains("skill \"other/tdd\" names the unknown Include \"other\""),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn an_include_not_fetched_is_reported_as_not_fetched() {
+        let shared = shared_with_tdd();
+        let project = project("team/tdd", Some(&includes_of(&shared)));
+        let cache_dir = tempfile::tempdir().unwrap();
+
+        let output = report_of(&project, &cache_in(cache_dir.path()));
+
+        assert!(
+            output.contains(
+                "skill \"team/tdd\" cannot be checked: the Include \"team\" is not fetched"
+            ),
+            "{output}"
+        );
+    }
 }

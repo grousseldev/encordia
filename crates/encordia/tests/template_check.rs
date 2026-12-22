@@ -608,3 +608,42 @@ fn a_valid_includes_file_checks_ok_alone_and_succeeds() {
     assert!(output.status.success(), "{}", stderr(&output));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Spec #651, ticket #654: a Shared skill of an Include that is not in the
+/// Include cache is reported as not fetched, never as unknown.
+#[test]
+fn a_shared_skill_of_an_include_not_fetched_is_reported_as_such_and_fails() {
+    let dir = std::env::temp_dir().join(format!("encordia-shared-skill-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let project = dir.join("project");
+    fs::create_dir_all(project.join(".encordia/workflows")).unwrap();
+    fs::write(
+        project.join(".encordia/includes.yaml"),
+        "version: 1\nincludes:\n  - name: team\n    repository: file:///nonexistent/shared.git\n    ref: main\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join(".encordia/workflows/local.yaml"),
+        "version: 1\nsteps:\n  - id: only\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Do it\n    skills: [team/tdd]\n",
+    )
+    .unwrap();
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_encordia"))
+        .args(["template", "check", "--project", project.to_str().unwrap()])
+        .current_dir(&project)
+        .env("HOME", &home)
+        .env("XDG_DATA_HOME", home.join("data"))
+        .output()
+        .unwrap();
+
+    assert!(
+        stdout(&output)
+            .contains("skill \"team/tdd\" cannot be checked: the Include \"team\" is not fetched"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(!output.status.success());
+    fs::remove_dir_all(&dir).unwrap();
+}
