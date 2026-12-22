@@ -1,0 +1,5 @@
+version: 1
+description: Nightly
+when:
+  cron: "0 3 * * *"
+template: local

@@ -573,3 +573,38 @@ fn an_input_used_only_in_start_from_is_not_reported_unused() {
     );
     assert!(output.status.success());
 }
+
+/// Spec #651, ticket #652: `.encordia/includes.yaml` is validated strictly,
+/// each error on its line.
+#[test]
+fn an_invalid_includes_file_is_reported_with_its_lines_and_fails() {
+    let output = check(&fixtures_dir(), &["--project", "includes"]);
+
+    insta::assert_snapshot!(stdout(&output));
+    assert!(!output.status.success());
+}
+
+#[test]
+fn a_valid_includes_file_checks_ok_alone_and_succeeds() {
+    let dir = std::env::temp_dir().join(format!("encordia-includes-ok-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join(".encordia")).unwrap();
+    let file = dir.join(".encordia/includes.yaml");
+    fs::write(
+        &file,
+        "version: 1\nincludes:\n  - name: shared\n    repository: file:///tmp/shared.git\n    ref: v1\n    templates: [feature-spec]\n",
+    )
+    .unwrap();
+
+    let output = check(
+        &dir,
+        &[file.to_str().unwrap(), "--project", dir.to_str().unwrap()],
+    );
+
+    assert_eq!(
+        stdout(&output),
+        format!("includes ({})\n  ok (1 include)\n", file.display())
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    fs::remove_dir_all(&dir).unwrap();
+}
