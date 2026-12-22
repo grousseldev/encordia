@@ -10410,6 +10410,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reading_an_armed_included_trigger_never_fetches_even_when_the_shared_repository_is_gone()
+     {
+        let (temp, path) = temp_archive();
+        let (router, id, repo, shared, first) =
+            project_with_included_triggers(&temp, &path, &[]).await;
+        let (status, body) = arm_at_root(&router, id, "weekly", &repo).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // The branch moves, then the repository goes away: a fetch would
+        // either bring the new text (needs_review) or fail.
+        shared.commit(".agents/skills/tidy/SKILL.md", "tidy twice\n");
+        std::fs::remove_dir_all(shared.dir.path().join(".git")).unwrap();
+
+        for _ in 0..2 {
+            assert_eq!(state_of(&router, id, "weekly").await, "armed");
+            let (status, _) = request(&router, &format!("/api/projects/{id}/triggers")).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        assert_eq!(armed_includes(&path, id, "weekly")["shared"].commit, first);
+    }
+
+    #[tokio::test]
     async fn an_included_command_trigger_freezes_its_script_and_a_local_trigger_of_an_included_template_freezes_the_commit()
      {
         let (temp, path) = temp_archive();
