@@ -208,6 +208,10 @@ fn missing_template(name: &str) -> String {
     format!("the template {name:?} is not in the Shared repository")
 }
 
+fn missing_trigger(name: &str) -> String {
+    format!("the trigger {name:?} is not in the Shared repository")
+}
+
 fn invalid_included(
     name: &str,
     path: PathBuf,
@@ -406,9 +410,7 @@ impl ProjectTriggers {
                         "the Include {:?} is not fetched",
                         scope.include.name
                     )),
-                    Some(path) if !path.is_file() => Some(format!(
-                        "the trigger {name:?} is not in the Shared repository"
-                    )),
+                    Some(path) if !path.is_file() => Some(missing_trigger(name)),
                     Some(_) => None,
                 };
                 if problem.is_none()
@@ -1367,7 +1369,8 @@ fn check_includes_file(
 }
 
 /// The report of `includes.yaml` with, for each Include in the cache, an error
-/// at the line of each selected template the Shared repository does not have;
+/// at the line of each selected template or trigger the Shared repository
+/// does not have;
 /// an Include that is not in the cache is a note, not an error (offline is
 /// normal).
 fn check_includes_against_cache(
@@ -1390,6 +1393,19 @@ fn check_includes_against_cache(
                                 "include {:?}: {}",
                                 include.name,
                                 missing_template(name)
+                            ),
+                        });
+                    }
+                }
+                for (name, line) in include.triggers.iter().zip(&include.trigger_lines) {
+                    let file = extraction.join(TRIGGERS_DIR).join(format!("{name}.yaml"));
+                    if !file.is_file() {
+                        errors.push(TemplateError {
+                            line: *line,
+                            message: format!(
+                                "include {:?}: {}",
+                                include.name,
+                                missing_trigger(name)
                             ),
                         });
                     }
@@ -1725,6 +1741,29 @@ mod tests {
         assert!(
             output.contains(
                 "  line 6: include \"team\": the template \"gone\" is not in the Shared repository\n"
+            ),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn a_selected_trigger_missing_from_the_shared_repository_is_a_check_error_at_its_line() {
+        let shared = SharedRepo::new();
+        shared.commit(".encordia/workflows/feature-spec.yaml", TEMPLATE);
+        let includes = format!(
+            "{}    triggers: [gone]\n",
+            includes_taking(&shared, "feature-spec")
+        );
+        let project = project("x", Some(&includes));
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = cache_in(cache_dir.path());
+        cache.fetch(&shared.url(), "main").unwrap();
+
+        let output = report_of(&project, &cache);
+
+        assert!(
+            output.contains(
+                "  line 7: include \"team\": the trigger \"gone\" is not in the Shared repository\n"
             ),
             "{output}"
         );
