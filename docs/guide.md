@@ -550,14 +550,8 @@ line under the template, and its page shows an amber notice, without ever
 refusing anything; declare the question in `inputs` and write its `{{id}}` in
 the prompt instead.
 
-**`.encordia/includes.yaml`** declares the Includes of a project: shared
-templates and triggers taken by name from another git repository (`version: 1`,
-then `includes`, each with `name`, `repository`, `ref`, and optionally
-`templates` and `triggers`). `template check` validates it strictly, with the
-line of each error. Fetching them comes in a later release. A local template
-may list a skill of a Shared repository as `<alias>/<skill>` in `skills`;
-`template check` looks for it in the Include cache only, and says so when the
-Include is not fetched yet.
+**Shared templates.** A project can take templates, triggers and skills from
+another git repository instead of copying them: see Includes, below.
 
 **`encordia template check [--project <dir>] [<file>]`** validates
 templates and lists every error in one run:
@@ -627,6 +621,80 @@ runs the template).
 checks every template, then every trigger of
 `.encordia/triggers/`, and with `<file>` a file with a top-level `when` key
 is checked as a trigger and any other file as a template.
+
+### Includes
+
+**`.encordia/includes.yaml`** declares the **Includes** of a project, the
+shared templates, triggers and skills taken from another git repository (a
+**Shared repository**, organised like an Encordia project: `.encordia/workflows/`,
+`.encordia/triggers/`, `.agents/skills/`):
+
+```yaml
+version: 1
+includes:
+  - name: team                       # the alias: a-z, 0-9 and "-"
+    repository: git@github.com:acme/encordia-shared.git
+    ref: main                        # a branch, a tag or a SHA
+    templates: [feature-spec]        # optional, taken by file name
+    triggers: [weekly-deps]          # optional, taken by file name
+```
+
+`template check` validates the file strictly, with the line of each error: only
+the keys above, `version: 1`, an alias that follows the id rule, and a template
+or trigger name that the project (or another Include) does not already have.
+A selected name the Shared repository does not have is an error at the line of
+the name, so a rename upstream does not go unnoticed. The Shared repository's
+own `includes.yaml` is ignored (no nested Includes).
+
+**Fetching.** Encordia keeps an **Include cache** under
+`<data dir>/encordia/includes/` (one bare clone per Shared repository, one
+read-only extraction per commit) and fetches it only at explicit moments, with
+your own git credentials (never a prompt, 60 s at most per repository):
+
+- the **Fetch includes** button of the project page, which fetches every
+  Include and shows each one's short commit, or "not fetched" with git's
+  message when it failed (the others are not affected);
+- the launch of a Workflow that uses an Include, when its ref is a branch (so
+  that it runs the latest texts), or when the commit it froze is missing from
+  the cache. A tag or a SHA already in the cache is not fetched again, and a
+  failed fetch refuses the launch with git's message (`409`), never falling back
+  on an older commit.
+
+Everything else works offline from the cache: the template list, the template
+page, `template check`, the Triggers list and every Trigger check. An Include
+never fetched is shown as "not fetched", not as an error, and
+`template check` says so when it cannot check what the Include brings.
+
+**Included templates.** The templates an Include lists appear in the template
+list under their own name, with their origin next to the description (the
+alias and short commit, or "not fetched"), and launch like any other. Their
+skills (and the scripts in a skill's directory) are those of the Shared
+repository only, never of the project.
+
+**Shared skills.** A step of a local template may list a skill of a Shared
+repository as `<alias>/<skill>` in `skills`, for instance `team/tdd`.
+`template check` looks for it in the cache and reports an unknown alias, an
+unknown skill, or that the Include is not fetched yet. The skill's `SKILL.md`
+is put in the prompt as for a local skill, under its absolute path in the
+cache, and Claude Code and Copilot CLI steps may read the rest of the skill's
+directory there (`--add-dir`).
+
+**What a Workflow freezes.** A Workflow that uses an Include freezes its
+commit at launch. A Retry, a Resume or a Takeover reads the frozen commit,
+never the ref again, and fetches only if that commit is no longer in the cache.
+
+**Included triggers.** The triggers an Include lists appear in the Triggers
+list with the project's own and are armed like them. A local trigger may also
+launch a template an Include brings, or a local template that lists Shared
+skills. **Arming freezes the Include commit** and shows, as texts to review,
+the trigger, the template, every skill and the script of a command trigger,
+the ones of the Shared repository with the path `<alias>/…`. The Trigger
+manager only reads the cache: its checks and launches use the armed commit and
+never fetch, so a Trigger runs nothing you have not read. After a new commit
+(fetched through the button) that changes one of those texts, the trigger is
+**needs review** until you arm it again; when the Include or the trigger's name
+disappears from `includes.yaml` it is **removed**. An Include that is not
+fetched makes the triggers that need it invalid until you fetch it.
 
 ## Triggers
 
@@ -3261,6 +3329,10 @@ refresh button. Encordia only reads the Project context, it never writes it.
    APT repository (`sudo apt install encordia`); 14b the Update check (one
    stderr line at `serve` and `index` startup when a newer version is
    published).
+15. Shared templates: Includes declared in `.encordia/includes.yaml` and
+   fetched only at explicit moments into the Include cache: 15a Shared skills
+   `<alias>/<skill>`, 15b Included templates, 15c Included triggers armed with
+   the frozen Include commit (done: see Includes).
 
 Later: re-run a subagent with an edited prompt, control a running agent.
 
