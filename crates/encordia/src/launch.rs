@@ -14,7 +14,7 @@ use encordia_core::pricing::PriceHistory;
 use encordia_core::workflow::TemplateError;
 use serde::Serialize;
 
-use crate::archive::{self, SessionSummary};
+use crate::archive::{self, IncludeUse, SessionSummary};
 use crate::include_cache::IncludeCache;
 use crate::trigger_store::NewFiring;
 use crate::workflows::{self, Workflows};
@@ -398,7 +398,7 @@ fn shared_extractions(
         .flat_map(|(alias, frozen)| {
             let extraction = cache.extraction(&frozen.repository, &frozen.commit);
             let own = frozen
-                .template
+                .is_used_as(IncludeUse::Template)
                 .then(|| (workflows::OWN_SKILLS.to_string(), extraction.clone()));
             [Some((alias.clone(), extraction)), own]
         })

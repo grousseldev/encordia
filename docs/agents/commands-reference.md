@@ -767,7 +767,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   a SHA already cached is not; a failed fetch answers `409 include <alias>:
   <git's message>` and creates nothing. The Include commit is frozen with the
   Workflow (Archive schema v23: nullable text `workflows.includes`, JSON alias
-  → `{repository, ref, commit}`, `NULL` without a Shared skill and for every
+  → `{repository, ref, commit, uses?}`, `NULL` without a Shared skill and for every
   migrated Workflow; user data `rebuild_derived` never rebuilds). The `# Skill`
   heading of a Shared skill is the absolute path of its `SKILL.md` in the
   extraction; Claude Code and Copilot CLI steps get `--add-dir <extraction>`
@@ -776,7 +776,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   only when its extraction is missing.
   An Included template (milestone 15b, ticket #657) is launched by its name:
   the Include that selects it is resolved as above and frozen with
-  `"template": true` in its `workflows.includes` entry. Its skills are plain
+  `"uses": ["template"]` in its `workflows.includes` entry. Its skills are plain
   names looked up in the Shared repository's extraction only (never in the
   project), each `# Skill` heading and each script of a skill directory being
   an absolute path in the extraction; every step of the Workflow gets
@@ -2294,8 +2294,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   Trigger) have the path `<alias>/<path in the Shared repository>`. Arming
   freezes the Include commit (Archive schema v24: nullable text
   `trigger_armings.includes`, JSON alias → `{repository, ref, commit}` plus
-  `"trigger": true` when the Trigger is an Included trigger and `"template":
-  true`; `NULL` for a Trigger with no Include and every migrated Arming; user
+  `"uses"`, a list of `"template"` (the template comes from that Include) and
+  `"trigger"` (the Trigger is an Included trigger), left out when empty;
+  `NULL` for a Trigger with no Include and every migrated Arming; user
   data `rebuild_derived` never rebuilds). Checks and launches use the armed
   commit and never fetch: a `run` program with a `/` of an Included trigger
   resolves in the extraction of the armed commit while the process runs at the
