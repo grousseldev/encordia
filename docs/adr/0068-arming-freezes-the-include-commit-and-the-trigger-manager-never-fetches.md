@@ -12,12 +12,12 @@ Spec #651 (milestone 15c, ticket #658). An Included trigger, or a local Trigger 
 
 ## Considered Options
 
-1. Resolve the ref at every check: a remote change would run without review.
+1. Resolve the ref at every check: a change in the Shared repository would run without review.
 2. **Chosen**: freeze the commit and the texts at Arming, compare the cached texts to them.
 
 ## Consequences
 
 - Amends ADR 0042 and 0060: the armed texts include those of a Shared repository.
-- Nothing remote runs without review, and no background work touches the network for Includes.
+- Nothing from a Shared repository runs without review, and no background work touches the network for Includes.
 - An armed Trigger needs the extraction of its armed commit to stay in the cache (it is never cleaned).
 - A local Trigger that launches a local template with a Shared skill still resolves its ref at launch (known limit).
