@@ -59,19 +59,10 @@ pub struct TemplateReport {
     pub text: Option<String>,
 }
 
-/// Every template of the repository at `repo` (what `template check`
-/// checks without `<file>`), in name order, validated against the
-/// repository's skills. No templates directory, no template.
-pub fn read_templates(repo: &Path) -> Result<Vec<TemplateReport>> {
-    let skills = list_skills(repo)?;
-    Ok(list_files(repo)?
-        .iter()
-        .map(|path| check_file(path, &skills))
-        .collect())
-}
-
-/// [`read_templates`] where a template may name Shared skills
+/// Every template of the repository at `repo`, in name order, validated
+/// against the repository's skills; a template may name Shared skills
 /// (`<alias>/<skill>`), checked against the Include cache (it reads only).
+/// No templates directory, no template.
 pub fn read_templates_shared(repo: &Path, cache: &IncludeCache) -> Result<Vec<TemplateReport>> {
     let skills = list_skills(repo)?;
     let shared = shared_skills(repo, cache)?;
@@ -147,7 +138,7 @@ fn freeze_included_template(
     Ok(BTreeMap::from([(include.name.clone(), frozen)]))
 }
 
-/// [`read_templates`] plus the Included templates the project's Includes
+/// [`read_templates_shared`] plus the Included templates the project's Includes
 /// select, read from the Include cache only (never fetched, ADR 0066), in name
 /// order. A template of an Include is validated against the skills of its
 /// Shared repository only; one whose Include is not cached, or that the Shared

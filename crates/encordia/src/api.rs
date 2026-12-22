@@ -1451,16 +1451,24 @@ async fn project_stats(State(state): State<AppState>, Path(project_id): Path<Str
         return (StatusCode::NOT_FOUND, "unknown project").into_response();
     };
     let prices = state.prices.clone();
+    let include_cache_root = state.include_cache_root.clone();
+    let git = state.workflows.git().clone();
     let read = move || {
         let conn = archive::open_read_only(&state.db_path)?;
         let Some(sessions) = archive::read_project_session_calls(&conn, id)? else {
             return Ok(None);
         };
         let in_repository: Vec<String> = match archive::project_root(&conn, id)? {
-            Some(root) => template::read_templates(&PathBuf::from(root))?
-                .into_iter()
-                .map(|report| report.name)
-                .collect(),
+            Some(root) => {
+                let cache = crate::include_cache::IncludeCache::new(
+                    include_cache_root.as_ref().clone(),
+                    git,
+                );
+                template::read_templates_with_includes(&PathBuf::from(root), &cache)?
+                    .into_iter()
+                    .map(|report| report.name)
+                    .collect()
+            }
             None => Vec::new(),
         };
         let now = Utc::now();
@@ -1851,7 +1859,7 @@ impl TemplateDetail {
 }
 
 /// The templates of the project `project_id` names, read from its root on
-/// disk at each call ([`template::read_templates`]): empty when the root
+/// disk at each call ([`template::read_templates_with_includes`]): empty when the root
 /// is gone or has none. `Err` is the response to send: `404` for "No
 /// project" (it has no repository) or an unknown or malformed id.
 async fn read_project_templates(
@@ -17626,6 +17634,85 @@ mod tests {
         assert_eq!(listed, [("flow", 3, true), ("other", 1, false)]);
         assert_eq!(templates[0]["last_cost"]["kind"], "unknown");
         assert_eq!(templates[1]["last_cost"]["kind"], "unknown");
+    }
+
+    #[tokio::test]
+    async fn the_project_stats_count_an_included_template_as_in_the_repository_without_fetching() {
+        let (temp, path) = temp_archive();
+        let shared = shared_repository(&[(".encordia/workflows/shared-flow.yaml", PLAN_ONLY)]);
+        let text = format!(
+            "version: 1\nincludes:\n  - name: shared\n    repository: {}\n    ref: main\n    templates: [shared-flow]\n",
+            shared.url()
+        );
+        let (router, id) =
+            includes_project(&temp, &path, &temp.path().join("cache"), Some(&text)).await;
+        let mut conn = Connection::open(&path).unwrap();
+        for name in ["shared-flow", "other"] {
+            archive::create_workflow(
+                &mut conn,
+                &archive::NewWorkflow {
+                    includes: Default::default(),
+                    project_id: id,
+                    template_name: name.to_string(),
+                    template_text: PLAN_ONLY.to_string(),
+                    name: "Series".to_string(),
+                    cwd: "/work".to_string(),
+                    workflow_inputs: Default::default(),
+                    start: None,
+                    steps: vec![archive::NewWorkflowStep {
+                        step_id: "plan".to_string(),
+                        source: "omp".to_string(),
+                        input: None,
+                    }],
+                },
+                Utc::now(),
+            )
+            .unwrap();
+        }
+        let in_repository = |body: &Value| -> Vec<(String, bool)> {
+            body["templates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    (
+                        row["name"].as_str().unwrap().to_string(),
+                        row["in_repository"].as_bool().unwrap(),
+                    )
+                })
+                .collect()
+        };
+
+        // Like the template list, the stats read the cache only: a name an
+        // Include selects is listed even when it is not fetched, and nothing
+        // is fetched.
+        let (status, body) = request(&router, &format!("/api/projects/{id}/stats")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            in_repository(&body),
+            [
+                ("other".to_string(), false),
+                ("shared-flow".to_string(), true)
+            ]
+        );
+        assert!(!temp.path().join("cache").exists());
+
+        let (status, _) = json_request(
+            &router,
+            "POST",
+            &format!("/api/projects/{id}/includes/fetch"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = request(&router, &format!("/api/projects/{id}/stats")).await;
+        assert_eq!(
+            in_repository(&body),
+            [
+                ("other".to_string(), false),
+                ("shared-flow".to_string(), true)
+            ]
+        );
     }
 
     /// The `elapsed_ms`, `active_ms` and `waiting` of a unit's `stats`.
