@@ -208,36 +208,30 @@ impl Git {
     /// repository `git_dir`, with the user's git credentials, never asking
     /// for one (`GIT_TERMINAL_PROMPT=0`), killed after 60 s. The error is the
     /// first line of git's stderr, or `timed out after 60s`.
-    pub fn fetch_all(&self, git_dir: &Path, url: &str) -> Result<(), String> {
+    pub fn fetch_all(&self, git_dir: &Path, url: &str) -> Result<()> {
         let budget = ReadBudget {
             deadline: Instant::now() + FETCH_TIMEOUT,
         };
-        let (status, _, stderr) = self
-            .spawn_bounded(
-                git_dir,
-                false,
-                &[
-                    "fetch",
-                    "--quiet",
-                    "--update-head-ok",
-                    "--end-of-options",
-                    url,
-                    "+refs/heads/*:refs/heads/*",
-                    "+refs/tags/*:refs/tags/*",
-                ],
-                &[("GIT_TERMINAL_PROMPT", OsStr::new("0"))],
-                &budget,
-                "timed out after 60s",
-            )
-            .map_err(|err| format!("{err:#}"))?;
+        let (status, _, stderr) = self.spawn_bounded(
+            git_dir,
+            false,
+            &[
+                "fetch",
+                "--quiet",
+                "--update-head-ok",
+                "--end-of-options",
+                url,
+                "+refs/heads/*:refs/heads/*",
+                "+refs/tags/*:refs/tags/*",
+            ],
+            &[("GIT_TERMINAL_PROMPT", OsStr::new("0"))],
+            &budget,
+            "timed out after 60s",
+        )?;
         if status.success() {
             return Ok(());
         }
-        Err(stderr
-            .lines()
-            .next()
-            .unwrap_or("git fetch failed")
-            .to_string())
+        bail!("{}", stderr.lines().next().unwrap_or("git fetch failed"))
     }
 
     /// Writes the tree of `commit` as a tar archive to `tar_path`

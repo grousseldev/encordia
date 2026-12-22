@@ -2299,13 +2299,13 @@ impl Manager {
                 .ok_or_else(|| format!("include {alias} is not frozen with the workflow"))?;
             cache
                 .ensure_commit(&frozen.repository, &frozen.commit)
-                .map_err(|err| format!("include {alias}: {err}"))?;
+                .map_err(|err| format!("include {alias}: {err:#}"))?;
             extractions.insert(alias, cache.extraction(&frozen.repository, &frozen.commit));
         }
         if let Some((alias, frozen)) = includes.iter().find(|(_, frozen)| frozen.template) {
             cache
                 .ensure_commit(&frozen.repository, &frozen.commit)
-                .map_err(|err| format!("include {alias}: {err}"))?;
+                .map_err(|err| format!("include {alias}: {err:#}"))?;
             extractions.insert(
                 OWN_SKILLS.to_string(),
                 cache.extraction(&frozen.repository, &frozen.commit),

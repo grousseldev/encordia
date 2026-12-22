@@ -85,14 +85,13 @@ pub fn read_templates_shared(repo: &Path, cache: &IncludeCache) -> Result<Vec<Te
 /// Include commit of each Include whose Shared skills the template uses.
 /// The ref is resolved by the cache, which fetches for a branch ref or a
 /// commit it lacks. An alias `includes.yaml` does not declare is left out:
-/// the template's check reports it. `Err` is git's message.
+/// the template's check reports it. The error is git's message.
 pub fn freeze_includes(
     repo: &Path,
     name: &str,
     cache: &IncludeCache,
-) -> std::result::Result<BTreeMap<String, FrozenInclude>, String> {
-    let Some(path) = list_files(repo)
-        .map_err(|err| format!("{err:#}"))?
+) -> Result<BTreeMap<String, FrozenInclude>> {
+    let Some(path) = list_files(repo)?
         .into_iter()
         .find(|path| path.file_stem().is_some_and(|stem| stem == name))
     else {
@@ -108,14 +107,14 @@ pub fn freeze_includes(
     if aliases.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let Some(Ok(file)) = read_includes(repo).map_err(|err| format!("{err:#}"))? else {
+    let Some(Ok(file)) = read_includes(repo)? else {
         return Ok(BTreeMap::new());
     };
     let mut frozen = BTreeMap::new();
     for include in file.includes.iter().filter(|i| aliases.contains(&i.name)) {
         let commit = cache
             .resolve(&include.repository, &include.reference)
-            .map_err(|err| format!("include {}: {err}", include.name))?;
+            .with_context(|| format!("include {}", include.name))?;
         frozen.insert(
             include.name.clone(),
             FrozenInclude {
@@ -136,8 +135,8 @@ fn freeze_included_template(
     repo: &Path,
     name: &str,
     cache: &IncludeCache,
-) -> std::result::Result<BTreeMap<String, FrozenInclude>, String> {
-    let Some(Ok(file)) = read_includes(repo).map_err(|err| format!("{err:#}"))? else {
+) -> Result<BTreeMap<String, FrozenInclude>> {
+    let Some(Ok(file)) = read_includes(repo)? else {
         return Ok(BTreeMap::new());
     };
     let Some(include) = file
@@ -149,7 +148,7 @@ fn freeze_included_template(
     };
     let commit = cache
         .resolve(&include.repository, &include.reference)
-        .map_err(|err| format!("include {}: {err}", include.name))?;
+        .with_context(|| format!("include {}", include.name))?;
     Ok(BTreeMap::from([(
         include.name.clone(),
         FrozenInclude {

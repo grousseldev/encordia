@@ -244,9 +244,12 @@ pub async fn launch_workflow(
             let root = PathBuf::from(&project_root);
             let template = request.template.clone();
             let cache = context.include_cache.clone();
-            blocking(move || Ok(template::freeze_includes(&root, &template, &cache)))
-                .await?
-                .map_err(LaunchRefusal::FetchFailed)?
+            blocking(move || {
+                Ok(template::freeze_includes(&root, &template, &cache)
+                    .map_err(|err| format!("{err:#}")))
+            })
+            .await?
+            .map_err(LaunchRefusal::FetchFailed)?
         }
     };
     let reports = {
