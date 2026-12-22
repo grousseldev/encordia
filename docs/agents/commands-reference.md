@@ -689,6 +689,14 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   whatever the Permission, OpenCode and oh-my-pi nothing. A Retry, Resume or
   Takeover reuses the frozen commit (never resolves the ref again) and fetches
   only when its extraction is missing.
+  An Included template (milestone 15b, ticket #657) is launched by its name:
+  the Include that selects it is resolved as above and frozen with
+  `"template": true` in its `workflows.includes` entry. Its skills are plain
+  names looked up in the Shared repository's extraction only (never in the
+  project), each `# Skill` heading and each script of a skill directory being
+  an absolute path in the extraction; every step of the Workflow gets
+  `--add-dir <extraction>` (Claude Code and Copilot CLI). Retry, Resume and
+  Takeover read the same extraction.
   `POST /api/projects/{id}/workflows` (`{template, name?, inputs?,
   workflow_inputs?, cwd?, new_worktree?: {from}}`, exactly one of `cwd` and
   `new_worktree`: both or neither is `422`, nothing created, as for any

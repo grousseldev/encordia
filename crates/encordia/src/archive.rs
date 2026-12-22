@@ -2055,6 +2055,11 @@ pub struct FrozenInclude {
     #[serde(rename = "ref")]
     pub reference: String,
     pub commit: String,
+    /// The Workflow's template comes from this Include (an Included
+    /// template, spec #651, ticket #657): its skills are those of the Shared
+    /// repository, read in the extraction. Left out of the JSON when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub template: bool,
 }
 
 /// The Start point a Workflow worktree was created at (milestone 6j, ADR
@@ -10974,6 +10979,7 @@ mod tests {
                 repository: "file:///repos/shared".to_string(),
                 reference: "main".to_string(),
                 commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
+                template: false,
             },
         );
         let id = create_workflow(&mut conn, &workflow, Utc::now()).unwrap();
