@@ -3,7 +3,7 @@
 //! `encordia_core::workflow` on each, and renders `template check`'s
 //! report.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -294,11 +294,17 @@ impl IncludeScope {
     /// The Include as an Arming or a launch freezes it, for a trigger whose
     /// template comes from it (`trigger`: and the trigger itself).
     fn frozen(&self, trigger: bool) -> Option<FrozenInclude> {
-        let (commit, _) = self.cached.as_ref()?;
         let mut uses = vec![IncludeUse::Template];
         if trigger {
             uses.push(IncludeUse::Trigger);
         }
+        self.frozen_for(uses)
+    }
+
+    /// The Include at its cached commit for these `uses`; `None` when not
+    /// fetched.
+    fn frozen_for(&self, uses: Vec<IncludeUse>) -> Option<FrozenInclude> {
+        let (commit, _) = self.cached.as_ref()?;
         Some(FrozenInclude::new(&self.include, commit.clone(), uses))
     }
 
@@ -347,6 +353,8 @@ struct ProjectTriggers {
     /// For an Included trigger, by scope: only the templates its Include
     /// selects, and the skills of its Shared repository.
     scoped: Vec<TriggerContext>,
+    /// The Shared skills of the cached Includes, for the local templates.
+    shared: SharedSkills,
 }
 
 impl ProjectTriggers {
@@ -437,6 +445,7 @@ impl ProjectTriggers {
             entries,
             local,
             scoped,
+            shared: shared.clone(),
         })
     }
 
@@ -517,7 +526,21 @@ fn trigger_file(
                         );
                         included_template_texts(scope, name)
                     }
-                    None => template_texts(repo, "", false, name, template_files, skills),
+                    None => {
+                        let extractions = freeze_shared_skills(
+                            set,
+                            &shared_aliases_of(template_files, name),
+                            &mut includes,
+                            &mut errors,
+                        );
+                        template_texts(
+                            repo,
+                            "",
+                            name,
+                            (template_files, skills),
+                            (&set.shared, &extractions),
+                        )
+                    }
                 }
             }
         };
@@ -564,6 +587,53 @@ fn trigger_file(
     }
 }
 
+/// The aliases of the Shared skills the local template `name` lists; none
+/// for a template that is not a file or does not parse.
+fn shared_aliases_of(template_files: &[PathBuf], name: &str) -> BTreeSet<String> {
+    let Some(file) = template_files.iter().find(|file| stem_of(file) == name) else {
+        return BTreeSet::new();
+    };
+    let Ok(text) = fs::read_to_string(file) else {
+        return BTreeSet::new();
+    };
+    match workflow::check_frozen(&text) {
+        Ok(template) => workflows::shared_aliases(&template.steps),
+        Err(_) => BTreeSet::new(),
+    }
+}
+
+/// Freezes, in `includes`, the Include of each of `aliases` at its cached
+/// commit (an Arming never fetches), and gives their extractions by alias. An
+/// Include that is declared but not fetched is an error: its Shared skills
+/// cannot be armed. An alias the project does not declare is left to the
+/// template's check.
+fn freeze_shared_skills(
+    set: &ProjectTriggers,
+    aliases: &BTreeSet<String>,
+    includes: &mut BTreeMap<String, FrozenInclude>,
+    errors: &mut Vec<TemplateError>,
+) -> workflows::SharedExtractions {
+    let mut extractions = workflows::SharedExtractions::new();
+    for alias in aliases {
+        let Some(scope) = set.scopes.iter().find(|scope| scope.include.name == *alias) else {
+            continue;
+        };
+        match (scope.frozen_for(Vec::new()), scope.extraction()) {
+            (Some(frozen), Some(extraction)) => {
+                includes.insert(alias.clone(), frozen);
+                extractions.insert(alias.clone(), extraction.to_path_buf());
+            }
+            _ => errors.push(TemplateError {
+                line: None,
+                message: format!(
+                    "the Include {alias:?} is not fetched: its Shared skills cannot be armed"
+                ),
+            }),
+        }
+    }
+    extractions
+}
+
 /// The texts of the template `name` an Include selects, and of its skills,
 /// read in the extraction.
 fn included_template_texts(
@@ -577,10 +647,9 @@ fn included_template_texts(
     template_texts(
         extraction,
         &format!("{}/", scope.include.name),
-        true,
         name,
-        &files,
-        &scope.skills,
+        (&files, &scope.skills),
+        (&SharedSkills::default(), &own_extractions(extraction, true)),
     )
 }
 
@@ -697,23 +766,27 @@ fn collect_files(root: &Path, dir: &Path, visited: &mut Vec<PathBuf>, files: &mu
 /// `SKILL.md` that is there and cannot be read. Nothing for a template that
 /// has no file; only the template for one that is invalid (its skills are
 /// not known, and it is reported as invalid on its own). `root` is where the
-/// template and its skills are read (the repository, or the extraction of an
-/// Include when `own`, whose skills are those of the Shared repository) and
-/// `prefix` is put before each path (`<alias>/` for an Include).
+/// template and its local skills are read (the repository, or the extraction
+/// of an Include) and `prefix` is put before each path (`<alias>/` for an
+/// Include). `files` and `skills` are the template files and the skill names
+/// of `root`. `extractions` say where the other skills are read: the Shared
+/// repository's own skills ([`workflows::OWN_SKILLS`], for a template of an
+/// Include) and the Shared skills `<alias>/<skill>` of the cached Includes,
+/// whose texts have the path `<alias>/<path in the Shared repository>`;
+/// `shared` is what the template is checked against.
 fn template_texts(
     root: &Path,
     prefix: &str,
-    own: bool,
     name: &str,
-    template_files: &[PathBuf],
-    skills: &HashSet<String>,
+    (template_files, skills): (&[PathBuf], &HashSet<String>),
+    (shared, extractions): (&SharedSkills, &workflows::SharedExtractions),
 ) -> (Vec<ArmingText>, Vec<TemplateError>) {
     let mut texts = Vec::new();
     let mut unreadable = Vec::new();
     let Some(file) = template_files.iter().find(|file| stem_of(file) == name) else {
         return (texts, unreadable);
     };
-    let report = check_file(file, skills);
+    let report = check_file_with_shared_skills(file, skills, shared);
     let Some(template_text) = report.text else {
         return (texts, unreadable);
     };
@@ -725,17 +798,17 @@ fn template_texts(
     let Ok(template) = report.result else {
         return (texts, unreadable);
     };
-    let extractions = own_extractions(root, own);
-    let Ok(skill_paths) = workflows::step_skill_paths_with(root, &template.steps, &extractions)
+    let Ok(skill_paths) = workflows::step_skill_paths_with(root, &template.steps, extractions)
     else {
         return (texts, unreadable);
     };
     for step in &template.steps {
         for path in skill_paths.get(&step.id).into_iter().flatten() {
+            let (skill_root, skill_prefix) = skill_location(root, prefix, path, extractions);
             read_skill(
-                root,
-                prefix,
-                &relative_in(root, path),
+                &skill_root,
+                &skill_prefix,
+                &relative_in(&skill_root, path),
                 &mut texts,
                 &mut unreadable,
             );
@@ -752,6 +825,24 @@ fn own_extractions(root: &Path, own: bool) -> workflows::SharedExtractions {
     } else {
         BTreeMap::new()
     }
+}
+
+/// Where the skill at `path` is read and what its texts' paths start with:
+/// the extraction and `<alias>/` of a Shared skill (its path is in the
+/// extraction of its alias), else `root` and `prefix`.
+fn skill_location(
+    root: &Path,
+    prefix: &str,
+    path: &str,
+    extractions: &workflows::SharedExtractions,
+) -> (PathBuf, String) {
+    extractions
+        .iter()
+        .find(|(alias, extraction)| {
+            alias.as_str() != workflows::OWN_SKILLS && Path::new(path).starts_with(extraction)
+        })
+        .map(|(alias, extraction)| (extraction.clone(), format!("{alias}/")))
+        .unwrap_or_else(|| (root.to_path_buf(), prefix.to_string()))
 }
 
 /// `path` relative to `root` when it is under it (an own skill of an

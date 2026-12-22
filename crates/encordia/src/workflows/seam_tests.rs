@@ -24634,6 +24634,53 @@ async fn a_launch_with_armed_includes_freezes_them_without_resolving_the_ref_or_
 }
 
 #[tokio::test]
+async fn a_local_trigger_of_a_template_with_a_shared_skill_launches_at_the_armed_commit_without_fetching()
+ {
+    let (clock, _seconds) = manual_clock(chrono::Utc::now());
+    let setup = Setup::faked_at(clock).await;
+    let shared = setup.shared_skill("# first review\n");
+    let first = shared.git(&["rev-parse", "HEAD"]);
+    let (status, body) = setup
+        .send(
+            "POST",
+            &format!("/api/projects/{}/includes/fetch", setup.project_id),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let hold = setup.release_path("nightly");
+    setup.write_template(
+        "nightly",
+        &nightly_template(&hold).replace("skills: [tdd]", "skills: [tdd, shared/review]"),
+    );
+    setup.write_trigger("every-minute", EVERY_MINUTE);
+    setup
+        .arm(
+            "every-minute",
+            json!({ "cwd": setup.repo.to_str().unwrap() }),
+        )
+        .await;
+    // The branch moves and the Shared repository goes away: the Trigger
+    // manager must not resolve the ref, which would fetch.
+    shared.commit(".agents/skills/review/SKILL.md", "# second review\n");
+    std::fs::remove_dir_all(shared.dir.path().join(".git")).unwrap();
+
+    let (status, body) = setup.check_now("every-minute").await;
+
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let launched = setup.workflows_of("nightly", 1).await;
+    let id = launched[0]["id"].as_i64().unwrap();
+    assert_eq!(setup.frozen_includes(id)["shared"].commit, first);
+    let firings = setup.firings("every-minute");
+    assert_eq!(
+        firings[0].outcome,
+        crate::trigger_store::FiringOutcome::Launched,
+        "{firings:?}"
+    );
+    std::fs::write(&hold, "").unwrap();
+}
+
+#[tokio::test]
 async fn a_launch_follows_a_branch_ref_to_its_latest_commit() {
     let setup = Setup::faked().await;
     let shared = setup.shared_skill("# first review\n");
