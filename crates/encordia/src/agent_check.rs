@@ -389,9 +389,9 @@ mod tests {
     fn an_included_check_on_opencode_or_oh_my_pi_gets_no_add_dir() {
         for source in [StepSource::OpenCode, StepSource::Omp] {
             let step = step(source, Permissions::All);
-            let starts_with = starts(&step, &extraction());
-            assert!(!starts_with.is_empty());
-            assert!(starts_with.iter().flatten().all(|arg| arg != "--add-dir"));
+            let all_starts = starts(&step, &extraction());
+            assert!(!all_starts.is_empty());
+            assert!(all_starts.iter().flatten().all(|arg| arg != "--add-dir"));
         }
     }
 
