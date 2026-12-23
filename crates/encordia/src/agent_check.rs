@@ -397,10 +397,28 @@ mod tests {
 
     #[test]
     fn a_check_that_is_not_included_keeps_its_arguments() {
-        for source in [StepSource::ClaudeCode, StepSource::Copilot] {
+        let sources = [
+            StepSource::ClaudeCode,
+            StepSource::Omp,
+            StepSource::OpenCode,
+            StepSource::Copilot,
+        ];
+        for source in sources {
             for permissions in PERMISSIONS {
-                let args = &starts(&step(source, permissions), &[])[0];
-                assert!(!args.iter().any(|arg| arg == "--add-dir"), "{args:?}");
+                let step = step(source, permissions);
+                let (id, first, fallback) = start_of(&step, "Do it.", &[]).unwrap();
+                let id = id.unwrap_or_default();
+                let (raw_first, raw_fallback) = match source {
+                    StepSource::ClaudeCode => (args::claude_step_args(&id, &step, "Do it."), None),
+                    StepSource::Omp => (args::omp_step_args(&step, "Do it."), None),
+                    StepSource::OpenCode => (
+                        args::opencode_run_args(&id, &step),
+                        Some(args::opencode_fallback_args(&id, &step)),
+                    ),
+                    StepSource::Copilot => (args::copilot_step_args(&id, &step, "Do it."), None),
+                };
+                assert_eq!(first.args, raw_first);
+                assert_eq!(fallback.map(|start| start.args), raw_fallback);
             }
         }
     }
