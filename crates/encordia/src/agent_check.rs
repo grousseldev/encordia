@@ -115,8 +115,7 @@ pub fn run(spec: &AgentSpec, cancelled: &AtomicBool) -> Result<StructuredOutput,
         .ok_or("the trigger is no agent")?;
     let program = find_program(&spec.program, spec.path_var.clone())
         .ok_or_else(|| format!("program {} not found on PATH", spec.program))?;
-    let add_dirs: Vec<PathBuf> = spec.skills_root.iter().cloned().collect();
-    let (chosen, start, fallback) = start_of(&step, &prompt, &add_dirs)?;
+    let (chosen, start, fallback) = start_of(&step, &prompt, spec.skills_root.as_slice())?;
     // Linked before the process starts, so the session is never seen in the
     // Archive without its link.
     if let Some(id) = &chosen {
