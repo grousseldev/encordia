@@ -783,7 +783,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   an absolute path in the extraction; every step of the Workflow gets
   `--add-dir <extraction>` (Claude Code and Copilot CLI). Retry, Resume and
   Takeover read the same extraction. The agent check of an Included agent
-  trigger (read from the cache, never fetched) gets `--add-dir <extraction>` on
+  trigger (read from the Include cache, never fetched) gets `--add-dir <extraction>` on
   Claude Code and Copilot CLI too, whatever the Permission; OpenCode and
   oh-my-pi get nothing.
   `POST /api/workflows/{id}/cancel` (milestone 6g, ADR 0021, spec #238,
