@@ -387,10 +387,10 @@ mod tests {
 
     #[test]
     fn an_included_check_on_opencode_or_oh_my_pi_gets_no_add_dir() {
-        for source in [StepSource::OpenCode, StepSource::Omp] {
+        for (source, count) in [(StepSource::OpenCode, 2), (StepSource::Omp, 1)] {
             let step = step(source, Permissions::All);
             let all_starts = starts(&step, &extraction());
-            assert!(!all_starts.is_empty());
+            assert_eq!(all_starts.len(), count);
             assert!(all_starts.iter().flatten().all(|arg| arg != "--add-dir"));
         }
     }
