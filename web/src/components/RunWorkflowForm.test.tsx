@@ -18,6 +18,7 @@ function render(
   steps: Step[] = [],
   inputs: WorkflowInput[] = [],
   reads: WorkflowWorktreeReads = readyToStart,
+  startFrom: string | null = null,
 ) {
   return renderToStaticMarkup(
     <RunWorkflowForm
@@ -27,6 +28,7 @@ function render(
       inputs={inputs}
       steps={steps}
       worktreeReads={reads}
+      startFrom={startFrom}
       now={new Date(2026, 0, 5, 9, 7)}
       error={error}
       pending={false}
@@ -37,6 +39,22 @@ function render(
 }
 
 describe('RunWorkflowForm', () => {
+  it('replaces the directory choice by the fixed Workflow worktree line for a template with a Start ref', () => {
+    const markup = render(null, [], [], readyToStart, 'origin/{{source}}')
+
+    expect(markup).toContain('Workflow worktree from')
+    expect(markup).toContain('origin/{{source}}')
+    expect(markup).not.toContain('Working directory')
+    expect(markup).not.toContain('<select')
+  })
+
+  it('keeps the directory choice for a template with no Start ref', () => {
+    const markup = render()
+
+    expect(markup).toContain('Working directory')
+    expect(markup).not.toContain('Workflow worktree from')
+  })
+
   it('shows the name the server will generate as the optional name field placeholder', () => {
     const markup = render()
 

@@ -8,7 +8,7 @@ This file is the format and the design guidance, written for AI models first. `e
 
 - **Trigger**: a versioned file of a project (`.encordia/triggers/<name>.yaml`) that tells encordia when to launch a Workflow of one Template. It does nothing on a machine until armed there.
 - **Trigger kind**: what a Trigger watches: cron, Workflow end, command or agent.
-- **Arming**: the user accepting a Trigger on one machine, as its file, its template, the directory of each of its skills (`SKILL.md` and every other text file, scripts included) and its command script are now, with the local choice of the Workflow directory. Any later change to those texts puts the trigger back in "needs review".
+- **Arming**: the user accepting a Trigger on one machine, as its file, its template, the directory of each of its skills (`SKILL.md` and every other text file, scripts included) and its command script are now, with the local choice of the Workflow directory (none when the launched template has a `start_from`: its Workflow worktree is always made at that Start ref). Any later change to those texts puts the trigger back in "needs review".
 - **Trigger check**: one evaluation of an armed Trigger's condition (a cron due time, a Workflow end, its command, its agent session). A **Manual check** is one the user asks for ("Check now").
 - **Baseline check**: the check made at Arming, which consumes the current Occurrences without launching anything.
 - **Occurrence**: one thing a check found that may launch a Workflow: a key, an optional Subject and values.
@@ -33,6 +33,7 @@ NEVER:
 - Write two kinds under `when`, or an unknown key anywhere (a typo is never ignored). The top-level keys are `version`, `description`, `when`, `template`, `name`, `inputs`, and no others.
 - Target a template that uses the deprecated Step `input`: a trigger can only give Workflow `inputs`. Migrate the template first.
 - Put a directory, a branch or a worktree in the file: it is a local choice made at Arming.
+- Write a branch in the trigger to make its Workflow start there: put `start_from` in the launched template (`start_from: "origin/{{source}}"`, markers of its `inputs`, fed by the Occurrence `values`). Arming then shows the fixed line "Workflow worktree from `<start_from>`". A launch refused because the fetch fails or the ref is unknown is a `refused` Firing (recorded once per reason) that keeps the Occurrence key, so every Trigger check retries it.
 - Write markers in the `prompt` of an agent check or in a template: markers are replaced in `name` and `inputs` values only.
 - Close a cycle between `workflow_end` triggers (a template that launches itself included): refused.
 - Use a hard-coded secret or path in `run`, `prompt` or `inputs`: the file is versioned.

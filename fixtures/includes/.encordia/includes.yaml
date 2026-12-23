@@ -1,0 +1,16 @@
+version: 1
+extra: true
+includes:
+  - name: shared
+    repository: https://example.com/shared.git
+    ref: main
+    templates: [feature-spec, local]
+    triggers: [nightly, Bad Name]
+  - name: shared
+    repository: ""
+    ref: 1.5
+    templates: feature-spec
+  - name: Bad_Alias
+    repository: file:///tmp/shared.git
+    branch: main
+  - just text

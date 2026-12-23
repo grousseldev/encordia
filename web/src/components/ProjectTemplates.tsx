@@ -8,6 +8,7 @@
 // (`ProjectPage`); `null` is a list not loaded yet.
 
 import { Link } from 'react-router'
+import type { TemplateOrigin } from '../bindings/TemplateOrigin'
 import type { TemplateRow } from '../bindings/TemplateRow'
 import type { WorkflowRow } from '../bindings/WorkflowRow'
 import { plural, templatePath } from '../lib/format'
@@ -37,6 +38,18 @@ export function ProjectTemplates({
   )
 }
 
+/** Where a template comes from; `null` for a local one. */
+function originLabel(origin: TemplateOrigin): string | null {
+  switch (origin.kind) {
+    case 'local':
+      return null
+    case 'included':
+      return `${origin.include} @ ${origin.commit.slice(0, 7)}`
+    case 'not_fetched':
+      return `${origin.include} · not fetched`
+  }
+}
+
 function TemplateList({ projectId, templates, workflows, onRun }: ProjectTemplatesProps) {
   if (templates === null) {
     return <p className="mt-2 text-sm text-muted">Loading templates…</p>
@@ -64,7 +77,14 @@ function TemplateList({ projectId, templates, workflows, onRun }: ProjectTemplat
             >
               {template.name}
             </Link>
-            <span className="text-muted">{template.description}</span>
+            <span className="text-muted">
+              {originLabel(template.origin) !== null && (
+                <span className="mr-2 rounded border border-border px-1 font-mono text-xs">
+                  {originLabel(template.origin)}
+                </span>
+              )}
+              {template.description}
+            </span>
             {template.step_count === null ? (
               <span className="text-error">{`invalid · ${plural(template.errors.length, 'error')}`}</span>
             ) : (

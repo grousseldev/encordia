@@ -273,6 +273,22 @@ fn prompt_with_skills() {
 }
 
 #[test]
+fn prompt_with_a_shared_skill_gives_its_absolute_path_in_the_include_cache() {
+    let step = last_step("skills: [grilling, tdd]\ndeliverables_from: []");
+    let skills = paths(&[
+        ".agents/skills/grilling/SKILL.md",
+        "/data/encordia/includes/0f3a9c1d5b7e2a64/extractions/0123456789abcdef0123456789abcdef01234567/.agents/skills/review/SKILL.md",
+    ]);
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &PromptContext {
+            skills,
+            ..PromptContext::default()
+        }
+    ));
+}
+
+#[test]
 fn prompt_with_a_deliverable_description() {
     let step = last_step("deliverable: The list of commits made.\ndeliverables_from: []");
     insta::assert_snapshot!(build_prompt(&step, &PromptContext::default()));

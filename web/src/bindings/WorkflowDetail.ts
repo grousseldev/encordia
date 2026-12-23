@@ -24,6 +24,12 @@ cancelled_at: string | null,
  */
 start: WorkflowStart | null, 
 /**
+ * What the Worktree cleanup did to the Workflow worktree (milestone
+ * 6r, ADR 0061): `removed` or `kept: <reason>`; `null` when none was
+ * made, one recorded before schema v22 included.
+ */
+worktree_cleanup: string | null, 
+/**
  * The Trigger that launched the Workflow, as for [`WorkflowRow`].
  */
 trigger: WorkflowTriggerLink | null, 

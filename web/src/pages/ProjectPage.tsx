@@ -15,7 +15,9 @@ import {
   armTrigger,
   closeTerminal,
   disarmTrigger,
+  fetchIncludes,
   fetchProjectDetail,
+  fetchProjectIncludes,
   repositoryQuery,
   fetchSessions,
   fetchTemplateDetail,
@@ -27,6 +29,7 @@ import {
   fetchWorkflows,
   launchTerminal,
   launchWorkflow,
+  includeKeys,
   projectKeys,
   projectContextQuery,
   projectStatsQuery,
@@ -78,6 +81,20 @@ export function ProjectPage() {
     queryFn: () => fetchTemplates(id ?? 0),
     enabled: id !== null,
   })
+  // The project's Includes, read from the Include cache (never a fetch); the
+  // "Fetch includes" button is the only way to contact the network.
+  const includes = useQuery({
+    queryKey: includeKeys.list(id ?? 0),
+    queryFn: () => fetchIncludes(id ?? 0),
+    enabled: id !== null,
+  })
+  const fetchIncludesNow = useMutation({
+    mutationFn: (projectId: number) => fetchProjectIncludes(projectId),
+    onSuccess: (body, projectId) => {
+      queryClient.setQueryData(includeKeys.list(projectId), body)
+      return queryClient.invalidateQueries({ queryKey: templateKeys.list(String(projectId)) })
+    },
+  })
   // The template whose "Run" modal is open, and its steps for the modal's
   // input fields, read when it opens (same query as the template page).
   const [runName, setRunName] = useState<string | null>(null)
@@ -112,6 +129,14 @@ export function ProjectPage() {
     queryKey: triggerKeys.detail(id ?? 0, armName ?? ''),
     queryFn: () => fetchTriggerDetail(id ?? 0, armName ?? ''),
     enabled: id !== null && armName !== null,
+  })
+  // The open trigger's template: its Start ref (`start_from`) replaces the
+  // dialog's place choice.
+  const armTemplateName = armDetail.data?.template ?? null
+  const armTemplate = useQuery({
+    queryKey: templateKeys.detail(projectId, armTemplateName ?? ''),
+    queryFn: () => fetchTemplateDetail(projectId, armTemplateName ?? ''),
+    enabled: armTemplateName !== null,
   })
   // The project's Workflows, kept live by `workflow-change` (`live.ts`).
   const workflows = useQuery({
@@ -213,6 +238,15 @@ export function ProjectPage() {
       terminals={terminals.data ?? []}
       templates={templates.data ?? null}
       workflows={workflows.data ?? null}
+      includes={{
+        body: includes.data ?? null,
+        error: includes.error ? `Could not read the includes: ${includes.error.message}` : null,
+        fetching: fetchIncludesNow.isPending,
+        fetchError: fetchIncludesNow.isError ? 'Could not fetch the includes. Try again.' : null,
+        onFetch: () => {
+          if (id !== null) fetchIncludesNow.mutate(id)
+        },
+      }}
       launch={{
         error: launchError,
         pending: launch.isPending,
@@ -262,6 +296,7 @@ export function ProjectPage() {
             armName === null
               ? null
               : { name: armName, target: armTarget(armDetail.data, armDetail.isError) },
+          startFrom: armTemplate.data?.found ? armTemplate.data.detail.start_from : null,
           startPoints: {
             points: startPoints.data ?? null,
             error: startPoints.error

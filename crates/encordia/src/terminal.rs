@@ -387,6 +387,9 @@ pub struct StepLaunch {
     pub link: StepLink,
     pub step: Step,
     pub prompt: String,
+    /// The extractions of the Shared skills' Includes, given to the Source
+    /// as `--add-dir` ([`args::with_add_dirs`]).
+    pub add_dirs: Vec<PathBuf>,
 }
 
 /// The session of a Workflow step to reopen: no prompt, the Source reopens
@@ -394,6 +397,8 @@ pub struct StepLaunch {
 pub struct StepResume {
     pub link: StepLink,
     pub step: Step,
+    /// As [`StepLaunch::add_dirs`].
+    pub add_dirs: Vec<PathBuf>,
 }
 
 /// What to start: a new session of `source` in the directory `cwd` for
@@ -690,6 +695,20 @@ impl Terminals {
             return Vec::new();
         }
         answer.await.unwrap_or_default()
+    }
+
+    /// [`Terminals::list`] for a thread that is not async (the Workflow
+    /// engine's Worktree cleanup). Never call it from async code.
+    pub fn list_blocking(&self, project_id: Option<i64>) -> Vec<TerminalInfo> {
+        let (reply, answer) = oneshot::channel();
+        if self
+            .requests
+            .send(Request::List { project_id, reply })
+            .is_err()
+        {
+            return Vec::new();
+        }
+        answer.blocking_recv().unwrap_or_default()
     }
 
     /// Terminal `terminal_id`: `None` when there is no such Terminal.
@@ -1132,6 +1151,10 @@ impl Manager {
     }
 
     fn launch(&mut self, request: LaunchRequest) -> std::result::Result<Opened, LaunchError> {
+        let step_dirs = request
+            .step
+            .as_ref()
+            .map(|launch| (launch.step.source, launch.add_dirs.clone()));
         let (args, session_id, owner) = match (request.step, request.source) {
             (Some(launch), Source::ClaudeCode) => {
                 let session_id = new_session_id()?;
@@ -1205,6 +1228,10 @@ impl Manager {
                 (args, Some(session_id), Owner::Launched(labels))
             }
         };
+        let args = match step_dirs {
+            Some((source, dirs)) => args::with_add_dirs(source, args, &dirs),
+            None => args,
+        };
         self.spawn(NewTerminal {
             project_id: request.project_id,
             source: request.source,
@@ -1228,6 +1255,10 @@ impl Manager {
                 recorded: None,
             });
         }
+        let step_dirs = request
+            .step
+            .as_ref()
+            .map(|resume| (resume.step.source, resume.add_dirs.clone()));
         let (args, owner) = match (request.step, request.source) {
             (Some(resume), Source::ClaudeCode) => (
                 args::claude_interactive_resume_args(&request.session_id, &resume.step),
@@ -1266,6 +1297,10 @@ impl Manager {
                 };
                 (args, Owner::Launched(labels))
             }
+        };
+        let args = match step_dirs {
+            Some((source, dirs)) => args::with_add_dirs(source, args, &dirs),
+            None => args,
         };
         // The exited Terminals the step left behind, closed once its new
         // one runs (a resume that cannot start leaves them).

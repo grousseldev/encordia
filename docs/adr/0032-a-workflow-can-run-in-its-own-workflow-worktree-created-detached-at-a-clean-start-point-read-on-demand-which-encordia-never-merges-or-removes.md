@@ -32,3 +32,4 @@ It lives in `<data dir>/encordia/workflow-worktrees/<project id>/<YYYYMMDD-HHMMS
 - "Clean" is as of the last fetch; the first build in a fresh worktree starts from scratch (no `target/`, `node_modules`, local settings); `--max-parallel-items` stays global across Workflows.
 - A Retry, a Takeover or a Resume of a Workflow whose worktree is gone is refused with `directory <path> does not exist`.
 - Consistent with ADRs 0013, 0015, 0029 and 0031; amends none of them.
+- Amended by ADR 0061: a Workflow can also start at a template's Start ref, and Encordia removes the Workflow worktree on its own at `done` and `cancelled` when nothing can be lost (Worktree cleanup); the options "template field" and "removal at `done`" are now chosen.

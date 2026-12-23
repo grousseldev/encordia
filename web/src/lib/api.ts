@@ -21,6 +21,7 @@ import type { StartPoint } from '../bindings/StartPoint'
 import type { SourceKind } from '../bindings/SourceKind'
 import type { StepDiff } from '../bindings/StepDiff'
 import type { SubscriptionRow } from '../bindings/SubscriptionRow'
+import type { IncludesBody } from '../bindings/IncludesBody'
 import type { TemplateDetail } from '../bindings/TemplateDetail'
 import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TemplateWorkflowRow } from '../bindings/TemplateWorkflowRow'
@@ -151,6 +152,11 @@ export const projectKeys = {
  * repository on demand, so no SSE event (`live.ts`) and no declare or hide
  * refreshes them; they refetch on the query client's usual triggers only.
  * `projectId` is the route segment. */
+export const includeKeys = {
+  /** A project's Includes, as the Include cache holds them. */
+  list: (projectId: number) => ['includes', projectId] as const,
+}
+
 export const templateKeys = {
   /** A project's template list. */
   list: (projectId: string) => ['templates', projectId] as const,
@@ -332,6 +338,29 @@ export async function fetchTemplates(projectId: number): Promise<TemplateRow[]> 
     throw new Error(`GET ${url} failed: ${response.status}`)
   }
   return (await response.json()) as TemplateRow[]
+}
+
+/** `GET /api/projects/{project_id}/includes`: the project's Includes with
+ * their cached commit, read from the Include cache only (never fetches). */
+export async function fetchIncludes(projectId: number): Promise<IncludesBody> {
+  const url = `/api/projects/${projectId}/includes`
+  const response = await apiFetch(url)
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as IncludesBody
+}
+
+/** `POST /api/projects/{project_id}/includes/fetch`: fetches every Include
+ * into the Include cache; the answer is the list, each Include with the
+ * error of its own failure. */
+export async function fetchProjectIncludes(projectId: number): Promise<IncludesBody> {
+  const url = `/api/projects/${projectId}/includes/fetch`
+  const response = await apiFetch(url, { method: 'POST' })
+  if (!response.ok) {
+    throw new Error(`POST ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as IncludesBody
 }
 
 /** `GET /api/projects/{project_id}/triggers`: the project's triggers, in
@@ -917,8 +946,12 @@ export async function fetchSessionBlob(
 
 /** Where a Workflow runs: `cwd`, the project's root or one of its worktrees,
  * or `newWorktree`, a new Workflow worktree (milestone 6j, ADR 0032) started
- * from a Start point's `ref`. */
-export type WorkflowPlace = { cwd: string } | { newWorktree: { from: string } }
+ * from a Start point's `ref`, or `startRef`, no choice at all: the template
+ * names where its Workflow worktree starts (`start_from`, spec #636). */
+export type WorkflowPlace =
+  | { cwd: string }
+  | { newWorktree: { from: string } }
+  | { startRef: true }
 
 /** What a launch needs: the project and template to run, where it runs and
  * an optional name (the server generates one when it is absent). */
@@ -948,7 +981,12 @@ export type LaunchWorkflowResult = { ok: true; workflowId: number } | { ok: fals
  * Workflow's id. */
 export async function launchWorkflow(request: LaunchWorkflowRequest): Promise<LaunchWorkflowResult> {
   const { projectId, template, name, workflowInputs, inputs } = request
-  const place = 'cwd' in request ? { cwd: request.cwd } : { new_worktree: request.newWorktree }
+  const place =
+    'cwd' in request
+      ? { cwd: request.cwd }
+      : 'newWorktree' in request
+        ? { new_worktree: request.newWorktree }
+        : {}
   const url = `/api/projects/${projectId}/workflows`
   const response = await apiFetch(url, {
     method: 'POST',

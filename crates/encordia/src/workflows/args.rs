@@ -22,7 +22,31 @@
 //! available" and the run goes on without the command, so a step that must
 //! run commands needs `permissions: all`.
 
-use encordia_core::workflow::{Permissions, Step};
+use std::path::PathBuf;
+
+use encordia_core::workflow::{Permissions, Step, StepSource};
+
+/// `args` with `--add-dir <dir>` for each extraction of a Shared skill's
+/// Include (ADR 0067), whatever the Permissions: Claude Code and Copilot CLI
+/// only, OpenCode and oh-my-pi get `args` as they are. For Claude Code the
+/// flags go before the `--` that precedes the prompt (a variadic flag ends
+/// at it); for Copilot CLI, whose prompt is a `--prompt=` argument, at the end.
+pub fn with_add_dirs(source: StepSource, mut args: Vec<String>, dirs: &[PathBuf]) -> Vec<String> {
+    let flags: Vec<String> = match source {
+        StepSource::ClaudeCode | StepSource::Copilot => dirs
+            .iter()
+            .flat_map(|dir| ["--add-dir".to_string(), dir.to_string_lossy().into_owned()])
+            .collect(),
+        StepSource::Omp | StepSource::OpenCode => return args,
+    };
+    let at = match source {
+        StepSource::ClaudeCode => args.iter().position(|arg| arg == "--"),
+        _ => None,
+    }
+    .unwrap_or(args.len());
+    args.splice(at..at, flags);
+    args
+}
 
 /// Claude Code's arguments for a new step session: print mode with
 /// streamed JSON (`--verbose` is required with it), the session id
@@ -421,6 +445,85 @@ mod tests {
             permissions,
             deliverables_from: Vec::new(),
         }
+    }
+
+    const ALL_PERMISSIONS: [Permissions; 3] =
+        [Permissions::Default, Permissions::Edits, Permissions::All];
+
+    fn extraction() -> Vec<PathBuf> {
+        vec![PathBuf::from("/cache/abc/extractions/0123")]
+    }
+
+    #[test]
+    fn claude_code_and_copilot_get_the_extraction_as_add_dir_whatever_the_permissions() {
+        for permissions in ALL_PERMISSIONS {
+            let claude = step(StepSource::ClaudeCode, Effort::High, permissions);
+            let copilot = step(StepSource::Copilot, Effort::High, permissions);
+            let claude_runs = [
+                claude_step_args("id", &claude, "Do it."),
+                claude_resume_args("id", &claude, "Do it."),
+                claude_interactive_step_args("id", &claude, "Do it."),
+                claude_interactive_resume_args("id", &claude),
+            ];
+            let copilot_runs = [
+                copilot_step_args("id", &copilot, "Do it."),
+                copilot_resume_args("id", &copilot, "Do it."),
+                copilot_interactive_step_args("id", &copilot, "Do it."),
+                copilot_interactive_resume_args("id", &copilot),
+            ];
+
+            for args in claude_runs {
+                let with = with_add_dirs(StepSource::ClaudeCode, args.clone(), &extraction());
+                let at = with.iter().position(|arg| arg == "--add-dir").unwrap();
+                assert_eq!(with[at + 1], "/cache/abc/extractions/0123", "{with:?}");
+                assert_eq!(with.len(), args.len() + 2);
+                if let Some(dashes) = with.iter().position(|arg| arg == "--") {
+                    assert!(at + 2 <= dashes, "before the prompt: {with:?}");
+                    assert_eq!(with[dashes + 1..], args[args.len() - 1..], "{with:?}");
+                }
+            }
+            for args in copilot_runs {
+                let with = with_add_dirs(StepSource::Copilot, args.clone(), &extraction());
+                assert_eq!(&with[..args.len()], &args[..], "{with:?}");
+                assert_eq!(
+                    with[args.len()..],
+                    ["--add-dir", "/cache/abc/extractions/0123"]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn opencode_and_oh_my_pi_get_no_add_dir() {
+        for permissions in ALL_PERMISSIONS {
+            let omp = omp_step_args(&step(StepSource::Omp, Effort::Low, permissions), "p");
+            let opencode = opencode_run_args(
+                "ses_x",
+                &step(StepSource::OpenCode, Effort::Low, permissions),
+            );
+
+            assert_eq!(
+                with_add_dirs(StepSource::Omp, omp.clone(), &extraction()),
+                omp
+            );
+            assert_eq!(
+                with_add_dirs(StepSource::OpenCode, opencode.clone(), &extraction()),
+                opencode
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_without_shared_skill_keeps_its_arguments() {
+        let claude = claude_step_args(
+            "id",
+            &step(StepSource::ClaudeCode, Effort::Low, Permissions::All),
+            "p",
+        );
+        assert_eq!(
+            with_add_dirs(StepSource::ClaudeCode, claude.clone(), &[]),
+            claude
+        );
     }
 
     const EFFORTS: [(Effort, &str); 5] = [

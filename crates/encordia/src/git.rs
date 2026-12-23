@@ -38,6 +38,9 @@ const TIMEOUT_REASON: &str = "git timed out after 5 s";
 /// How long, once `SIGKILL` was sent, a timed-out read waits for git.
 const KILL_WAIT: Duration = Duration::from_secs(1);
 
+/// How long [`Git::fetch_branch`] may take.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// The largest blob [`Git::read_blob`] gives: 1 MiB.
 const MAX_BLOB_BYTES: u64 = 1024 * 1024;
 
@@ -65,6 +68,9 @@ pub struct WorktreeLock {
 pub struct Git {
     path: Option<OsString>,
     read_budget: Duration,
+    /// Every call sets `GIT_TERMINAL_PROMPT=0`: git never asks for a
+    /// credential.
+    never_prompts: bool,
 }
 
 impl Git {
@@ -74,7 +80,23 @@ impl Git {
         Git {
             path,
             read_budget: READ_BUDGET,
+            never_prompts: false,
         }
+    }
+
+    /// This `git` where every call sets `GIT_TERMINAL_PROMPT=0`, so that none
+    /// asks for a credential (the Include cache, ADR 0066).
+    pub fn never_prompting(self) -> Git {
+        Git {
+            never_prompts: true,
+            ..self
+        }
+    }
+
+    /// `GIT_TERMINAL_PROMPT=0` when this `git` never prompts.
+    fn prompt_env(&self) -> Option<(&'static str, &'static OsStr)> {
+        self.never_prompts
+            .then_some(("GIT_TERMINAL_PROMPT", OsStr::new("0")))
     }
 
     /// This `git` with a shorter budget per directory for its reads of the
@@ -153,6 +175,115 @@ impl Git {
         let path = path_arg(path)?;
         self.run(dir, &["worktree", "add", "--detach", path, commit])?;
         Ok(())
+    }
+
+    /// The names of the remotes of the repository `dir` belongs to
+    /// (`git remote`).
+    pub fn remotes(&self, dir: &Path) -> Result<Vec<String>> {
+        let output = self.run(dir, &["remote"])?;
+        Ok(output.lines().map(str::to_string).collect())
+    }
+
+    /// `git fetch --end-of-options <remote> <branch>`, which never asks for credentials
+    /// (`GIT_TERMINAL_PROMPT=0`) and is killed after 60 s. The error is the
+    /// first line of git's stderr, or `timed out after 60s`.
+    pub fn fetch_branch(&self, dir: &Path, remote: &str, branch: &str) -> Result<(), String> {
+        let budget = ReadBudget {
+            deadline: Instant::now() + FETCH_TIMEOUT,
+        };
+        let (status, _, stderr) = self
+            .spawn_bounded(
+                dir,
+                false,
+                &["fetch", "--end-of-options", remote, branch],
+                &[("GIT_TERMINAL_PROMPT", OsStr::new("0"))],
+                &budget,
+                "timed out after 60s",
+            )
+            .map_err(|err| format!("{err:#}"))?;
+        if status.success() {
+            return Ok(());
+        }
+        Err(stderr
+            .lines()
+            .next()
+            .unwrap_or("git fetch failed")
+            .to_string())
+    }
+
+    /// `git init --bare` of the new directory `git_dir`, the first step of
+    /// an Include cache entry (ADR 0066).
+    pub fn init_bare(&self, git_dir: &Path) -> Result<()> {
+        let parent = git_dir
+            .parent()
+            .ok_or_else(|| anyhow!("{} has no parent", git_dir.display()))?;
+        std::fs::create_dir_all(parent)?;
+        let target = git_dir.to_string_lossy();
+        self.run(parent, &["init", "--bare", "--quiet", "--", &target])?;
+        Ok(())
+    }
+
+    /// Fetches every branch and tag of the repository `url` into the bare
+    /// repository `git_dir`, with the user's git credentials, never asking
+    /// for one (on a [`Git::never_prompting`]), killed after 60 s. The error is the
+    /// first line of git's stderr, or `timed out after 60s`.
+    pub fn fetch_all(&self, git_dir: &Path, url: &str) -> Result<()> {
+        let budget = ReadBudget {
+            deadline: Instant::now() + FETCH_TIMEOUT,
+        };
+        let (status, _, stderr) = self.spawn_bounded(
+            git_dir,
+            false,
+            &[
+                "fetch",
+                "--quiet",
+                "--update-head-ok",
+                "--end-of-options",
+                url,
+                "+refs/heads/*:refs/heads/*",
+                "+refs/tags/*:refs/tags/*",
+            ],
+            &[("GIT_TERMINAL_PROMPT", OsStr::new("0"))],
+            &budget,
+            "timed out after 60s",
+        )?;
+        if status.success() {
+            return Ok(());
+        }
+        bail!("{}", stderr.lines().next().unwrap_or("git fetch failed"))
+    }
+
+    /// Writes the tree of `commit` as a tar archive to `tar_path`
+    /// (`git archive`), from the repository `git_dir`.
+    pub fn archive(&self, git_dir: &Path, commit: &str, tar_path: &Path) -> Result<()> {
+        let output = tar_path.to_string_lossy();
+        self.run(
+            git_dir,
+            &[
+                "archive",
+                "--format=tar",
+                &format!("--output={output}"),
+                commit,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The commit the ref `reference` resolves to (`git rev-parse --verify
+    /// --end-of-options <ref>^{commit}`), `None` when it resolves to none.
+    pub fn rev_parse_commit(&self, dir: &Path, reference: &str) -> Result<Option<String>> {
+        let spec = format!("{reference}^{{commit}}");
+        let output = self.output(
+            dir,
+            &["rev-parse", "--verify", "--end-of-options", &spec],
+            &[],
+        )?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        Ok(Some(
+            String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        ))
     }
 
     /// Whether the local branch `branch` exists.
@@ -681,15 +812,33 @@ impl Git {
         env: &[(&str, &OsStr)],
         budget: &ReadBudget,
     ) -> Result<(ExitStatus, Vec<u8>, String)> {
+        self.spawn_bounded(dir, true, args, env, budget, TIMEOUT_REASON)
+    }
+
+    /// [`Git::spawn_read_bytes`] that, unless `read_only`, takes locks as
+    /// git pleases, and whose timeout is the error `timeout_reason`.
+    fn spawn_bounded(
+        &self,
+        dir: &Path,
+        read_only: bool,
+        args: &[&str],
+        env: &[(&str, &OsStr)],
+        budget: &ReadBudget,
+        timeout_reason: &str,
+    ) -> Result<(ExitStatus, Vec<u8>, String)> {
         let program = self
             .program()
             .ok_or_else(|| anyhow!("git was not found on the PATH"))?;
         if budget.remaining().is_zero() {
-            bail!(TIMEOUT_REASON);
+            bail!("{timeout_reason}");
         }
-        let mut child = Command::new(program)
-            .arg("--no-optional-locks")
+        let mut command = Command::new(program);
+        if read_only {
+            command.arg("--no-optional-locks");
+        }
+        let mut child = command
             .args(args)
+            .envs(self.prompt_env())
             .envs(env.iter().copied())
             .current_dir(dir)
             .stdin(Stdio::null())
@@ -712,7 +861,7 @@ impl Git {
                 // mount) dies only once that I/O returns: answer anyway,
                 // the waiting thread reaps it later.
                 let _ = exited_rx.recv_timeout(KILL_WAIT);
-                bail!(TIMEOUT_REASON);
+                bail!("{timeout_reason}");
             }
             Err(RecvTimeoutError::Disconnected) => bail!("git {}: lost", args.join(" ")),
         };
@@ -754,6 +903,7 @@ impl Git {
             .ok_or_else(|| anyhow!("git was not found on the PATH"))?;
         Ok(Command::new(program)
             .args(args)
+            .envs(self.prompt_env())
             .envs(env.iter().copied())
             .current_dir(dir)
             .output()?)

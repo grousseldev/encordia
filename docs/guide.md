@@ -95,6 +95,41 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
 
 ## Install
 
+**With Homebrew (macOS, Linux).** The tap `grousseldev/homebrew-tap` installs
+the prebuilt binary of the latest final Release (no Rust or Node needed, no
+dependency pulled), on macOS (Apple Silicon and Intel) and on Linux (`x86_64`
+and `aarch64`, Linuxbrew):
+
+```sh
+brew install grousseldev/tap/encordia
+encordia --version
+```
+
+Homebrew checks the archive against the SHA-256 published with the Release.
+`brew info encordia` reminds you that the Sources (Claude Code, oh-my-pi,
+OpenCode, Copilot CLI) are installed separately and that `git` is
+recommended. A pre-release is never published to the tap. The Linux binaries
+are built on Ubuntu 22.04, so they need glibc 2.35 at most.
+
+**With APT (Ubuntu 22.04+, Debian 12+).** The signed repository
+`grousseldev/apt` serves a `.deb` for `amd64` and `arm64`. Add the key and the
+source once, then install:
+
+```sh
+sudo mkdir -p /etc/apt/keyrings
+curl -fsSL https://grousseldev.github.io/apt/encordia.gpg | sudo tee /etc/apt/keyrings/encordia.gpg >/dev/null
+echo "deb [signed-by=/etc/apt/keyrings/encordia.gpg] https://grousseldev.github.io/apt stable main" | sudo tee /etc/apt/sources.list.d/encordia.list
+sudo apt update
+sudo apt install encordia
+encordia --version
+```
+
+The key is only trusted for this repository (`signed-by=`). The package
+depends on glibc only and recommends `git`. Every version stays in the
+repository (`sudo apt install encordia=<version>` to pin or downgrade); a
+pre-release is never published there. If the signing key is ever rotated,
+download the new `encordia.gpg` the same way.
+
 **From a GitHub Release** (no Rust or Node needed; macOS and Linux, the
 archive is built for the machine that cut the release). Download
 `encordia-v<version>-<target>.tar.gz` and its `.sha256` from the
@@ -158,16 +193,54 @@ commit is pushed with the `RELEASE_TOKEN` repository secret (a fine-grained
 token with `Contents: Read and write`, or a GitHub App token), so that a branch
 protection requiring pull requests on `main` can let its owner bypass it.
 
-**Update.** `git pull`, then run `scripts/install.sh` again. Your Archive and
-access token are kept.
+**Publishing to the Package channels.** After `publish`, the `Release`
+workflow calls the reusable workflow `.github/workflows/packages.yml` for a
+final version (never for a pre-release). Its `homebrew` job writes the formula
+with `scripts/homebrew-formula.sh <tag> <dir with the four .sha256 files>`,
+pushes it to `grousseldev/homebrew-tap` with the `HOMEBREW_TAP_TOKEN`
+repository secret (a fine-grained token with `Contents: Read and write` on the
+tap only), then runs `brew install grousseldev/tap/encordia` and
+`encordia --version` on macOS. Its `apt` job builds the `.deb` files with
+`cargo-deb` from the Linux binaries of the Release, adds them to
+`grousseldev/apt`, rebuilds `Packages` and `Release` with `apt-ftparchive`
+(suite `stable`, component `main`), signs `InRelease` and `Release.gpg` with
+the `APT_SIGNING_KEY` repository secret (an armored GPG private key with no
+passphrase), pushes with the `APT_REPO_TOKEN` secret (a fine-grained token
+with `Contents: Read and write` on `grousseldev/apt` only; the repository is
+served by GitHub Pages from `main`), then installs the package in
+`ubuntu:22.04` and `debian:12` containers and runs `encordia --version`. The Release is already published by then: a
+failure there only turns the run red. To redo it, start the `Publish packages`
+workflow from the Actions tab with the `tag` of the Release (for example
+`v1.4.0`); it refuses a pre-release and a tag with no Release.
 
-**Uninstall.**
+**Update.** With Homebrew: `brew update && brew upgrade encordia`. With APT:
+`sudo apt update && sudo apt install --only-upgrade encordia` (`apt upgrade`
+does it with your other packages). From a
+checkout: `git pull`, then run `scripts/install.sh` again. From a Release
+archive: download the new one and replace the binary. Your Archive and access
+token are kept. When `serve` or `index` starts, Encordia tells you on stderr
+if a newer version exists (see Privacy); it never updates itself.
+
+**Uninstall.** With Homebrew:
+
+```sh
+brew uninstall encordia
+```
+
+With APT (removing the source and the key is optional):
+
+```sh
+sudo apt remove encordia
+sudo rm /etc/apt/sources.list.d/encordia.list /etc/apt/keyrings/encordia.gpg
+```
+
+From source:
 
 ```sh
 cargo uninstall Encordia          # add --root "$CARGO_INSTALL_ROOT" if you set it
 ```
 
-That removes the binary only. What Encordia wrote stays until you delete it
+Each removes the binary only. What Encordia wrote stays until you delete it
 by hand:
 
 | | macOS | Linux |
@@ -182,9 +255,11 @@ The worktrees are inside the data directory, so deleting it removes them; the
 branches `encordia/<workflow id>/<item id>` and `encordia/session/<name>`
 they used stay in your repositories until you delete them with git (and
 `git worktree prune` forgets the entries of the directories that are gone).
-Unlike an item's, a Session worktree and a Workflow worktree are yours:
-Encordia never merges, prunes or removes them on its own, and what you did
-not commit there is lost with the directory. Remove one with "Remove
+Unlike an item's, a Session worktree is yours: Encordia never merges, prunes
+or removes it on its own. A Workflow worktree is Encordia's to clean up when
+its Workflow becomes `done` or `cancelled` (see Worktree cleanup, below); it
+keeps it whenever something could be lost. What you did not commit in a
+worktree is lost with the directory. Remove one with "Remove
 worktree" in the project page's Repository section, or with `git worktree
 remove <path>`, when its work is safe to drop. The
 Archive keeps sessions that
@@ -412,6 +487,30 @@ directory count. This repository's own templates are the reference cases:
 `feature-spec.yaml` (idea to spec issue), `feature-impl.yaml` (spec to PR)
 and `bugfix.yaml` (a bug report to a PR).
 
+A template may name where its Workflow starts with a top-level `start_from`
+(the **Start ref**), for example `start_from: "origin/{{source}}"`. Only
+`{{id}}` markers of the template's `inputs` are allowed, and `template check`
+reports an unknown marker on the line of the key. A Workflow of such a template
+always runs in a Workflow worktree that Encordia creates at that ref (a local
+branch, a remote branch, a tag or a SHA). The Run box and the Arming dialog show
+the fixed line "Workflow worktree from `<start_from>`" and offer no directory
+choice. When the ref is `<remote>/<branch>` (a remote of `git remote`),
+Encordia first runs `git fetch <remote> <branch>` (no credential prompt, 60 s
+at most); a tag or a SHA needs no network. A launch whose fetch fails is
+refused with `409 fetch <remote> <branch> failed: …`, one whose ref does not
+resolve with `409 unknown ref <ref>`, and nothing is created. The resolved
+commit is the Workflow's Start point.
+
+**Worktree cleanup.** When a Workflow that runs in a Workflow worktree becomes
+`done` or `cancelled`, Encordia removes the worktree, without force, unless
+something could be lost: Uncommitted files (untracked ones included), commits
+no branch keeps, a running Terminal or another Workflow in progress in it, or a
+lock. It never deletes a branch and never cleans up a `failed` or `stopped`
+Workflow. The Workflow header shows "Workflow worktree removed" or "kept:
+<reason>"; a kept worktree stays removable from the Repository section. The
+steps' sessions of a cleaned-up Workflow can no longer be resumed (`directory
+<path> does not exist`).
+
 A template is written by the team that runs it, so it is validated strictly
 (ADR 0007): a typo, a missing key or a forbidden combination is an error
 reported with its line, never silently ignored. The complete format (every
@@ -450,6 +549,9 @@ a step) still works but is deprecated: `template check` prints a `warning:`
 line under the template, and its page shows an amber notice, without ever
 refusing anything; declare the question in `inputs` and write its `{{id}}` in
 the prompt instead.
+
+**Shared templates.** A project can take templates, triggers and skills from
+another git repository instead of copying them: see Includes, below.
 
 **`encordia template check [--project <dir>] [<file>]`** validates
 templates and lists every error in one run:
@@ -519,6 +621,82 @@ runs the template).
 checks every template, then every trigger of
 `.encordia/triggers/`, and with `<file>` a file with a top-level `when` key
 is checked as a trigger and any other file as a template.
+
+### Includes
+
+**`.encordia/includes.yaml`** declares the **Includes** of a project, the
+shared templates, triggers and skills taken from another git repository (a
+**Shared repository**, organised like an Encordia project: `.encordia/workflows/`,
+`.encordia/triggers/`, `.agents/skills/`):
+
+```yaml
+version: 1
+includes:
+  - name: team                       # the alias: a-z, 0-9 and "-"
+    repository: git@github.com:acme/encordia-shared.git
+    ref: main                        # a branch, a tag or a SHA
+    templates: [feature-spec]        # optional, taken by file name
+    triggers: [weekly-deps]          # optional, taken by file name
+```
+
+`template check` validates the file strictly, with the line of each error: only
+the keys above, `version: 1`, an alias that follows the id rule, and a template
+or trigger name that the project (or another Include) does not already have.
+A selected name the Shared repository does not have is an error at the line of
+the name, so a rename upstream does not go unnoticed. The Shared repository's
+own `includes.yaml` is ignored (no nested Includes).
+
+**Fetching.** Encordia keeps an **Include cache** under
+`<data dir>/encordia/includes/` (one bare clone per Shared repository, one
+read-only extraction per commit) and fetches it only at explicit moments, with
+your own git credentials (never a prompt, 60 s at most per repository):
+
+- the **Fetch includes** button of the project page, which fetches every
+  Include and shows each one's short commit, or "not fetched" with git's
+  message when it failed (the others are not affected);
+- the launch of a Workflow that uses an Include, when its ref is a branch (so
+  that it runs the latest texts), or when the commit it froze is missing from
+  the cache. A tag or a SHA already in the cache is not fetched again, and a
+  failed fetch refuses the launch with git's message (`409`), never falling back
+  on an older commit.
+
+Everything else works offline from the cache: the template list, the template
+page, `template check`, the Triggers list and every Trigger check. An Include
+never fetched is shown as "not fetched", not as an error, and
+`template check` says so when it cannot check what the Include brings.
+
+**Included templates.** The templates an Include lists appear in the template
+list under their own name, with their origin next to the description (the
+alias and short commit, or "not fetched"), and launch like any other. Their
+skills (and the scripts in a skill's directory) are those of the Shared
+repository only, never of the project. `template check` validates them too,
+from the cache, after the local templates (`feature-spec (team @ 1a2b3c4)`),
+and a skill they use that only your project has makes them invalid.
+
+**Shared skills.** A step of a local template may list a skill of a Shared
+repository as `<alias>/<skill>` in `skills`, for instance `team/tdd`.
+`template check` looks for it in the cache and reports an unknown alias, an
+unknown skill, or that the Include is not fetched yet. The skill's `SKILL.md`
+is put in the prompt as for a local skill, under its absolute path in the
+cache, and Claude Code and Copilot CLI steps may read the rest of the skill's
+directory there (`--add-dir`).
+
+**What a Workflow freezes.** A Workflow that uses an Include freezes its
+commit at launch. A Retry, a Resume or a Takeover reads the frozen commit,
+never the ref again, and fetches only if that commit is no longer in the cache.
+
+**Included triggers.** The triggers an Include lists appear in the Triggers
+list with the project's own and are armed like them. A local trigger may also
+launch a template an Include brings, or a local template that lists Shared
+skills. **Arming freezes the Include commit** and shows, as texts to review,
+the trigger, the template, every skill and the script of a command trigger,
+the ones of the Shared repository with the path `<alias>/…`. The Trigger
+manager only reads the cache: its checks and launches use the armed commit and
+never fetch, so a Trigger runs nothing you have not read. After a new commit
+(fetched through the button) that changes one of those texts, the trigger is
+**needs review** until you arm it again; when the Include or the trigger's name
+disappears from `includes.yaml` it is **removed**. An Include that is not
+fetched makes the triggers that need it invalid until you fetch it.
 
 ## Triggers
 
@@ -764,7 +942,12 @@ for each text, the diff between what was armed and what is there now (a first
 Arming shows every file as added), the file's errors (Arm is off while there
 are any) and the local choice: the project root or one of its worktrees, or a
 **new Workflow worktree** from a Start point (the Default branch by default),
-made at each launch from the armed ref, which must then be clean. For a
+made at each launch from the armed ref, which must then be clean. When the
+template has a `start_from` (see Start ref, below), the dialog shows the fixed
+line "Workflow worktree from `<start_from>`" instead of that choice. A launch
+of such a trigger that is refused because the fetch fails or the ref does not
+resolve is recorded as a `refused` Firing (once per reason, not at every check) and
+keeps its Occurrence key, so every Trigger check retries it. For a
 structured command or an agent, the dialog also has an "Include current
 occurrences" box (see Baseline check below).
 
@@ -3143,6 +3326,15 @@ refresh button. Encordia only reads the Project context, it never writes it.
    the history of a trigger disarmed then deleted, #405); 10b the `command` kind, with its edge and structured modes and
    the Baseline check (done: see Triggers); 10c the `agent` kind, its checks
    being sessions outside any Workflow, with their cost (done: see Triggers).
+14. Distribution through package managers: 14a Homebrew (`brew install
+   grousseldev/tap/encordia`, written by the Release pipeline); 14c a signed
+   APT repository (`sudo apt install encordia`); 14b the Update check (one
+   stderr line at `serve` and `index` startup when a newer version is
+   published).
+15. Shared templates: Includes declared in `.encordia/includes.yaml` and
+   fetched only at explicit moments into the Include cache: 15a Shared skills
+   `<alias>/<skill>`, 15b Included templates, 15c Included triggers armed with
+   the frozen Include commit (done: see Includes).
 
 Later: re-run a subagent with an edited prompt, control a running agent.
 
@@ -3218,6 +3410,25 @@ make. Claude Code's Subscription is read from the cache it keeps in
 `~/.claude.json`, with no network and no token (Encordia never reads the macOS
 Keychain or `~/.claude/.credentials.json`). A Source you do not track is never
 read. Your transcripts are still sent nowhere.
+
+### Update check
+
+When `serve` or `index` starts, a background thread asks GitHub
+(`GET https://api.github.com/repos/grousseldev/encordia/releases/latest`, 3 s
+timeout, `User-Agent: encordia/<version>` and
+`Accept: application/vnd.github+json` headers, nothing else about you or your
+sessions) whether a newer final version was published, and prints one stderr
+line: `encordia <latest> is available (you have <current>): <command>`. The
+command matches how Encordia was installed: `brew upgrade encordia` for
+Homebrew, `sudo apt update && sudo apt install --only-upgrade encordia` for
+APT, the Releases page otherwise. The answer is cached for 24 hours in
+`update-check.json` of the cache directory (`encordia/`), so GitHub is called
+at most once a day; an offline machine retries at most once a day too. It
+never delays startup (a short `index` run waits for it, 3 s at most, before
+exiting), never fails a command and never updates anything.
+`template check`, `token rotate` and `prices update` never run it. Turn it
+off with `ENCORDIA_NO_UPDATE_CHECK=1` (any non-empty value except `0`), or
+for one run with `serve --no-update-check` or `index --no-update-check`.
 
 ## License
 

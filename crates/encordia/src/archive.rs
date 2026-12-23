@@ -74,7 +74,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 21] = [
+const MIGRATIONS: [&str; 24] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
@@ -96,6 +96,9 @@ const MIGRATIONS: [&str; 21] = [
     MIGRATION_V19_SQL,
     MIGRATION_V20_SQL,
     MIGRATION_V21_SQL,
+    MIGRATION_V22_SQL,
+    MIGRATION_V23_SQL,
+    MIGRATION_V24_SQL,
 ];
 
 /// The schema version that last added derived data (`llm_calls` in v11,
@@ -797,6 +800,34 @@ ALTER TABLE trigger_armings ADD COLUMN last_check_workflow_id INTEGER;
 const MIGRATION_V21_SQL: &str = "
 ALTER TABLE trigger_armings ADD COLUMN last_check_manual INTEGER;
 ALTER TABLE trigger_firings ADD COLUMN manual INTEGER;
+";
+
+/// The v21 -> v22 step (spec #636, ticket #637, ADR 0061): `workflows` gains
+/// `worktree_cleanup`, what the Worktree cleanup of the Workflow's Workflow
+/// worktree did: `removed` or `kept: <reason>`; NULL when no cleanup was
+/// made (no Workflow worktree, a Workflow not `done` nor `cancelled`, every
+/// migrated one). User data: indexing and `rebuild_derived` never read,
+/// rebuild or delete it.
+const MIGRATION_V22_SQL: &str = "
+ALTER TABLE workflows ADD COLUMN worktree_cleanup TEXT;
+";
+
+/// The v22 -> v23 step (spec #651, ticket #655, ADR 0066): `workflows` gains
+/// `includes`, the Include commits frozen with the Workflow: a JSON object,
+/// alias -> `{repository, ref, commit}`; NULL for a Workflow that uses no
+/// Shared skill and for every migrated one. User data: indexing and
+/// `rebuild_derived` never read, rebuild or delete it.
+const MIGRATION_V23_SQL: &str = "
+ALTER TABLE workflows ADD COLUMN includes TEXT;
+";
+
+/// The v23 -> v24 step (spec #651, ticket #658, ADR 0068):
+/// `trigger_armings` gains `includes`, the Include commit an Arming froze: a
+/// JSON object, alias -> `{repository, ref, commit}`; NULL for an Arming of a
+/// trigger that uses no Include and for every migrated one. User data:
+/// indexing and `rebuild_derived` never read, rebuild or delete it.
+const MIGRATION_V24_SQL: &str = "
+ALTER TABLE trigger_armings ADD COLUMN includes TEXT;
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -2019,7 +2050,58 @@ pub struct NewWorkflow {
     /// written with the Workflow and never again; `None` otherwise (both
     /// columns stay NULL).
     pub start: Option<WorkflowStart>,
+    /// The Include commits the Workflow runs with, by alias, written with
+    /// the Workflow and never again; empty when it uses no Shared skill (the
+    /// column stays NULL).
+    pub includes: BTreeMap<String, FrozenInclude>,
     pub steps: Vec<NewWorkflowStep>,
+}
+
+/// An Include as a Workflow froze it (schema v23): its Shared repository,
+/// the ref it named and the Include commit that ref resolved to at launch.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FrozenInclude {
+    pub repository: String,
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub commit: String,
+    /// What the Workflow or the Arming takes from this Include besides Shared
+    /// skills, in this order when both; left out of the JSON when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<IncludeUse>,
+}
+
+/// What a frozen Include brings, besides the Shared skills of a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IncludeUse {
+    /// The Workflow's template comes from this Include (an Included
+    /// template, spec #651, ticket #657): its skills are those of the Shared
+    /// repository, read in the extraction.
+    Template,
+    /// The Trigger of the Arming is an Included trigger of this Include (spec
+    /// #651, ticket #658): its `run` script is read in the extraction.
+    Trigger,
+}
+
+impl FrozenInclude {
+    /// `include` frozen at `commit`, for these `uses`.
+    pub fn new(
+        include: &encordia_core::includes::Include,
+        commit: String,
+        uses: Vec<IncludeUse>,
+    ) -> FrozenInclude {
+        FrozenInclude {
+            repository: include.repository.clone(),
+            reference: include.reference.clone(),
+            commit,
+            uses,
+        }
+    }
+
+    pub fn is_used_as(&self, usage: IncludeUse) -> bool {
+        self.uses.contains(&usage)
+    }
 }
 
 /// The Start point a Workflow worktree was created at (milestone 6j, ADR
@@ -2109,9 +2191,14 @@ fn insert_workflow(
                 .context("encoding the workflow inputs")?,
         )
     };
+    let includes = if workflow.includes.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&workflow.includes).context("encoding the includes")?)
+    };
     tx.execute(
-        "INSERT INTO workflows (project_id, template_name, template_text, name, cwd, started_at, inputs, start_ref, start_commit)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO workflows (project_id, template_name, template_text, name, cwd, started_at, inputs, start_ref, start_commit, includes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             workflow.project_id,
             workflow.template_name,
@@ -2121,7 +2208,8 @@ fn insert_workflow(
             started_at.to_rfc3339(),
             inputs,
             workflow.start.as_ref().map(|start| &start.reference),
-            workflow.start.as_ref().map(|start| &start.commit)
+            workflow.start.as_ref().map(|start| &start.commit),
+            includes
         ],
     )
     .context("recording the workflow")?;
@@ -2849,6 +2937,18 @@ pub fn stop_workflows_in_progress(
     }
     tx.commit().context("committing the workflow stops")?;
     Ok(stopped)
+}
+
+/// Records what the Worktree cleanup of the Workflow `workflow_id` did
+/// (`removed` or `kept: <reason>`, schema v22). Written by the writer thread
+/// only; user data, like [`create_workflow`].
+pub fn record_worktree_cleanup(conn: &Connection, workflow_id: i64, result: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE workflows SET worktree_cleanup = ?2 WHERE id = ?1",
+        params![workflow_id, result],
+    )
+    .context("recording the worktree cleanup")?;
+    Ok(())
 }
 
 /// Records the Cancel of the Workflow `workflow_id` at `now`, in one
@@ -4202,6 +4302,13 @@ mod reads {
         /// (schema v17); `None` for any other Workflow and for one
         /// recorded before.
         pub start: Option<WorkflowStart>,
+        /// What the Worktree cleanup did (schema v22): `removed` or
+        /// `kept: <reason>`; `None` when none was made.
+        pub worktree_cleanup: Option<String>,
+        /// The Include commits frozen with the Workflow, by alias (schema
+        /// v23); empty for a Workflow that uses no Shared skill and for one
+        /// recorded before.
+        pub includes: BTreeMap<String, super::FrozenInclude>,
         /// The Firing that launched the Workflow (schema v19); `None` for a
         /// Workflow of the Run box and for one recorded before.
         pub trigger: Option<StoredTriggerLink>,
@@ -4455,10 +4562,11 @@ mod reads {
             .prepare(&format!(
                 "SELECT id, project_id, template_name, template_text, name, cwd,
                         started_at, ended_at, stop_reason, cancelled_at, inputs,
-                        start_ref, start_commit, firing_id,
+                        start_ref, start_commit, firing_id, worktree_cleanup,
                         (SELECT name FROM trigger_firings WHERE id = workflows.firing_id),
                         (SELECT key FROM trigger_firings WHERE id = workflows.firing_id),
-                        (SELECT subject FROM trigger_firings WHERE id = workflows.firing_id)
+                        (SELECT subject FROM trigger_firings WHERE id = workflows.firing_id),
+                        includes
                  FROM workflows WHERE {condition} ORDER BY id DESC"
             ))
             .context("preparing the workflows read")?;
@@ -4482,6 +4590,8 @@ mod reads {
                     row.get::<_, Option<String>>(14)?,
                     row.get::<_, Option<String>>(15)?,
                     row.get::<_, Option<String>>(16)?,
+                    row.get::<_, Option<String>>(17)?,
+                    row.get::<_, Option<String>>(18)?,
                 ))
             })
             .context("reading the workflows")?
@@ -4504,9 +4614,11 @@ mod reads {
             start_ref,
             start_commit,
             firing_id,
+            worktree_cleanup,
             firing_name,
             firing_key,
             firing_subject,
+            includes,
         ) in rows
         {
             let stop_reason = match reason {
@@ -4536,6 +4648,12 @@ mod reads {
                 start: start_ref
                     .zip(start_commit)
                     .map(|(reference, commit)| WorkflowStart { reference, commit }),
+                worktree_cleanup,
+                includes: match includes {
+                    None => BTreeMap::new(),
+                    Some(text) => serde_json::from_str(&text)
+                        .with_context(|| format!("workflow {id} has the includes {text:?}"))?,
+                },
                 trigger: match (firing_id, firing_name, firing_key) {
                     (Some(firing_id), Some(name), Some(key)) => Some(StoredTriggerLink {
                         name,
@@ -8156,6 +8274,7 @@ mod tests {
             cwd: "/work/app".to_string(),
             workflow_inputs: Default::default(),
             start: None,
+            includes: Default::default(),
             steps: step_ids
                 .iter()
                 .map(|id| NewWorkflowStep {
@@ -9757,6 +9876,8 @@ mod tests {
                  ALTER TABLE workflows DROP COLUMN inputs;
                  ALTER TABLE workflows DROP COLUMN start_ref;
                  ALTER TABLE workflows DROP COLUMN start_commit;
+                 ALTER TABLE workflows DROP COLUMN worktree_cleanup;
+                 ALTER TABLE workflows DROP COLUMN includes;
                  DROP TABLE IF EXISTS subscription_sources;
                  ALTER TABLE workflows DROP COLUMN firing_id;
                  DROP TABLE IF EXISTS trigger_armings;
@@ -10813,6 +10934,179 @@ mod tests {
         assert_eq!((started, ended), (None, None), "no check is known yet");
     }
 
+    // --- Schema v22 (spec #636, ticket #637): `workflows.worktree_cleanup`.
+
+    #[test]
+    fn opening_a_v21_archive_adds_worktree_cleanup_and_keeps_every_workflow() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..21] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0);
+                 INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at)
+                 VALUES (1, 1, 't', 'x', 'flow', '/work/app', '2026-11-02T10:00:00.000Z');",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 21).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let recorded: Option<String> = conn
+            .query_row(
+                "SELECT worktree_cleanup FROM workflows WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(recorded, None, "a migrated Workflow has no cleanup");
+        record_worktree_cleanup(&conn, 1, "kept: 2 uncommitted files").unwrap();
+        let stored = read_workflow(&conn, 1).unwrap().unwrap();
+        assert_eq!(
+            stored.worktree_cleanup.as_deref(),
+            Some("kept: 2 uncommitted files")
+        );
+    }
+
+    // --- Schema v23 (spec #651, ticket #655): `workflows.includes`.
+
+    #[test]
+    fn opening_a_v22_archive_adds_includes_and_keeps_every_workflow() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..22] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0);
+                 INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at)
+                 VALUES (1, 1, 't', 'x', 'flow', '/work/app', '2026-11-02T10:00:00.000Z');",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 22).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let migrated = read_workflow(&conn, 1).unwrap().unwrap();
+        assert_eq!(migrated.name, "flow");
+        assert!(
+            migrated.includes.is_empty(),
+            "a migrated Workflow froze none"
+        );
+    }
+
+    // --- Schema v24 (spec #651, ticket #658): `trigger_armings.includes`.
+
+    #[test]
+    fn opening_a_v23_archive_adds_the_armed_includes_and_keeps_every_arming() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..23] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0);
+                 INSERT INTO trigger_armings (project_id, name, kind, armed_at, place_cwd, baseline_pending)
+                 VALUES (1, 'nightly', 'cron', '2026-11-02T10:00:00.000Z', '/work/app', 0);",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 23).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 24);
+        let arming = crate::trigger_store::read_arming(&conn, 1, "nightly")
+            .unwrap()
+            .unwrap();
+        assert_eq!(arming.kind, "cron");
+        assert!(arming.includes.is_empty(), "a migrated Arming froze none");
+    }
+
+    #[test]
+    fn the_includes_of_a_workflow_are_read_back_as_they_were_frozen() {
+        let mut conn = in_memory_archive();
+        let project_id = add_project(&conn, "/work/app");
+        let mut workflow = new_workflow(project_id, "run", &["build"]);
+        workflow.includes.insert(
+            "shared".to_string(),
+            FrozenInclude {
+                repository: "file:///repos/shared".to_string(),
+                reference: "main".to_string(),
+                commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
+                uses: Vec::new(),
+            },
+        );
+        let id = create_workflow(&mut conn, &workflow, Utc::now()).unwrap();
+
+        let stored = read_workflow(&conn, id).unwrap().unwrap();
+
+        assert_eq!(stored.includes, workflow.includes);
+        let raw: String = conn
+            .query_row(
+                "SELECT includes FROM workflows WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            raw,
+            r#"{"shared":{"repository":"file:///repos/shared","ref":"main","commit":"0123456789abcdef0123456789abcdef01234567"}}"#
+        );
+    }
+
+    #[test]
+    fn what_an_include_is_used_for_is_stored_as_a_list_of_uses() {
+        let mut conn = in_memory_archive();
+        let project_id = add_project(&conn, "/work/app");
+        let mut workflow = new_workflow(project_id, "run", &["build"]);
+        workflow.includes.insert(
+            "shared".to_string(),
+            FrozenInclude {
+                repository: "file:///repos/shared".to_string(),
+                reference: "main".to_string(),
+                commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
+                uses: vec![IncludeUse::Template, IncludeUse::Trigger],
+            },
+        );
+        let id = create_workflow(&mut conn, &workflow, Utc::now()).unwrap();
+
+        let raw: String = conn
+            .query_row(
+                "SELECT includes FROM workflows WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+
+        assert_eq!(
+            raw,
+            r#"{"shared":{"repository":"file:///repos/shared","ref":"main","commit":"0123456789abcdef0123456789abcdef01234567","uses":["template","trigger"]}}"#
+        );
+        let stored = read_workflow(&conn, id).unwrap().unwrap();
+        assert_eq!(stored.includes, workflow.includes);
+    }
+
     // --- Schema v21 (spec #449, ticket #450): the Last check and each Firing
     // say whether they came from a Manual check.
 
@@ -10846,7 +11140,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 21);
+        assert_eq!(version, SCHEMA_VERSION);
         assert!(columns_of(&conn, "trigger_armings").contains(&"last_check_manual".to_string()));
         assert!(columns_of(&conn, "trigger_firings").contains(&"manual".to_string()));
         let armings = crate::trigger_store::read_armings(&conn, 1).unwrap();
@@ -10882,6 +11176,7 @@ mod tests {
                 kind: "workflow_end".to_string(),
                 place: ArmedPlace::Cwd("/work/app".to_string()),
                 baseline_pending: true,
+                includes: BTreeMap::new(),
                 texts: vec![ArmingText {
                     role: "trigger".to_string(),
                     path: ".encordia/triggers/chain.yaml".to_string(),

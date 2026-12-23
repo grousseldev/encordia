@@ -8,7 +8,7 @@
 //! its position (serde-saphyr's [`Spanned`]), and keys, types and values
 //! are then checked by hand, one error per occurrence.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 
@@ -28,6 +28,9 @@ pub use items::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Template {
     pub description: Option<String>,
+    /// The Start ref (spec #636): the ref a Workflow worktree is created at,
+    /// with `{{id}}` markers of `inputs`. `None` when the key is absent.
+    pub start_from: Option<String>,
     /// The Workflow inputs the template asks for at launch, in declaration
     /// order (milestone 6i, ADR 0031).
     pub inputs: Vec<WorkflowInput>,
@@ -212,7 +215,7 @@ pub struct TemplateWarning {
     pub message: String,
 }
 
-const TOP_LEVEL_KEYS: [&str; 4] = ["version", "description", "inputs", "steps"];
+const TOP_LEVEL_KEYS: [&str; 5] = ["version", "description", "start_from", "inputs", "steps"];
 const INPUT_KEYS: [&str; 2] = ["id", "question"];
 const STEP_KEYS: [&str; 16] = [
     "id",
@@ -266,6 +269,23 @@ pub fn placeholders(text: &str) -> Vec<Placeholder> {
     found
 }
 
+/// `text` with each placeholder replaced, in one pass, by the text of the
+/// Workflow input it names in `inputs`; the inserted texts are not scanned
+/// again, and a placeholder naming no text stays as written.
+pub fn substitute_inputs(text: &str, inputs: &BTreeMap<String, String>) -> String {
+    let mut result = String::new();
+    let mut from = 0;
+    for placeholder in placeholders(text) {
+        if let Some(value) = inputs.get(&placeholder.name) {
+            result.push_str(&text[from..placeholder.range.start]);
+            result.push_str(value);
+            from = placeholder.range.end;
+        }
+    }
+    result.push_str(&text[from..]);
+    result
+}
+
 /// The length of what follows a `{{` up to the end of its `}}` and the
 /// name it holds, when it completes a placeholder.
 fn placeholder_at(rest: &str) -> Option<(usize, String)> {
@@ -303,7 +323,26 @@ fn is_id_char(c: char) -> bool {
 /// the errors that have no line last. `skills` is the set of skill names
 /// the repository has: this module never touches the disk.
 pub fn check(text: &str, skills: &HashSet<String>) -> Result<Template, Vec<TemplateError>> {
-    check_against(text, Some(skills))
+    check_with_shared_skills(text, skills, &SharedSkills::default())
+}
+
+/// The Shared skills a project's Includes bring (spec #651): the skill names
+/// of each cached Include by alias, and the aliases not fetched yet, whose
+/// skills cannot be checked.
+#[derive(Debug, Clone, Default)]
+pub struct SharedSkills {
+    pub fetched: HashMap<String, HashSet<String>>,
+    pub not_fetched: HashSet<String>,
+}
+
+/// [`check`] with the Shared skills a local template may name as
+/// `<alias>/<skill>`.
+pub fn check_with_shared_skills(
+    text: &str,
+    skills: &HashSet<String>,
+    shared: &SharedSkills,
+) -> Result<Template, Vec<TemplateError>> {
+    check_against(text, Some(skills), shared)
 }
 
 /// Reads the text of a template that was valid when it was frozen (a
@@ -311,7 +350,7 @@ pub fn check(text: &str, skills: &HashSet<String>) -> Result<Template, Vec<Templ
 /// the existence of its skills, which belong to the repository as it is
 /// now, not as it was.
 pub fn check_frozen(text: &str) -> Result<Template, Vec<TemplateError>> {
-    check_against(text, None)
+    check_against(text, None, &SharedSkills::default())
 }
 
 /// [`check`] and [`check_frozen`]: `skills` `None` does not look for the
@@ -319,6 +358,7 @@ pub fn check_frozen(text: &str) -> Result<Template, Vec<TemplateError>> {
 fn check_against(
     text: &str,
     skills: Option<&HashSet<String>>,
+    shared: &SharedSkills,
 ) -> Result<Template, Vec<TemplateError>> {
     let root = match parse(text) {
         Ok(root) => root,
@@ -327,6 +367,7 @@ fn check_against(
 
     let mut checker = Checker {
         strict: skills.is_some(),
+        shared: shared.clone(),
         ..Checker::default()
     };
     let template = checker.template(&root, skills);
@@ -550,6 +591,8 @@ struct Checker {
     /// an input no prompt uses errors (an archived Workflow may hold a
     /// literal `{{foo}}`).
     strict: bool,
+    /// The Shared skills a step may name as `<alias>/<skill>`.
+    shared: SharedSkills,
     warnings: Vec<TemplateWarning>,
     /// The ids the template declares in `inputs`, with the line of their
     /// entry.
@@ -661,6 +704,7 @@ impl Checker {
         };
 
         let inputs = self.inputs(entries);
+        let start_from = self.start_from(entries);
         let parsed = self.steps(entries);
         self.unused_inputs();
         self.references(&parsed, skills);
@@ -673,10 +717,41 @@ impl Checker {
         warnings.sort_by_key(|warning| (warning.line.is_none(), warning.line));
         Some(Template {
             description,
+            start_from,
             inputs,
             steps,
             warnings,
         })
+    }
+
+    /// The optional `start_from` string: its markers must be declared
+    /// inputs, and each one counts as a use of its input.
+    fn start_from(&mut self, entries: &[Entry]) -> Option<String> {
+        let entry = find(entries, "start_from")?;
+        let line = line_of(&entry.key.referenced);
+        let Node::Str(text) = &entry.value.value else {
+            self.error(
+                line_of(&entry.value.referenced),
+                format!(
+                    "\"start_from\" must be a string, found {}",
+                    describe(&entry.value.value)
+                ),
+            );
+            return None;
+        };
+        for placeholder in placeholders(text) {
+            self.used.insert(placeholder.name.clone());
+            if self.strict && !self.declared.contains_key(&placeholder.name) {
+                self.error(
+                    line,
+                    format!(
+                        "\"start_from\" uses {{{{{}}}}}, which names no input",
+                        placeholder.name
+                    ),
+                );
+            }
+        }
+        Some(text.clone())
     }
 
     /// The `inputs` list: every entry is checked, the valid ones are
@@ -1478,17 +1553,36 @@ impl Checker {
                         skill.line,
                         format!("{label}: \"skills\" lists {:?} twice", skill.name),
                     );
-                } else if skills.is_some_and(|skills| !skills.contains(&skill.name)) {
-                    self.error(
-                        skill.line,
-                        format!(
-                            "{label}: skill {:?} not found in .agents/skills/ or .claude/skills/",
-                            skill.name
-                        ),
-                    );
+                } else if let Some(problem) =
+                    skills.and_then(|skills| self.skill_problem(skills, &skill.name))
+                {
+                    self.error(skill.line, format!("{label}: {problem}"));
                 }
             }
         }
+    }
+
+    /// Why `name` is no skill of the repository nor a Shared skill, `None`
+    /// when it is one. `<alias>/<skill>` names a Shared skill; an alias not
+    /// fetched yet cannot be checked and is reported as such.
+    fn skill_problem(&self, skills: &HashSet<String>, name: &str) -> Option<String> {
+        let Some((alias, skill)) = name.split_once('/') else {
+            return (!skills.contains(name)).then(|| {
+                format!("skill {name:?} not found in .agents/skills/ or .claude/skills/")
+            });
+        };
+        if let Some(fetched) = self.shared.fetched.get(alias) {
+            return (!fetched.contains(skill))
+                .then(|| format!("skill {name:?} not found in the Include {alias:?}"));
+        }
+        if self.shared.not_fetched.contains(alias) {
+            return Some(format!(
+                "skill {name:?} cannot be checked: the Include {alias:?} is not fetched"
+            ));
+        }
+        Some(format!(
+            "skill {name:?} names the unknown Include {alias:?}"
+        ))
     }
 
     /// One error per dependency cycle among the steps that parsed, naming
@@ -1845,6 +1939,61 @@ steps:
                 deliverables_from: Vec::new(),
             }]
         );
+    }
+
+    fn shared(fetched: bool) -> SharedSkills {
+        let mut shared = SharedSkills::default();
+        if fetched {
+            shared
+                .fetched
+                .insert("team".to_string(), HashSet::from(["tdd".to_string()]));
+        } else {
+            shared.not_fetched.insert("team".to_string());
+        }
+        shared
+    }
+
+    fn shared_skill_errors(skill: &str, shared: &SharedSkills) -> Vec<String> {
+        let text = template_of(&[step("a", &format!("skills: [{skill}]"))]);
+        match check_with_shared_skills(&text, &HashSet::new(), shared) {
+            Ok(_) => Vec::new(),
+            Err(errors) => errors.into_iter().map(|error| error.message).collect(),
+        }
+    }
+
+    #[test]
+    fn a_shared_skill_of_a_cached_include_is_accepted() {
+        assert_eq!(
+            shared_skill_errors("team/tdd", &shared(true)),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn an_unknown_alias_is_an_error() {
+        let errors = shared_skill_errors("other/tdd", &shared(true));
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0].contains("unknown Include \"other\""),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_skill_of_a_cached_include_is_an_error() {
+        let errors = shared_skill_errors("team/nope", &shared(true));
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0].contains("not found in the Include \"team\""),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn a_skill_of_an_include_not_fetched_is_reported_as_not_fetched() {
+        let errors = shared_skill_errors("team/tdd", &shared(false));
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("is not fetched"), "{errors:?}");
     }
 
     #[test]
@@ -2707,6 +2856,18 @@ steps:
                 "3: input #1 must be a mapping, found the string \"just text\"",
                 "4: input #2 must be a mapping, found a list",
             ]
+        );
+    }
+
+    #[test]
+    fn substitute_inputs_replaces_once_and_leaves_unknown_names() {
+        let inputs = BTreeMap::from([
+            ("a".to_string(), "{{b}}".to_string()),
+            ("b".to_string(), "B".to_string()),
+        ]);
+        assert_eq!(
+            substitute_inputs("x {{a}} {{ b }} {{c}} {d}", &inputs),
+            "x {{b}} B {{c}} {d}"
         );
     }
 

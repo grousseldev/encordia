@@ -1,0 +1,15 @@
+---
+source: crates/encordia/tests/template_check.rs
+expression: project.stable(&output)
+---
+feature-spec (team @ <commit>)
+  ok (1 step)
+1 template(s) checked, 0 invalid
+trigger gone:
+  the trigger "gone" is not in the Shared repository
+trigger weekly:
+  ok (cron, launches feature-spec)
+2 trigger(s) checked, 1 invalid
+includes (./.encordia/includes.yaml)
+  line 6: include "team": the template "renamed" is not in the Shared repository
+  line 7: include "team": the trigger "gone" is not in the Shared repository

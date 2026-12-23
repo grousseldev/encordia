@@ -86,6 +86,8 @@ function Empty({ children }: { children: ReactNode }) {
 }
 
 function placeText(place: TriggerPlace): string {
+  if (place === 'start_ref')
+    return "Workflows run in a Workflow worktree from the template's Start ref"
   return 'cwd' in place
     ? `Workflows run in ${place.cwd}`
     : `Workflows run in a Workflow worktree from ${place.new_worktree.from}`

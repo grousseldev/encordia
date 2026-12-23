@@ -1,0 +1,9 @@
+---
+source: crates/encordia/tests/template_check.rs
+expression: stdout(&output)
+---
+local (./.encordia/workflows/local.yaml)
+  line 9: step "only": skill "team/nope" not found in the Include "team"
+1 template(s) checked, 1 invalid
+includes (./.encordia/includes.yaml)
+  ok (1 include)

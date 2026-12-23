@@ -62,7 +62,7 @@ export function workflowRun(
  * inputs and steps (the form asks each one's question), or why the form cannot open. */
 export type RunTemplate =
   | { state: 'loading' }
-  | { state: 'ready'; inputs: WorkflowInput[]; steps: Step[] }
+  | { state: 'ready'; inputs: WorkflowInput[]; steps: Step[]; startFrom: string | null }
   | { state: 'invalid'; errors: TemplateError[] }
   | { state: 'unavailable'; message: string }
 
@@ -79,5 +79,10 @@ export function runTemplate(data: TemplateDetailResult | undefined, failed: bool
     return { state: 'unavailable', message: 'This template is no longer in the project.' }
   }
   if (data.detail.steps === null) return { state: 'invalid', errors: data.detail.errors }
-  return { state: 'ready', inputs: data.detail.inputs, steps: data.detail.steps }
+  return {
+    state: 'ready',
+    inputs: data.detail.inputs,
+    steps: data.detail.steps,
+    startFrom: data.detail.start_from,
+  }
 }

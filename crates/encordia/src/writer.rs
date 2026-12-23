@@ -184,7 +184,7 @@ pub enum WriterRequest {
     /// Occurrences it drops, and linked from the Workflow
     /// ([`archive::create_triggered_workflow`]).
     CreateWorkflow {
-        workflow: archive::NewWorkflow,
+        workflow: Box<archive::NewWorkflow>,
         firing: Option<trigger_store::NewFiring>,
         reply: Sender<Result<i64>>,
     },
@@ -225,6 +225,13 @@ pub enum WriterRequest {
     CancelWorkflow {
         workflow_id: i64,
         frozen: Vec<archive::FrozenDiff>,
+        reply: Sender<Result<()>>,
+    },
+    /// Record what the Worktree cleanup of a Workflow did
+    /// ([`archive::record_worktree_cleanup`]).
+    RecordWorktreeCleanup {
+        workflow_id: i64,
+        result: String,
         reply: Sender<Result<()>>,
     },
     /// Record the Resume of a stopped Workflow
@@ -582,6 +589,17 @@ pub fn spawn(
                         workflow_id,
                         chrono::Utc::now(),
                         &frozen,
+                    ));
+                }
+                WriterRequest::RecordWorktreeCleanup {
+                    workflow_id,
+                    result,
+                    reply,
+                } => {
+                    let _ = reply.send(archive::record_worktree_cleanup(
+                        &conn,
+                        workflow_id,
+                        &result,
                     ));
                 }
                 WriterRequest::ResumeWorkflow { update, reply } => {
@@ -1218,6 +1236,7 @@ mod tests {
             kind: "workflow_end".to_string(),
             place: ArmedPlace::Cwd("/work/app".to_string()),
             baseline_pending: false,
+            includes: Default::default(),
             texts: vec![
                 text("trigger", ".encordia/triggers/a.yaml", "version: 1\n"),
                 text("template", ".encordia/workflows/t.yaml", "steps: []\n"),
@@ -1520,6 +1539,7 @@ mod tests {
 
     fn new_workflow(project_id: i64) -> archive::NewWorkflow {
         archive::NewWorkflow {
+            includes: Default::default(),
             project_id,
             template_name: "impl".to_string(),
             template_text: "version: 1\n".to_string(),
@@ -1543,7 +1563,7 @@ mod tests {
         let (reply, answer) = std::sync::mpsc::channel();
         request_tx
             .send(WriterRequest::CreateWorkflow {
-                workflow,
+                workflow: Box::new(workflow),
                 firing,
                 reply,
             })

@@ -10,11 +10,14 @@ import { WorkflowHeader } from './WorkflowHeader'
 
 const CWD = '/Users/demo/Library/Application Support/encordia/workflow-worktrees/1/20261104-101500-a1b2'
 
-function renderHeader(status: WorkflowDetail['status'] = 'running') {
+function renderHeader(
+  status: WorkflowDetail['status'] = 'running',
+  worktreeCleanup: string | null = null,
+) {
   return render(
     <MemoryRouter>
       <WorkflowHeader
-        workflow={workflowDetail({ status, cwd: CWD })}
+        workflow={workflowDetail({ status, cwd: CWD, worktree_cleanup: worktreeCleanup })}
         projectLabel="my-app"
         stop={{ pending: false, error: null, onStop: () => {} }}
         resume={{ pending: false, error: null, onResume: () => {} }}
@@ -415,5 +418,22 @@ describe('WorkflowHeader, the line of a Workflow launched by a trigger', () => {
     expect(screen.getByRole('link', { name: 'spec-to-impl' }).getAttribute('href')).toBe(
       '/projects/12/triggers/spec-to-impl',
     )
+  })
+})
+
+describe('WorkflowHeader, the Worktree cleanup', () => {
+  it('says the Workflow worktree was removed', () => {
+    renderHeader('done', 'removed')
+    expect(screen.getByText('Workflow worktree removed')).toBeTruthy()
+  })
+
+  it('says why the Workflow worktree was kept', () => {
+    renderHeader('cancelled', 'kept: 1 uncommitted file(s)')
+    expect(screen.getByText('Workflow worktree kept: 1 uncommitted file(s)')).toBeTruthy()
+  })
+
+  it('shows nothing when no cleanup was made', () => {
+    renderHeader('done', null)
+    expect(screen.queryByText(/Workflow worktree/)).toBeNull()
   })
 })

@@ -46,7 +46,11 @@ Toute amélioration, même petite, passe par `feature-spec` puis `feature-impl`.
   ses 8 corrections.
 - `cleanup.sh`, dans un Workflow worktree, ne change jamais la branche de ton
   dépôt principal : s'il est sur une autre branche que `main`, il y reste et
-  `main` est mis à jour sans checkout.
+  `main` est mis à jour sans checkout. Il ne supprime jamais le worktree : il
+  le détache sur `origin/main` pour pouvoir supprimer la branche, et Encordia
+  supprime le Workflow worktree quand le Workflow passe `done` ou
+  `cancelled` (Worktree cleanup, ADR 0061), sauf s'il reste des fichiers.
+  Aucun template n'a donc d'étape dédiée au worktree.
 - Le travail répété d'une étape à l'autre vit dans une skill d'étape, avec
   la forme de son livrable : `preflight`, `project-checks`, `start-branch`,
   `implement-ticket`, `branch-review`, `open-pr`, `cleanup-after-merge`,

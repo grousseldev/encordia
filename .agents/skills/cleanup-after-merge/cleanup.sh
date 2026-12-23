@@ -2,16 +2,18 @@
 # Bring the repository back to main once a workflow's PR is merged.
 # Usage:
 #   cleanup.sh plan  <branch> <pr>
-#   cleanup.sh apply <branch> <pr> [--remove-worktree] [--force-worktree]
-#                                  [--force-branch] [--delete-remote]
+#   cleanup.sh apply <branch> <pr> [--force-branch] [--delete-remote]
 # `plan` changes nothing and says what `apply` would do. Each `apply` flag is
 # an action the maintainer approved. Prints Markdown lines, then RESULT.
 # Exit code: 0 done, 1 a step failed, 2 usage, 3 the PR is not merged.
+# A Workflow worktree is never removed here: `apply` detaches its HEAD at
+# origin/main so the branch can be deleted, and Encordia's Worktree cleanup
+# removes it when the Workflow is done.
 
 set -u
 
 usage() {
-  echo "usage: cleanup.sh plan|apply <branch> <pr> [--remove-worktree] [--force-worktree] [--force-branch] [--delete-remote]" >&2
+  echo "usage: cleanup.sh plan|apply <branch> <pr> [--force-branch] [--delete-remote]" >&2
   exit 2
 }
 
@@ -20,11 +22,9 @@ mode=$1 branch=$2 pr=$3
 shift 3
 case "$mode" in plan | apply) ;; *) usage ;; esac
 
-remove_wt=0 force_wt=0 force_branch=0 delete_remote=0
+force_branch=0 delete_remote=0
 for arg in "$@"; do
   case "$arg" in
-    --remove-worktree) remove_wt=1 ;;
-    --force-worktree) remove_wt=1 force_wt=1 ;;
     --force-branch) force_branch=1 ;;
     --delete-remote) delete_remote=1 ;;
     *) usage ;;
@@ -52,10 +52,10 @@ else
   echo "- INFO location: linked worktree $here (main repository: $main_dir)"
   leftovers=$(git -C "$here" status --porcelain)
   if [ -n "$leftovers" ]; then
-    echo "- INFO worktree-leftovers: removing it needs --force-worktree:"
+    echo "- INFO worktree-leftovers: the worktree keeps $branch and Encordia will keep the worktree:"
     printf '%s\n' "$leftovers" | head -10 | sed 's/^/  /'
   else
-    echo "- INFO worktree-leftovers: none"
+    echo "- INFO worktree-leftovers: none, apply detaches HEAD at origin/main and Encordia removes the worktree when the Workflow is done"
   fi
 fi
 
@@ -82,22 +82,7 @@ fi
 failed=0
 step_fail() { echo "- FAIL $1"; failed=$((failed + 1)); }
 
-# Leave the worktree first: it cannot be removed, nor its branch deleted, while in use.
 cd "$main_dir" || exit 1
-
-worktree_kept=0
-if [ "$location" = worktree ]; then
-  if [ "$remove_wt" = 1 ]; then
-    if [ "$force_wt" = 1 ]; then
-      git worktree remove --force "$here" && echo "- DONE worktree: removed $here (forced)" || step_fail "worktree: git worktree remove --force refused"
-    else
-      git worktree remove "$here" && echo "- DONE worktree: removed $here" || step_fail "worktree: removal refused (leftover files?), needs --force-worktree"
-    fi
-  else
-    worktree_kept=1
-    echo "- SKIP worktree: kept $here"
-  fi
-fi
 
 if [ "$location" = repo ]; then
   # The work was done here, on the branch to delete: come back to main.
@@ -123,6 +108,21 @@ else
   fi
 fi
 git fetch --quiet --prune && echo "- DONE fetch: pruned" || step_fail "fetch: git fetch --prune failed"
+
+# A branch checked out in a worktree cannot be deleted: detach the worktree
+# at origin/main, a commit a remote keeps, so the Worktree cleanup removes it.
+worktree_kept=0
+if [ "$location" = worktree ]; then
+  if [ -n "$leftovers" ]; then
+    worktree_kept=1
+    echo "- SKIP worktree: $here keeps $branch, it has leftover files"
+  elif git -C "$here" switch --quiet --detach origin/main; then
+    echo "- DONE worktree: $here detached at origin/main, Encordia removes it when the Workflow is done"
+  else
+    worktree_kept=1
+    step_fail "worktree: git switch --detach origin/main failed in $here"
+  fi
+fi
 
 if ! git show-ref --verify --quiet "refs/heads/$branch"; then
   echo "- SKIP local-branch: $branch does not exist"

@@ -187,6 +187,7 @@ export function TemplatePage() {
           worktrees={runnableProject.worktrees}
           inputs={detail.inputs}
           steps={detail.steps}
+          startFrom={detail.start_from}
           worktreeReads={{
             statuses: repository.data ?? null,
             repositoryError: repository.error

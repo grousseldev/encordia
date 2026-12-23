@@ -25,6 +25,7 @@ import {
 } from '../lib/workflowWorktree'
 import { CwdSelect } from './CwdSelect'
 import { StartFromSelect } from './StartFromSelect'
+import { WorktreeFromLine } from './WorktreeFromLine'
 
 export interface RunWorkflowFormProps {
   templateName: string
@@ -38,6 +39,9 @@ export interface RunWorkflowFormProps {
   /** What the page has read of the project's repository and Start points:
    * where a new Workflow worktree starts, or why it is not offered. */
   worktreeReads: WorkflowWorktreeReads
+  /** The template's Start ref (`start_from`): when set, the Workflow always
+   * runs in a Workflow worktree there and no place is chosen. */
+  startFrom?: string | null
   /** The time the placeholder's generated name is computed from. */
   now?: Date
   /** The server's message for the last launch it refused, if any. */
@@ -57,6 +61,7 @@ export function RunWorkflowForm({
   inputs,
   steps,
   worktreeReads,
+  startFrom = null,
   now,
   error,
   pending,
@@ -76,7 +81,9 @@ export function RunWorkflowForm({
   function submit(event: FormEvent) {
     event.preventDefault()
     const where =
-      place === NEW_WORKFLOW_WORKTREE && choice.available
+      startFrom !== null
+        ? { startRef: true as const }
+        : place === NEW_WORKFLOW_WORKTREE && choice.available
         ? { newWorktree: { from: choice.from } }
         : { cwd: place }
     onSubmit(workflowRun(where, name, { inputs, texts: inputTexts }, { steps, texts }))
@@ -96,6 +103,9 @@ export function RunWorkflowForm({
             className={`${FIELD} w-72`}
           />
         </label>
+        {startFrom !== null ? (
+          <WorktreeFromLine startFrom={startFrom} />
+        ) : (
         <label className="flex flex-col gap-1 text-sm">
           Working directory
           <CwdSelect
@@ -110,7 +120,8 @@ export function RunWorkflowForm({
             </option>
           </CwdSelect>
         </label>
-        {place === NEW_WORKFLOW_WORKTREE && choice.available && (
+        )}
+        {startFrom === null && place === NEW_WORKFLOW_WORKTREE && choice.available && (
           <StartFromSelect
             startPoints={choice.startPoints}
             value={choice.from}
@@ -119,7 +130,7 @@ export function RunWorkflowForm({
           />
         )}
       </div>
-      {!choice.available && (
+      {startFrom === null && !choice.available && (
         <p className="mt-2 text-xs text-muted">{`New Workflow worktree: ${choice.reason}`}</p>
       )}
       {inputs.map((input) => (

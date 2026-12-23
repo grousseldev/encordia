@@ -8,6 +8,7 @@ mod command_check;
 mod directory_diff;
 mod front;
 mod git;
+mod include_cache;
 mod launch;
 #[cfg(test)]
 mod opencode_store;
@@ -24,6 +25,7 @@ mod terminal;
 mod token;
 mod trigger_store;
 mod triggers;
+mod update_check;
 mod watch;
 mod workflow_worktree;
 mod workflows;
@@ -153,6 +155,10 @@ enum Command {
             value_parser = clap::value_parser!(u32).range(1..)
         )]
         max_parallel_items: u32,
+        /// Do not check at startup whether a newer Encordia was published
+        /// (also off with `ENCORDIA_NO_UPDATE_CHECK`).
+        #[arg(long)]
+        no_update_check: bool,
     },
     /// Copy every session found in a Source's Session store into the local
     /// Archive, so it survives the Source's own cleanup. `--source` omitted
@@ -171,6 +177,10 @@ enum Command {
         /// (`<source> <id>: new|updated`) until Ctrl-C.
         #[arg(long)]
         watch: bool,
+        /// Do not check at startup whether a newer Encordia was published
+        /// (also off with `ENCORDIA_NO_UPDATE_CHECK`).
+        #[arg(long)]
+        no_update_check: bool,
     },
 }
 
@@ -223,7 +233,14 @@ fn main() -> Result<()> {
         Command::Template { command } => match command {
             TemplateCommand::Check { project, file } => {
                 let cwd = std::env::current_dir().context("cannot find the current directory")?;
-                let outcome = template::check(project, file, &cwd)?;
+                let cache = include_cache::IncludeCache::new(
+                    dirs::data_dir()
+                        .context("no standard data directory on this system")?
+                        .join(APP_DIR_NAME)
+                        .join("includes"),
+                    git::Git::new(std::env::var_os("PATH")),
+                );
+                let outcome = template::check(project, file, &cwd, &cache)?;
                 print!("{}", outcome.output);
                 if !outcome.all_valid {
                     std::process::exit(1);
@@ -244,14 +261,22 @@ fn main() -> Result<()> {
             db,
             prices,
             max_parallel_items,
+            no_update_check,
         } => {
+            let _ = update_check::spawn(no_update_check);
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
                 .context("building the async runtime")?;
             runtime.block_on(run_serve(port, source, db, prices, max_parallel_items))?;
         }
-        Command::Index { source, db, watch } => {
+        Command::Index {
+            source,
+            db,
+            watch,
+            no_update_check,
+        } => {
+            let update_check = update_check::spawn(no_update_check);
             let db_path = resolve_db_path(db)?;
             let conn = archive::open(&db_path)?;
 
@@ -310,6 +335,11 @@ fn main() -> Result<()> {
             handle
                 .join()
                 .map_err(|_| anyhow::anyhow!("writer thread panicked"))??;
+
+            // A short run waits for the Update check (3 s at most) so its line is not lost.
+            if let Some(update_check) = update_check {
+                let _ = update_check.join();
+            }
         }
     }
     Ok(())
@@ -531,6 +561,7 @@ async fn run_serve(
     let worktree_root = encordia_dir.join("worktrees");
     let session_worktree_root = encordia_dir.join("session-worktrees");
     let workflow_worktree_root = encordia_dir.join("workflow-worktrees");
+    let include_cache_root = encordia_dir.join("includes");
     let mut conn = archive::open(&db_path)?;
 
     let from_cache = prices_path.is_none();
@@ -659,6 +690,7 @@ async fn run_serve(
         subscriptions,
         trigger_changes: broadcast::channel(16).0,
         trigger_manager: triggers::TriggerHandle::default(),
+        include_cache_root: Arc::new(include_cache_root),
     };
     let _triggers = triggers::Triggers::start(
         state.launch_context(),

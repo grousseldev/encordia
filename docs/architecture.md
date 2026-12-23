@@ -20,7 +20,7 @@ docs/               besoin fonctionnel, architecture
 
 ## Vue d'ensemble
 
-Encordia est un seul processus, `encordia serve`, qui possède tout l'état vivant : l'Archive (un fichier SQLite), les Terminaux, les Workflows, les Triggers et les mesures de Subscription. Le navigateur n'a aucune logique métier : il lit l'API et se rafraîchit sur les événements SSE. Les diagrammes de séquence des fonctionnalités sont placés dans la section de chacune : indexation et affichage (« Serveur »), accès à l'API (« Sécurité »), Terminal (« Terminaux »), validation d'un template, Workflow autonome avec gate, étape interactive et items parallèles (« Workflows »), Trigger (« Déclencheurs »), état du dépôt, coûts et statistiques, Subscription.
+Encordia est un seul processus, `encordia serve`, qui possède tout l'état vivant : l'Archive (un fichier SQLite), les Terminaux, les Workflows, les Triggers et les mesures de Subscription. Le navigateur n'a aucune logique métier : il lit l'API et se rafraîchit sur les événements SSE. Les diagrammes de séquence des fonctionnalités sont placés dans la section de chacune : indexation et affichage (« Serveur »), accès à l'API (« Sécurité »), Terminal (« Terminaux »), validation d'un template, Workflow autonome avec gate, étape interactive et items parallèles (« Workflows »), Includes (« Templates de workflow »), Trigger (« Déclencheurs »), état du dépôt, coûts et statistiques, Subscription.
 
 ### Vue simplifiée (présentation)
 
@@ -47,6 +47,7 @@ flowchart TB
     SRC[("Sessions des agents<br/>Claude Code, oh-my-pi, OpenCode, Copilot CLI")]
     CLI["CLI des agents"]
     GIT[("Dépôt git<br/>templates et triggers")]
+    SHARED[("Shared repositories<br/>via l'Include cache (réseau)")]
 
     WEB <-->|"HTTP + événements"| API
     API --> DB
@@ -57,6 +58,9 @@ flowchart TB
     WF --> CLI
     TG --> WF
     WF --> GIT
+    API -->|"Fetch includes"| SHARED
+    WF -->|"commit gelé"| SHARED
+    TG -.->|"cache seulement"| SHARED
 ```
 
 ### Composants (détaillé)
@@ -88,6 +92,7 @@ flowchart LR
         READ["Lectures de l'API<br/>connexions SQLite en lecture seule"]
         PCTX["Lecture du Project context<br/>(project_context.rs)"]
         GITM["Lecteur / écrivain git<br/>(git.rs, repository.rs, worktree*.rs)"]
+        ICACHE["Include cache<br/>(include_cache.rs, sur git.rs)"]
         PRICES["Table de prix LiteLLM<br/>(prices.rs)"]
     end
 
@@ -104,6 +109,8 @@ flowchart LR
         CLIS["CLI des Sources<br/>claude, omp, opencode, copilot"]
         REPO[("Dépôt git du projet<br/>.encordia/workflows, .encordia/triggers,<br/>.agents/skills")]
         PCFILES[("Project context<br/>.encordia/context/ du dépôt principal")]
+        ICDISK[("Include cache sur disque<br/>un clone nu par Shared repository,<br/>une extraction par commit")]
+        SHARED[("Shared repositories<br/>dépôts git (réseau ou file://)")]
         ANTH["api.anthropic.com<br/>/api/oauth/usage et /profile"]
         LITELLM["Table de prix LiteLLM<br/>(téléchargée)"]
         CJSON[("~/.claude.json")]
@@ -144,6 +151,12 @@ flowchart LR
     GITM --> REPO
     API -->|"état du dépôt, diffs"| GITM
     API -->|"templates, triggers"| REPO
+    API -->|"Fetch includes"| ICACHE
+    WFE -->|"lancement : résout la ref, Relance : commit gelé"| ICACHE
+    ICACHE -->|"clone nu, extractions"| ICDISK
+    ICACHE -->|"git fetch (réseau), seulement à ces moments"| SHARED
+    API -->|"templates Inclus, lecture seule"| ICDISK
+    TRG -.->|"lecture du cache seulement, jamais de fetch"| ICDISK
     TRG -->|"lancement via launch.rs"| WFE
     WFE -.->|"workflow-change"| TRG
     TRG --> CLIS
@@ -215,7 +228,7 @@ flowchart LR
 | Surveillance des fichiers | notify + notify-debouncer-full : chaque Source donne les chemins à surveiller et s'ils le sont récursivement (`SourceAdapter::watched_paths` : pour Claude Code et oh-my-pi, leur racine, récursivement ; pour OpenCode, `opencode.db` et `opencode.db-wal` seulement, sans récursion, jamais tout son dossier de données, dont `snapshot/` et `log/` ne cessent de changer), `watch` ne connaît aucune Source en particulier ; un chemin qui n'existe pas au démarrage (le WAL n'existe que pendant les écritures) n'est pas enregistré auprès de notify mais reste dans le lot que la relecture envoie ; une Source est surveillée dès que sa racine ou l'un de ses chemins existe. Plus un lot qui nomme chaque chemin surveillé toutes les 2 s (`watch::RESCAN_INTERVAL`) : FSEvents (macOS) ne signale aucune écriture faite par un fichier tenu ouvert avant sa fermeture, oh-my-pi garde son fichier de session ouvert toute la session, et le service d'arrière-plan d'OpenCode garde sa base ouverte, donc pour OpenCode c'est cette relecture qui fait le vrai travail ; un passage sur des sessions inchangées ne compare que des empreintes (des `stat` pour Claude Code et oh-my-pi, une seule requête pour OpenCode) et ne lit aucune session. Une erreur de Session store (base occupée, illisible, sans `session_v2`) est un avertissement sur stderr : la Source est ignorée pour ce lot (ou pour l'index complet) et retentée au suivant, jamais fatale | 2a |
 | Types partagés avec le front | ts-rs | 3 |
 | Front embarqué | rust-embed | 3 |
-| Distribution | cargo-dist (Homebrew, installateur shell) | release |
+| Distribution | Pipeline de Release écrit à la main (`.github/workflows/release.yml`, archives et `.sha256` d'une GitHub Release) puis Package channels (jalon 14, spec #645) : tap Homebrew `grousseldev/homebrew-tap` (ADR 0062) et dépôt APT signé `grousseldev/apt` (ADR 0063). Pas de cargo-dist | 14 |
 | Jeton d'accès de l'API | `getrandom` (32 octets aléatoires, 64 caractères hex), en-têtes `Origin`/`Host` et jeton vérifiés par un middleware axum | 3 bis |
 | Terminal du navigateur | `portable-pty` (PTY côté serveur), `libc` (signaux), WebSocket d'axum (`tokio-tungstenite` seulement pour les tests) ; côté front `@xterm/xterm` et `@xterm/addon-fit` | 3 bis |
 | Templates de workflow | `serde-saphyr` 1.1 (YAML avec erreurs positionnées : `Spanned` donne la ligne de chaque valeur, `strict_booleans` ne lit comme booléens que `true`/`false`), dépendance du workspace utilisée par `encordia-core` ; la 1.3 demande Rust 1.89 alors que le workspace est en 1.88 | 5 |
@@ -405,10 +418,106 @@ sequenceDiagram
 - Saisie d'une étape (jalon 6c bis, spec #141, ADR 0011) : une étape peut déclarer `input: <question>`, une chaîne non vide (`Step.input`, `null` si absente, exportée par ts-rs : la route de détail d'un template et `WorkflowStepRow.step` la portent), sur toute étape, interactive, autonome ou répétée (`for_each`) ; le texte répondant à la question est demandé au lancement. Un `input` vide, qui n'est pas une chaîne ou qui est un objet est une erreur à sa ligne (même vérification que les autres textes optionnels), et `input` est une clé d'étape, donc un Item d'un bloc d'items la refuse (« not allowed in an item »). Règle du marqueur : un `{{input}}` dans le `prompt` d'une étape qui ne déclare pas `input` est une erreur à la ligne du `prompt`. Le marqueur (`{{`, espaces ou tabulations facultatifs, `input`, espaces ou tabulations facultatifs, `}}`, sensible à la casse, jamais à cheval sur un retour à la ligne) est défini une seule fois (`workflow::placeholders`) pour que la validation, appliquée par `check` et `check_frozen`, et la substitution du prompt ne divergent pas ; tout autre `{{nom}}` est du texte ordinaire. La page du template et le lancement refusent un tel template (`422`, comme tout template invalide).
 - Dépréciation de la saisie d'une étape (jalon 6i, spec #314, ADR 0031) : `input` reste valide et inchangé (son `{{input}}`, sa section `## Input`, `workflow_steps.input`), mais il est déprécié : `workflow::check` rend un **Template warning** par étape qui le déclare, `template check` l'affiche et la page du template le signale en ambre, sans rien refuser. Un nouveau template déclare ses questions dans `inputs` (voir « Saisies d'un workflow »).
 - OpenCode comme Source d'étape (jalon 9c, spec #270, ticket #273) : `StepSource::OpenCode` (`opencode` en YAML et dans le binding ts-rs) entre dans la table des Sources, donc l'erreur `unknown source` liste `claude-code, omp, opencode`. Trois règles propres à OpenCode, appliquées par `check` et `check_frozen` (donc par `template check`, les routes de template et le `422` du lancement), chacune à la ligne de la clé fautive : le `model` s'écrit `provider/model` (un fournisseur non vide, un `/`, un modèle non vide qui peut contenir d'autres `/`, jamais de `#` : la variante vient de `effort`) ; une étape autonome prend `permissions: default` ou `all` (`edits` est refusé, l'erreur nomme `default` et `all`) ; une étape interactive prend `default` seulement (une seule erreur, `edits` compris). `effort` reste obligatoire avec ses cinq valeurs. Les modèles et permissions de Claude Code et d'oh-my-pi sont vérifiés comme avant. Côté web, le panneau d'étape et les nœuds des deux graphes (modèle de template et Workflow, `StepNodeSummary`) nomment la Source avec `sourceLabel`.
-- Découverte dans le binaire `encordia` (`template.rs`), pas dans `encordia-core` : elle lit le système de fichiers. `read_templates(dépôt)` liste les `*.yaml` de `.encordia/workflows/` (ordre du nom), lit les skills disponibles (les dossiers de `.agents/skills/` et `.claude/skills/` qui contiennent un `SKILL.md`), valide chaque fichier et applique la règle des ids au nom du template. Un dossier de templates absent n'est pas une erreur : aucun template.
+- Includes (jalon 15a, spec #651, ADR 0065) : `.encordia/includes.yaml` déclare des **Includes** (alias, dépôt partagé, ref, templates et Triggers pris par nom). Le module pur `encordia-core::includes` (`check_includes`, mêmes erreurs `TemplateError` avec ligne, même lecture stricte à positions) le valide ; `template check` en imprime un bloc `includes (<chemin>)`. Le cache d'Includes (jalon 15a, ADR 0066 et 0067, module `include_cache` du binaire, sur `git::Git`) garde dans `<répertoire de données>/encordia/includes/<hash de l'URL>/` un clone nu (`repo.git`) par dépôt partagé et une extraction en lecture seule par commit (`extractions/<commit>`, `git archive` puis `tar`, déposée par renommage) ; le hash est un FNV-1a 64 de l'URL telle qu'écrite. Encordia ne fetche qu'à des moments explicites : le bouton « Fetch includes » (`POST /api/projects/{id}/includes/fetch`), puis, aux tranches suivantes, le lancement d'un Workflow dont la ref est une branche et le commit gelé absent du cache. Les templates Inclus (jalon 15b, ticket #656) : `template::read_templates_with_includes` ajoute à la liste locale les templates que la liste `templates` d'un Include sélectionne, lus dans l'extraction du commit en cache et validés avec les seuls skills du dépôt partagé ; `TemplateReport.origin` (`TemplateOrigin` : `local`, `included {include, commit}`, `not_fetched {include}`) devient `TemplateRow.origin`. Un nom absent du dépôt partagé est une erreur de `template check` à la ligne du nom (`Include.template_lines`) ; un Include non fetché donne une note sous `ok`, sans faire échouer `check`. Toute lecture (`GET /api/projects/{id}/includes`, liste des templates, `template check`) s'en tient au cache : un Include jamais fetché est `not_fetched` et la page projet s'ouvre hors ligne. Un skill partagé s'écrit `<alias>/<skill>` dans `skills` d'un template local : `workflow::check_with_shared_skills` (`SharedSkills` : skills des Includes en cache par alias, alias non fetchés) l'accepte, refuse un alias ou un skill inconnu et signale un Include non fetché au lieu d'un skill inconnu ; `template check` lit les skills dans l'extraction du commit en cache. Le fetch prend toutes les branches et tous les tags, avec `git` et les identifiants de l'utilisateur, `GIT_TERMINAL_PROMPT=0` et 60 s au plus ; l'échec d'un Include (premier message de git) n'empêche pas les autres. Lancement (15a, ticket #655, ADR 0066 et 0067) : `template::freeze_includes` résout la ref de chaque Include dont le template utilise un skill partagé (`IncludeCache::resolve` : fetch pour une ref de branche ou un commit absent du cache, aucun fetch pour un tag ou un SHA déjà en cache ; l'échec d'un fetch refuse le lancement par `409` avec le message de git, jamais de repli sur un commit plus ancien) ; le **commit d'Include** est gelé avec le Workflow (**Archive v23**, `workflows.includes`, JSON alias → `{repository, ref, commit}`, nul pour un Workflow sans skill partagé, donnée utilisateur que `rebuild_derived` ne reconstruit pas). Le titre `# Skill` d'un skill partagé donne le chemin absolu de son `SKILL.md` dans l'extraction (`skill_paths_with`). Les pas Claude Code et Copilot CLI reçoivent `--add-dir <extraction>` quel que soit le Permission (`workflows::args::with_add_dirs`, lancement, Relance, Reprise et Terminal de pas) ; OpenCode et oh-my-pi ne reçoivent rien. Une Relance, une Reprise ou une Reprise en main relit le commit gelé sans jamais résoudre la ref de nouveau, et ne fetche (`IncludeCache::ensure_commit`) que si l'extraction manque. Un template Inclus (jalon 15b, #657) se lance par son nom : son Include est résolu et figé avec le Workflow (`uses: ["template"]`), ses skills sont lus dans l'extraction de son dépôt partagé seulement, par chemin absolu, et chaque étape reçoit `--add-dir`.
+- Découverte dans le binaire `encordia` (`template.rs`), pas dans `encordia-core` : elle lit le système de fichiers. `read_templates_with_includes(dépôt, cache)` liste les `*.yaml` de `.encordia/workflows/` (ordre du nom), lit les skills disponibles (les dossiers de `.agents/skills/` et `.claude/skills/` qui contiennent un `SKILL.md`), valide chaque fichier et applique la règle des ids au nom du template. Un dossier de templates absent n'est pas une erreur : aucun template.
 - `encordia template check [--project <dir>] [<fichier>]` (même module) : sans `<fichier>`, tous les templates du dépôt ; avec, ce seul fichier (n'importe quel chemin, son nom est son stem), skills lus dans le dépôt. Le dépôt est `--project` tel quel, sinon l'ancêtre le plus proche du répertoire courant qui contient `.git` (dossier ou fichier : la racine d'un worktree, pas celle du dépôt principal, pour vérifier le template en cours d'édition). Sortie : un bloc par template (nom et chemin, puis `ok (N steps)` ou une erreur par ligne `line <n>: <message>`), puis une ligne de bilan ; code de sortie non nul si un template est invalide, si `<fichier>` n'existe pas ou si aucun template n'est trouvé. Tests : snapshots insta de cette sortie sur `fixtures/templates/` (un dépôt synthétique avec un template valide et des templates invalides par famille d'erreurs), plus un test qui vérifie le `feature.yaml` de ce dépôt contre ses propres skills, pour que la CI casse si l'un dérive.
 - Routes (`api.rs`, en lecture seule, derrière le même garde de sécurité) : `GET /api/projects/{id}/templates` (`[{name, description, step_count, errors}]`, les templates invalides y figurent avec `step_count` nul) et `GET /api/projects/{id}/templates/{nom}` (`{name, description, steps, errors, in_repository}` : `steps` est nul pour un template invalide, qui reste un `200`). Un nom sans fichier mais avec des Workflows dans l'Archive (`workflows.template_name`, dans le projet, quel que soit le `cwd`) répond `200` avec `in_repository: false`, `description`, `steps` et `errors` venant du template gelé du Workflow le plus récent (`workflow::check_frozen`). `404` pour un projet inconnu, `none` (aucun dépôt) ou un nom sans fichier ni Workflow : le nom n'est jamais joint à un chemin, il est comparé aux noms listés puis passé en paramètre de requête SQL. Les types de ligne et de détail (`TemplateRow`, `TemplateDetail`) s'exportent avec ts-rs.
 - Lus à la demande, jamais archivés : chaque requête relit `.encordia/workflows/` à la racine du projet (`projects.root`, le dépôt principal, même quand les sessions ont tourné dans des worktrees), sans cache. Donc pas de table dans l'Archive, pas de migration, pas de requête au thread écrivain (la lecture ne l'utilise pas), pas d'événement SSE : une racine disparue donne `[]`. Le CLI lit l'arbre de travail courant, le serveur la racine du projet : le CLI sert à éditer (souvent dans un worktree), l'interface montre ce qui est sur le dépôt principal.
+
+### Séquence : lancer un Workflow qui utilise un Include
+
+La ref d'un Include est résolue au lancement, jamais par une lecture. Le commit d'Include est gelé avec le Workflow (`workflows.includes`).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Utilisateur ou Trigger
+    participant API as API (serve)
+    participant L as launch.rs
+    participant TPL as template.rs
+    participant IC as include_cache.rs
+    participant G as git
+    participant SH as Shared repository
+    participant WR as Thread écrivain
+    participant WF as Moteur de Workflows
+
+    U->>API: POST /api/projects/ID/workflows (template, lieu)
+    API->>L: launch_workflow
+    alt la requête porte des commits armés (Trigger)
+        L->>L: reprend les Includes armés, ne résout aucune ref
+    else lancement depuis la boîte Run
+        L->>TPL: freeze_includes(racine, template, cache)
+        TPL->>IC: resolve(dépôt, ref) de chaque Include utilisé (skill partagé ou template Inclus)
+        alt ref de branche, ou commit absent du cache
+            IC->>G: init --bare puis fetch (branches et tags, GIT_TERMINAL_PROMPT=0, 60 s)
+            G->>SH: réseau
+            alt fetch en échec
+                IC-->>L: message de git, jamais de repli sur un commit plus ancien
+                L-->>API: 409 include ALIAS: message de git, rien créé
+            else
+                IC->>G: rev-parse ref, puis archive du commit
+                IC->>IC: extraction en lecture seule, déposée par renommage
+            end
+        else tag ou SHA déjà en cache
+            IC->>IC: commit lu dans le cache, aucun réseau
+        end
+        IC-->>TPL: commit d'Include
+        TPL-->>L: Includes figés (dépôt, ref, commit, usages)
+    end
+    L->>TPL: read_templates_with_includes (cache seulement)
+    L->>L: chemins absolus des skills dans l'extraction du commit gelé
+    L->>WR: CreateWorkflow (workflows.includes, Archive v23)
+    L->>WF: Workflows::launch (extractions par alias)
+    WF->>WF: prompt avec le chemin absolu de chaque skill partagé, --add-dir extraction (Claude Code, Copilot CLI)
+    API-->>U: 201 {id, cwd}
+    Note over WF,IC: Relance, Reprise, Reprise en main : ensure_commit du commit gelé, fetch seulement si l'extraction manque
+```
+
+### Séquence : armer un Trigger qui utilise un Include
+
+L'Arming ne fetche jamais : il fige le commit déjà en cache. Le gestionnaire des Triggers lit le cache seulement.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Utilisateur
+    participant WEB as Interface web
+    participant API as API (serve)
+    participant TPL as template.rs
+    participant IC as Include cache (disque)
+    participant WR as Thread écrivain
+    participant TM as Gestionnaire des Triggers
+    participant L as launch.rs
+
+    Note over U,IC: le bouton Fetch includes est le seul moyen d'y mettre un nouveau commit
+    U->>WEB: Arm
+    WEB->>API: POST /api/projects/ID/triggers/NOM/arm (empreinte lue)
+    API->>TPL: read_triggers(racine, cache)
+    TPL->>IC: commit en cache de chaque Include (jamais de fetch)
+    alt un Include nécessaire n'est pas fetché
+        TPL-->>API: Trigger invalide, the Include ALIAS is not fetched
+        API-->>WEB: 422, rien armé
+    else
+        TPL->>TPL: fige le commit en cache des Includes du Trigger, du template Inclus ou des skills partagés d'un template local
+        TPL->>IC: lit Trigger, template, skills et leurs fichiers, script run (chemins ALIAS/...)
+        TPL-->>API: TriggerFile (Includes figés, textes)
+        API->>WR: ArmTrigger (textes, trigger_armings.includes, Archive v24)
+        API-->>WEB: 200
+    end
+    loop chaque vérification ou lancement du gestionnaire
+        TM->>TPL: read_triggers(racine, cache), cache seulement
+        TPL-->>TM: textes actuels
+        alt l'Include ou le nom n'est plus listé
+            TM->>WR: état removed
+        else un texte diffère de l'Arming (nouveau commit après Fetch includes)
+            TM->>TM: needs_review, rien ne part avant un nouvel Arming
+        else
+            TM->>TM: capteur (le programme run d'un Trigger Inclus se résout dans l'extraction du commit armé)
+            TM->>L: launch_workflow (commits armés, sans résoudre la ref)
+            L->>L: gèle les commits armés avec le Workflow, aucun fetch
+        end
+    end
+```
 
 ## Workflows (jalons 6a à 6e)
 - Un **Workflow** est une exécution d'un Template (spec #97, ADR 0008, ADR 0006 pour « une session par étape »). Le moteur vit dans `serve`, qui possède déjà les Terminaux, l'unique écrivain de l'Archive et les événements : pas de commande CLI qui lance des Workflows. Il est porté par le binaire `encordia` (`workflows.rs`, `workflows/args.rs`), pas par `encordia-core` (il lance des processus) ; les règles pures sont dans `encordia-core` (`execution.rs` : quelles étapes peuvent démarrer, statut dérivé du Workflow, assemblage du prompt ; types `StepStatus`, `StopReason`, `WorkflowStatus`) et `workflow::check_frozen` relit le texte figé d'un template (comme `check`, sans chercher les skills, qui appartiennent au dépôt tel qu'il est maintenant).
@@ -478,11 +587,11 @@ sequenceDiagram
 
     alt en ligne de commande
         U->>CLI: template check [--project DIR] [FICHIER]
-        CLI->>TPL: read_templates(dépôt courant)
+        CLI->>TPL: read_templates_with_includes(dépôt courant)
     else dans l'interface
         U->>WEB: page projet, section Templates
         WEB->>API: GET /api/projects/ID/templates
-        API->>TPL: read_templates(racine du projet)
+        API->>TPL: read_templates_with_includes(racine du projet)
     end
     TPL->>FS: liste *.yaml et les skills disponibles
     loop chaque fichier
@@ -661,11 +770,11 @@ sequenceDiagram
 - Création : `git worktree add --detach <dir> <commit>` lancé depuis la racine (`Git::add_worktree_detached`, un argument par valeur, jamais de shell), `<commit>` étant celui que la relecture vient de donner : le commit enregistré est celui qui est extrait. Aucune branche n'est créée par Encordia : la première étape git du template crée la branche de dev (`git switch -c …`) et le `push` et la PR partent de ce worktree. Chemin : `<data dir>/encordia/workflow-worktrees/<id du projet>/<AAAAMMJJ-HHMMSS>-<4 hex minuscules>` (heure UTC, `workflow_worktree::slug`), construit par Encordia, jamais depuis la requête ; ce ne peut pas être l'id du Workflow, un rowid que `CreateWorkflow` n'attribue qu'une fois le `cwd` connu. `AppState.workflow_worktree_root` (`<data dir>/encordia/workflow-worktrees` dans `serve`, un répertoire temporaire dans les seams) est distinct de la racine des Item worktrees (`worktree_root`) et de celle des Session worktrees. `CreateWorkflow` reçoit `cwd` = ce répertoire et le Start point.
 - Annulation : si quelque chose échoue après la création du worktree et avant que le Workflow soit enregistré (`git worktree add` lui-même, `CreateWorkflow`), `workflow_worktree::discard` retire ce que ce lancement vient de faire (`git worktree remove --force`, ou `git worktree prune` quand le répertoire a déjà disparu, puis le répertoire du projet s'il est resté vide ; pas de branche à supprimer) ; un retrait qui échoue est journalisé en `warn` et l'erreur du lancement reste la réponse. C'est le seul retrait que Encordia fait de lui-même : une fois le Workflow enregistré, rien ne retire le worktree sans que l'utilisateur le demande (jalon 6n), une étape qui ne peut pas démarrer échoue comme avant. La réponse de tout lancement est `201 {id, cwd}`, `cwd` étant le répertoire du Workflow (le nouveau worktree, ou le `cwd` donné).
 - Exécution : toutes les étapes, tous les items et tous les Terminaux tournent dans ce répertoire ; le moteur ne distingue pas un Workflow worktree d'un autre répertoire. Les items d'une étape parallèle (ADR 0013) sont inchangés : chaque Item worktree reste dans `<data dir>/encordia/worktrees/<id du Workflow>/<id de l'item>`, voisin dans le registre de git, part du `HEAD` du répertoire du Workflow (ici le Workflow worktree) et est fusionné dedans en `--no-ff`, la Conflict resolution fusionnant le `HEAD` de ce répertoire : l'imbrication n'est que logique, la racine du projet n'est jamais touchée. Retry, Takeover et Resume d'un Workflow dont le worktree a disparu répondent `422 directory <path> does not exist` et ne recréent rien (une session ne reprend jamais ailleurs que là où est son travail).
-- Fin de vie : Encordia ne fusionne, ne retire de lui-même, n'élague ni ne nettoie jamais un Workflow worktree, quel que soit l'état du Workflow (`done`, `failed`, `stopped`, `cancelled`) : l'utilisateur le retire depuis la section Repository (jalon 6n) ou avec `git worktree remove`, quand son travail ne risque plus d'être perdu ; le worktree d'un Workflow `stopped` est refusé tant que le Workflow n'est pas annulé (un commit fait sur un `HEAD` détaché, faute de branche créée par le template, n'existe nulle part ailleurs ; la confirmation du retrait compte ces commits). Il figure dans `project_worktrees` sans aucun changement (il est lu dans le registre du dépôt, nommé d'après son entrée, jamais sous la racine des Item worktrees) : il apparaît donc dans « New session », la boîte Run, les `cwd` acceptés et la section Repository.
+- Fin de vie : Encordia ne fusionne ni n'élague jamais un Workflow worktree ; il le retire de lui-même seulement par le Worktree cleanup à `done` et `cancelled` (jalon 6r, ADR 0061, plus bas) ; pour un Workflow `failed` ou `stopped`, ou un worktree gardé, l'utilisateur le retire depuis la section Repository (jalon 6n) ou avec `git worktree remove`, quand son travail ne risque plus d'être perdu ; le worktree d'un Workflow `stopped` est refusé tant que le Workflow n'est pas annulé (un commit fait sur un `HEAD` détaché, faute de branche créée par le template, n'existe nulle part ailleurs ; la confirmation du retrait compte ces commits). Il figure dans `project_worktrees` sans aucun changement (il est lu dans le registre du dépôt, nommé d'après son entrée, jamais sous la racine des Item worktrees) : il apparaît donc dans « New session », la boîte Run, les `cwd` acceptés et la section Repository.
 - Archive en schéma v17 : une migration v16 → v17 en une transaction, lignes conservées (un fichier neuf s'ouvre directement en v17). `workflows` gagne `start_ref` et `start_commit`, textes nuls, nuls pour tout Workflow migré et pour tout Workflow lancé dans un répertoire existant. Écrits une seule fois, dans la transaction `CreateWorkflow` (`NewWorkflow` les porte), jamais ensuite ; donnée utilisateur, l'indexation et `rebuild_derived` ne les lisent, ne les reconstruisent ni ne les suppriment. `StoredWorkflow` les relit.
 - Vues : `GET /api/workflows/{id}` (`WorkflowDetail.start`) et les lignes de `GET /api/projects/{id}/workflows` portent `start: {ref, commit} | null`, `null` pour tout Workflow qui n'a pas été lancé dans un Workflow worktree, un Workflow migré compris (sa page continue de marcher, sans ligne de départ). Bindings ts-rs régénérés.
 - Templates du dépôt : l'étape `branch` de `feature-impl` et `bugfix` crée sa branche depuis le `HEAD` courant ; l'étape de nettoyage de `bugfix` détache puis supprime la branche dans un worktree lié (`git rev-parse --git-dir` diffère de `--git-common-dir`) au lieu de `git switch main`, qui échoue tant que `main` est extraite à la racine.
-- Limites connues : les Workflow worktrees s'accumulent tant que l'utilisateur ne les retire pas (jalon 6n) ; une branche de dev du Workflow ne peut pas être extraite à la racine tant que le worktree est dessus ; « propre » vaut au dernier fetch ; le premier build d'un worktree neuf repart de zéro (ni `target/`, ni `node_modules`, ni réglages locaux) ; `--max-parallel-items` reste global, les items de Workflows dans plusieurs Workflow worktrees se partagent ses places ; rien n'empêche deux Workflows dans un même répertoire existant.
+- Limites connues : les Workflow worktrees d'un Workflow `failed` ou `stopped`, ou gardés par le Worktree cleanup, s'accumulent tant que l'utilisateur ne les retire pas (jalon 6n) ; une branche de dev du Workflow ne peut pas être extraite à la racine tant que le worktree est dessus ; « propre » vaut au dernier fetch ; le premier build d'un worktree neuf repart de zéro (ni `target/`, ni `node_modules`, ni réglages locaux) ; `--max-parallel-items` reste global, les items de Workflows dans plusieurs Workflow worktrees se partagent ses places ; rien n'empêche deux Workflows dans un même répertoire existant.
 
 ## Retrait d'un worktree (jalon 6n, ADR 0041, spec #372)
 - Module `worktree_removal.rs` du binaire (à côté de `session_worktree` et `workflow_worktree` ; aucune crate de plus, `encordia-core` n'est pas touché). Sa règle pure, `check(worktree, in_use, force, lost)`, ne fait aucune I/O : elle prend les Terminaux (`TerminalUse` : ceux qui ne sont pas sortis, dont le `cwd` est le worktree ou un répertoire dessous), les Workflows du projet (`WorkflowUse` : `running`, `waiting` ou `stopped` sont in progress, `done`, `failed` et `cancelled` ne bloquent jamais ; le répertoire du Workflow doit être le worktree), le verrou du worktree et sa raison, et, seulement quand `needs_lost_work` le demande (rien ne bloque et `force` est faux), les compteurs `LostWork`. Elle rend `Removal::Plain`, `Removal::Forced` ou un `WorktreeRemovalRefusal`. Un refus `blocked` liste tous les empêchements, dans l'ordre : Terminaux, Workflows, verrou, et vaut même avec `force`. Un refus `discardable` ne vient que quand rien ne bloque, que `force` est faux et que l'un des deux compteurs n'est pas nul ; avec `force`, les compteurs ne sont pas lus.
@@ -676,6 +785,111 @@ sequenceDiagram
 - Aucune table, aucune migration, aucun événement SSE : les sessions et les Workflows qui ont tourné dans le worktree gardent leur `cwd` et leur page, et la CLI ne change pas (ADR 0024). Un Retry, un Takeover ou un Resume d'un Workflow dont le worktree a été retiré répond `422 directory <path> does not exist`.
 - Côté web : `removeWorktree(projectId, path, force)` (`lib/api.ts`) rend `{ok: true}` sur `204`, `{ok: false, refusal}` sur `409` et `{ok: false, message}` (le texte du serveur) sur `400`, `404`, `422` et `500`, sur le modèle de `cancelWorkflow`. La règle pure `lib/worktreeRemoval.ts` décide, d'après un refus, les messages des empêchements (un lien vers `/terminals/:id` ou la page du Workflow, « cancel it first », « unlock it with `git worktree unlock` ») et le libellé de la case, affichée seulement pour `discardable` : « Discard N uncommitted files and M commits on no branch », une partie nulle omise, le singulier pour 1. `ConfirmDialog` gagne un contenu facultatif entre le message et l'erreur (la case) et un moyen de désactiver son bouton de confirmation ; ses autres usages ne changent pas. Dans `ProjectRepository`, le bouton « Remove worktree » de chaque bloc de worktree (nom accessible « Remove worktree <nom> », jamais sur la racine, même pour un bloc `unavailable`) ouvre `RemoveWorktreeDialog` : le focus arrive d'abord sur « Keep worktree », le premier envoi part avec `force: false`, un refus `discardable` affiche la case décochée et garde « Remove worktree » désactivé tant qu'elle ne l'est pas, le second envoi part avec `force: true`, un refus `blocked` affiche ses messages sans case, un message texte s'affiche comme erreur, et la boîte reste ouverte dans ces cas. Après un `204` la boîte se ferme ; après chaque réponse, un `204` comme un refus (un `400` signifie que la liste de la page est périmée), la page invalide le détail du projet (`projectKeys.detail`, qui porte `worktrees`), le Repository status (`projectKeys.repository`) et les Start points (`projectKeys.startPoints`). Un autre onglet voit le changement au prochain événement live, au retour du focus ou sur « Refresh ».
 - Limites connues : ce que `force: true` jette est ce qui se trouve là au moment du retrait, qui peut différer du compte affiché si quelque chose a changé entre-temps ; les commits d'un `HEAD` détaché jetés après confirmation ne restent que dans le reflog ; un worktree avec des sous-modules est refusé par git sans `--force`, ce qui donne un `500` avec le message de git ; les fichiers ignorés (`target/`, `node_modules`, réglages locaux) partent avec le répertoire sans être comptés ; les Item worktrees d'un Workflow arrêté ou annulé restent sur disque ; la CLI n'a pas de commande de retrait.
+
+## Start ref et Worktree cleanup (jalon 6r, ADR 0061, spec #636)
+- `start_from` (clé de premier niveau du template) : le Start ref, construit avec les seuls `{{id}}` des `inputs`, substitué une fois au lancement. Un Workflow d'un tel template tourne toujours dans un Workflow worktree créé au commit du ref (`workflow_worktree::create_at_ref`) ; le lancement ne prend aucun lieu (`400` sinon).
+- Fetch ciblé : seulement quand le ref est `<remote>/<branch>` d'un remote de `git remote` (le plus long nom gagne) : `git fetch <remote> <branch>`, `GIT_TERMINAL_PROMPT=0`, 60 s au plus. Ref vide ou commençant par `-` : `400` ; fetch en échec : `409 fetch <remote> <branch> failed: …` ; ref sans commit : `409 unknown ref <ref>` ; tout avant la moindre écriture. Les lectures (état du dépôt, Start points) ne fetchent jamais.
+- Trigger : ces deux `409` donnent un Firing `refused` qui garde la clé d'Occurrence, le prochain Trigger check réessaie.
+- Worktree cleanup : appelé par le moteur quand un Workflow qui a un Workflow worktree passe `done`, et à l'annulation une fois l'étape en cours arrêtée ; mêmes contrôles que le retrait d'un worktree (ADR 0041), jamais `--force`, jamais de suppression de branche ; résultat `removed` ou `kept: <raison>` dans `workflows.worktree_cleanup` (schéma v22). Jamais à `failed` ni `stopped`.
+
+### Séquence : lancer au Start ref, puis nettoyer le worktree
+
+```mermaid
+sequenceDiagram
+    actor U as Utilisateur ou Trigger
+    participant A as api (POST workflows)
+    participant W as workflow_worktree
+    participant G as git
+    participant M as Workflows (moteur)
+    participant R as worktree_removal
+    participant D as Archive
+
+    U->>A: lancer (inputs, sans lieu)
+    A->>W: create_at_ref(Start ref substitué)
+    alt ref = <remote>/<branch>
+        W->>G: fetch <remote> <branch> (60 s)
+        G-->>W: ok, ou échec (409, rien écrit)
+    end
+    W->>G: rev-parse --verify ref^{commit}
+    G-->>W: commit, ou inconnu (409, rien écrit)
+    W->>G: worktree add --detach dir commit
+    A->>D: CreateWorkflow (cwd, start_ref, start_commit)
+    A-->>U: 201 {id, cwd}
+    Note over M: étapes dans le Workflow worktree
+    M->>M: Workflow done, ou annulé et étape arrêtée
+    M->>R: cleanup(worktree)
+    R->>G: contrôles (Terminaux, Workflows, verrou, fichiers, commits)
+    alt rien à perdre
+        R->>G: worktree remove (sans force)
+        R->>D: worktree_cleanup = removed
+    else quelque chose à perdre
+        R->>D: worktree_cleanup = kept: raison
+    end
+    M-->>U: workflow-change (en-tête du Workflow)
+```
+
+## Distribution : Release et Package channels (jalons 14a et 14c, ADR 0062 et 0063, spec #645)
+- `release.yml` construit les quatre cibles (les jobs Linux sur Ubuntu 22.04, donc glibc 2.35 au plus), commite le bump, tague et publie la Release (job `publish`), puis appelle `packages.yml` pour une version finale (jamais une pré-release).
+- `packages.yml` (workflow réutilisable, `workflow_call`, entrée `tag`) : job `homebrew`. Il télécharge les `.sha256` de la Release, écrit la formule avec `scripts/homebrew-formula.sh <tag> <dossier>` (formule sur stdout, testée contre `fixtures/packaging/` par la CI), la pousse dans `Formula/encordia.rb` du tap avec `HOMEBREW_TAP_TOKEN`, puis installe depuis le tap et vérifie `encordia --version`.
+- `packages.yml`, job `apt` (ADR 0063) : il télécharge les archives Linux de la Release, construit un `.deb` par architecture avec `cargo-deb` (`amd64` depuis `x86_64-unknown-linux-gnu`, `arm64` depuis `aarch64-unknown-linux-gnu`, métadonnées dans `crates/encordia/Cargo.toml`), les ajoute au pool de `grousseldev/apt` (toutes les versions sont gardées), régénère `Packages` et `Release` avec `apt-ftparchive` (suite `stable`, composant `main`), signe `InRelease` et `Release.gpg` avec `APT_SIGNING_KEY`, publie la clé publique à la racine, pousse avec `APT_REPO_TOKEN` (GitHub Pages sert le dépôt), puis installe le paquet dans `ubuntu:22.04` et `debian:12` et vérifie `encordia --version`.
+- `publish-packages.yml` (`Publish packages`, `workflow_dispatch`, entrée `tag`) refuse une pré-release ou un tag sans Release, puis appelle le même `packages.yml`.
+- Un échec de `packages` ne défait ni ne fait échouer la Release : elle est déjà publiée ; il suffit de relancer `Publish packages`.
+
+### Séquence : de la Release aux Package channels
+
+```mermaid
+sequenceDiagram
+    actor M as Mainteneur
+    participant R as release.yml
+    participant GH as GitHub Release
+    participant P as packages.yml (homebrew, apt)
+    participant S as homebrew-formula.sh
+    participant T as grousseldev/homebrew-tap
+    participant A as grousseldev/apt (Pages)
+    participant X as publish-packages.yml
+
+    M->>R: lancer Release (bump ou version)
+    R->>GH: publish (tag, archives, .sha256)
+    alt version finale
+        R->>P: appel (tag)
+        P->>GH: télécharger les .sha256
+        P->>S: tag + .sha256
+        S-->>P: formule (stdout)
+        P->>T: push Formula/encordia.rb (HOMEBREW_TAP_TOKEN)
+        P->>P: brew install + encordia --version
+        P->>P: cargo-deb (.deb amd64 et arm64)
+        P->>A: pool, Packages, Release signés (APT_SIGNING_KEY, APT_REPO_TOKEN)
+        P->>P: apt install dans ubuntu:22.04 et debian:12 + encordia --version
+    else pré-release
+        Note over R,P: aucun Package channel
+    end
+    M->>X: Publish packages (tag), si P a échoué
+    X->>GH: la Release existe et n'est pas une pré-release
+    X->>P: appel (tag)
+```
+
+## Update check (jalon 14b, ADR 0064, spec #645)
+- Module `update_check` du binaire : trois règles pures (`newer_release`, semver écrit à la main ; `upgrade_command`, depuis le chemin canonique de `current_exe()` ; `is_fresh`, 24 h) et `spawn`, appelé au démarrage de `serve` et `index` (sauf `--no-update-check` ou `ENCORDIA_NO_UPDATE_CHECK`). Le thread ne retarde rien au démarrage (`index` l'attend avant de sortir, 3 s au plus, pour que sa ligne ne soit pas perdue) et ne fait jamais échouer une commande : toute erreur est journalisée en `debug`.
+
+```mermaid
+sequenceDiagram
+    participant C as serve / index
+    participant T as thread update_check
+    participant K as update-check.json
+    participant G as api.github.com
+    C->>T: spawn (retourne aussitôt)
+    T->>K: lire
+    alt cache frais (24 h)
+        K-->>T: version publiée
+    else absent, abîmé ou périmé
+        T->>G: GET releases/latest (3 s)
+        G-->>T: tag_name (ou erreur)
+        T->>K: écrire (version, ou aucune si échec)
+    end
+    opt version publiée strictement plus récente
+        T-->>C: ligne stderr : encordia X is available (you have Y): commande
+    end
+```
 
 ## Déclencheurs (jalon 10, ADR 0042 à 0047 et 0049, spec #387, #407 et #449)
 - Un **Trigger** est un fichier versionné `.encordia/triggers/<nom>.yaml` qui lance un Workflow d'un template du même dépôt quand sa condition est remplie, une fois armé sur la machine. Le jalon se livre en quatre features : 10a (le mécanisme et les genres `cron` et `workflow_end`), 10b (`command`, qui amende l'ADR 0040 : ce qui est décrit ici avec 10a), 10c (`agent`, ADR 0046) et 10d (la vérification manuelle et les triggers manual only, ADR 0049, spec #449). Les diagrammes et les cas d'usage sont dans [`docs/triggers-design.md`](triggers-design.md) ; la spec #387 l'emporte là où ils diffèrent. Aucune crate de plus et aucune dépendance de plus : la règle cron est écrite à la main (`croner` a été écarté, sa gestion de l'heure d'été contredit la règle décidée), donc le tableau du serveur n'a pas de ligne de plus. La CLI ne gagne aucune commande (ADR 0024) : `template check` valide aussi les triggers (ADR 0044, qui complète l'ADR 0007).
@@ -696,6 +910,7 @@ sequenceDiagram
 - **Pause et fins manquées** (ticket #397) : la Trigger pause est un interrupteur global (table `trigger_pause`, donc conservé par un redémarrage) ; tant qu'elle est active ou que le trigger est à revoir, aucune vérification ne lance rien et les Occurrences en attente restent en attente, relancées d'elles-mêmes (`retry_pending`, sur `trigger-change` et au démarrage du gestionnaire) une fois la pause levée ou le trigger réarmé. Un Workflow qui se termine alors ne donne aucune Occurrence : la fin est enregistrée (`trigger_missed`, cause `paused` ou `needs_review`, une fois par Workflow), affichée sur la page du trigger et jamais rejouée. Une échéance cron tombée pendant la pause est perdue, comme pendant l'arrêt de `serve`.
 - **Baseline check** (consommer sans rien lancer ce qui existe à l'Arming) : pour `cron` et `workflow_end`, seules comptent les échéances et les fins de Workflow postérieures à l'Arming, ce qui rend la même garantie ; le mode front n'en a pas non plus (le résultat précédent est inconnu, un premier résultat qui correspond tire). Un `command` structuré en a un (10b, ticket #401) et `agent` en a un (10c, ticket #402, une session payante) : `Trigger::has_baseline_check` le dit, la route d'Arming répond dès l'Arming enregistré avec `baseline_pending` (sauf `include_current`), la première vérification part aussitôt et chaque vérification de cet Arming consomme ses clés sans Firing (`ConsumeTriggerKeys`, qui les retire aussi des Occurrences en attente) et ne lance rien, jusqu'à ce que l'une réussisse (code 0, aucune mauvaise ligne) ; une vérification en échec est une Trigger check failure comme une autre et, tant que le Baseline check dure, même les Occurrences laissées en attente par un Arming précédent attendent.
 - **Exécuteur de commande** (10b, tickets #400 et #401, ADR 0045) : `command_check.rs` lance le programme de `run` (argv, jamais un shell, cherché sur le `PATH` de `serve` ou relatif à la racine s'il contient un `/`) dans la racine du projet, avec l'environnement de `serve`, stdin fermé et un groupe de processus à lui ; stdout et stderr sont lus jusqu'à 64 KiB chacun (le reste est vidé et jeté, `stdout_cut` le signale) ; au-delà de `timeout`, ou quand le trigger est désarmé ou réarmé, que la pause s'active ou que `serve` s'arrête, le groupe reçoit `SIGTERM` puis `SIGKILL` 3 s plus tard. Un fil par vérification, qui rend compte au gestionnaire (`command_tick`, `command_done`) : la première vérification part aussitôt après l'Arming, puis toutes les `every` depuis le début de la précédente, et une vérification qui tombe pendant que la précédente tourne est sautée. Un programme introuvable ou un dépassement est une Trigger check failure (le trigger reste armé). En mode front le dernier résultat est gardé avec l'Arming (`SetTriggerEdgeResult`) ; en mode structuré, un code de sortie non nul est une failure avec la dernière ligne de stderr, une mauvaise ligne en est une avec son numéro, et les Occurrences des bonnes lignes passent par la décision de Firing comme celles de tout genre (un Workflow par Subject, toutes les clés en attente du Subject consommées au lancement). Un script du dépôt nommé dans `run` est un texte de l'Arming (rôle `script`). La boîte d'Arming a la case « Include current occurrences » quand `TriggerRow.baseline_check` est vrai.
+- **Triggers Inclus** (15c, spec #651, ticket #658, ADR 0068) : `template::read_triggers(dépôt, cache)` lit aussi les Triggers que la liste `triggers` d'un Include sélectionne, dans l'extraction du commit en cache, sans jamais fetcher ; les textes (Trigger, template, répertoires de skills, script `run`) y portent le chemin `<alias>/…`. L'Arming enregistre le commit de l'Include (Archive v24, `trigger_armings.includes`) ; une vérification ou un lancement du gestionnaire utilise ce commit (le programme `run` contenant un `/` se résout dans son extraction, le processus tourne à la racine du projet ; `LaunchRequest.includes` gèle les commits armés sans résoudre la ref). Un Trigger local dont le template local liste des skills partagés fige de même le commit en cache de chaque Include concerné et arme les textes de tous les skills du template (`<alias>/…` pour les partagés) ; un Include non fetché le rend invalide. Un nouveau commit en cache qui change un texte donne `needs_review`, un Include ou un nom disparu `removed`.
 - **Manual check** (10d, spec #449, ADR 0049) : le canal du gestionnaire reçoit une requête de vérification manuelle (projet, nom du trigger, canal de réponse) que `Triggers` expose par une poignée clonable gardée dans `AppState`. Le gestionnaire relit le fichier et l'Arming comme pour une vérification due et répond `Accepted` ou `Refused(motif)` une fois la vérification décidée, avant son résultat (pour `cron` avant tout travail, pour `command` et `agent` une fois la vérification démarrée, si bien que le bouton est déjà grisé au `202` ; motifs de refus : non armé, à revoir, invalide, supprimé, `workflow_end`, Trigger pause, vérification en cours) ; la route répond `202` ou `409`. `cron` accepté : `trigger::cron_manual_occurrence` (clé `manual:<RFC 3339>`, sans Subject, `scheduled-at` de l'instant du clic) passe par la même décision de lancement qu'une échéance (une Occurrence reportée s'éteint), le curseur cron ne bouge pas et la dernière vérification est l'instant du clic avec `manual`. `command` et `agent` accepté : les exécuteurs existants, avec le drapeau `manual`, dont le début devient la base de `every` et `checking_since` ; si le Baseline check est en attente, c'est lui. Le drapeau suit la vérification jusqu'à sa fin : la dernière vérification et chaque Firing qu'elle enregistre le portent, ceux faits plus tard depuis ses Occurrences en attente aussi. Un trigger sans `every` (`Trigger::is_manual_only`) n'est jamais lancé par le minuteur, n'a ni prochaine échéance (`next_due` vaut `None`) ni Baseline check (`has_baseline_check` est faux). **Archive v21** : `last_check_manual` sur `trigger_armings` et `manual` sur `trigger_firings`, nullables (nul lu `false`, remis à NULL par chaque Arming), jamais reconstruits.
 - **Vérification d'agent** (10c, tickets #402 et #403, ADR 0046) : `agent_check.rs` lance une session autonome par vérification, avec les arguments d'une étape (`workflows/args.rs`, règles par Source de l'ADR 0026 pour OpenCode) dans la racine du projet, avec un id de session choisi par Encordia pour Claude Code et OpenCode (oh-my-pi nomme le sien sur sa première ligne), sans `timeout` : l'arrêt de `serve`, la pause et le désarmement tuent le groupe de processus. À la sortie, la Source est indexée, la dernière réponse Marked de l'agent principal est lue (`workflows::read_deliverable`) et son bloc `occurrences` passe par `parse_occurrences` ; une sortie non nulle, aucune réponse Marked, aucun bloc ou plusieurs sont des Trigger check failures. Le gestionnaire traite les vérifications d'agent comme celles d'une commande (même `every`, mêmes règles de non-chevauchement et d'arrêt) et un agent a un Baseline check. **La session est hors workflow** : avant de lancer le processus (dès que l'id est connu pour oh-my-pi), `agent_check` envoie `WriterRequest::RecordTriggerCheckSession`, qui écrit la ligne de `trigger_check_sessions` (Source, id, trigger, date) ; la session n'étant dans aucune ligne de `workflow_sessions`, les Stats du projet et l'Activité de l'Accueil la comptent hors workflow (sessions « observed »), elle ne crée aucun Workflow et n'est ni dans la liste des Workflows, ni dans l'Accueil, ni dans la série d'un template. `SessionRow` et `SessionDetail` portent `trigger_check: {project_id, name} | null` (`archive::session_trigger_check`), et `TriggerDetail` donne `check_sessions` (source, id, date, coût de chaque session, du plus récent au plus ancien) et `check_cost`, la somme de leurs coûts par `CostSum` (Recorded avant Estimated, `+?` des appels non tarifés, ADR 0002 et 0017), `null` pour un trigger qui n'est pas un agent ; le coût est relu dans `llm_calls` à chaque lecture du détail.
 - Un Workflow lancé par un trigger est un Workflow ordinaire : même moteur, mêmes statistiques et même coût. Limites connues : des collègues qui arment le même trigger lancent des Workflows en double ; les autres fichiers d'un dossier de skill que `SKILL.md` ne sont pas couverts par l'Arming ; `gh pr checkout` échoue dans un Workflow worktree quand la branche de la PR est extraite ailleurs ; un Workflow terminé pendant une pause ne s'enchaîne pas ; clés et Firings sont gardés pour toujours.

@@ -39,6 +39,13 @@ function render(
         terminals={terminals}
         templates={templates}
         workflows={workflows}
+        includes={{
+          body: null,
+          error: null,
+          fetching: false,
+          fetchError: null,
+          onFetch: () => {},
+        }}
         launch={{ error: null, pending: false, onSubmit: () => {}, onReset: () => {} }}
         run={{
           open: null,
@@ -57,6 +64,7 @@ function render(
           pause: { state: triggerPause(), error: null, busy: false, onSet: () => {} },
           onDisarm: () => {},
           arm: {
+            startFrom: null,
             open: null,
             startPoints: { points: null, error: null },
             error: null,

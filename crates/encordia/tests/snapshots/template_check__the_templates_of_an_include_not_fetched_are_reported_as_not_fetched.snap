@@ -1,0 +1,7 @@
+---
+source: crates/encordia/tests/template_check.rs
+expression: stdout(&output)
+---
+includes (./.encordia/includes.yaml)
+  ok (1 include)
+  include "team": not fetched, its templates are not checked

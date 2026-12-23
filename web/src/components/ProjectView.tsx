@@ -21,6 +21,7 @@ import type { ArmTarget } from '../lib/triggerArming'
 import { formatProject, formatTimestamp } from '../lib/format'
 import { CostText } from './CostText'
 import { NewSessionForm } from './NewSessionForm'
+import { ProjectIncludes, type IncludesState } from './ProjectIncludes'
 import { ProjectTemplates } from './ProjectTemplates'
 import { ProjectRepository, type ProjectRepositoryState } from './ProjectRepository'
 import { ProjectContextTab, type ProjectContextTabProps } from './ProjectContextTab'
@@ -85,6 +86,8 @@ export interface TriggersState {
   /** The arming dialog: the trigger it is open for and its detail as read so
    * far, `null` when it is closed. */
   arm: {
+    /** The Start ref (`start_from`) of the open trigger's template, if any. */
+    startFrom: string | null
     open: { name: string; target: ArmTarget } | null
     /** The project's Start points for a new Workflow worktree, `null` until
      * read, or why they could not be (read only while a modal is open). */
@@ -119,6 +122,7 @@ export interface ProjectViewProps {
   templates: TemplateRow[] | null
   /** The project's Workflows, newest first, `null` while they load. */
   workflows: WorkflowRow[] | null
+  includes: IncludesState
   launch: LaunchState
   run: RunState
   triggers: TriggersState
@@ -142,6 +146,7 @@ export function ProjectView({
   terminals,
   templates,
   workflows,
+  includes,
   launch,
   run,
   triggers,
@@ -258,6 +263,7 @@ export function ProjectView({
             </section>
           )}
 
+          {project.root !== null && <ProjectIncludes {...includes} />}
           {project.root !== null && (
             <ProjectTemplates
               projectId={project.id}
@@ -283,6 +289,7 @@ export function ProjectView({
               name={armOpen.name}
               root={project.root}
               worktrees={detail.worktrees}
+              startFrom={triggers.arm.startFrom}
               worktreeReads={{
                 statuses: repository.statuses,
                 repositoryError: repository.error,

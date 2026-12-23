@@ -6,6 +6,7 @@ use std::process::{Command, Output};
 
 fn serve(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_encordia"))
+        .env("ENCORDIA_NO_UPDATE_CHECK", "1")
         .arg("serve")
         .args(args)
         .output()

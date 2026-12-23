@@ -15,7 +15,9 @@ use serde::Serialize;
 
 use crate::diff::DiffOverlap;
 use crate::model::{Session, TimelineEntry};
-use crate::workflow::{ITEMS_FORMAT_INSTRUCTION, Item, Step, placeholders, worktree_instruction};
+use crate::workflow::{
+    ITEMS_FORMAT_INSTRUCTION, Item, Step, placeholders, substitute_inputs, worktree_instruction,
+};
 
 /// Where one step of a Workflow stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -519,20 +521,12 @@ pub fn build_prompt(step: &Step, context: &PromptContext) -> String {
     prompt.push_str(&deliverable_instruction(step));
     end_paragraph(&mut prompt);
 
-    let mut from = 0;
-    for placeholder in &placeholders {
-        let text = if placeholder.name == "input" {
-            input
-        } else {
-            workflow_inputs.get(&placeholder.name).map(String::as_str)
-        };
-        if let Some(text) = text {
-            prompt.push_str(&step.prompt[from..placeholder.range.start]);
-            prompt.push_str(text);
-            from = placeholder.range.end;
-        }
+    let mut texts = workflow_inputs.clone();
+    texts.remove("input");
+    if let Some(text) = input {
+        texts.insert("input".to_string(), text.to_string());
     }
-    prompt.push_str(&step.prompt[from..]);
+    prompt.push_str(&substitute_inputs(&step.prompt, &texts));
 
     if let Some(description) = &step.deliverable {
         end_paragraph(&mut prompt);

@@ -7,7 +7,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
 - `cargo run -- prices update`: force a fresh download of the price table now,
   whatever the cached file's age (`serve` downloads and caches it automatically
   unless `--prices` is given).
-- `cargo run -- index [--source omp|claude-code|opencode|copilot] [--db <path>] [--watch]`: copy
+- `cargo run -- index [--source omp|claude-code|opencode|copilot] [--db <path>] [--watch] [--no-update-check]`: copy
   sessions into the local SQLite Archive (all four sources by default; default archive path is the
   system data dir). Copilot CLI (milestone 12a, spec #522, ADRs 0054 and
   0055) is read from `~/.copilot/session-state/<uuid>/events.jsonl` (the
@@ -31,7 +31,27 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   directory, a path that does not exist at startup is named by the rescan
   only, and an unchanged store costs one fingerprint query and reads no
   session).
-- `cargo run -- serve [--port 4317] [--source omp|claude-code|opencode|copilot] [--db <path>] [--prices prices.json] [--max-parallel-items 3]`:
+- Update check (milestone 14b, ADR 0064, spec #645, ticket #647): `serve` and
+  `index` start, before any other work, a background thread that never delays
+  startup (`index` waits for it before exiting, 3 s at most). It reads `update-check.json` (`dirs::cache_dir()/encordia/`, JSON
+  `{checked_at, version}`, written atomically); a cache written at most 24 h
+  ago (or in the future) is fresh and makes no request, a missing, damaged or
+  stale one sends `GET https://api.github.com/repos/grousseldev/encordia/releases/latest`
+  (`ureq`, 3 s, `User-Agent: encordia/<version>`,
+  `Accept: application/vnd.github+json`), whose `tag_name` loses its
+  leading `v`; a failed request also writes the cache, with no version. When
+  `newer_release` (hand-written semver: pre-release below the final version,
+  unparsable gives false) holds, one stderr line is printed:
+  `encordia <latest> is available (you have <current>): <command>`, where
+  `<command>` comes from the canonical `current_exe()` (`/Cellar/encordia/` in
+  the path: `brew upgrade encordia`; exactly `/usr/bin/encordia`:
+  `sudo apt update && sudo apt install --only-upgrade encordia`; else
+  `https://github.com/grousseldev/encordia/releases/latest`). Every error is
+  logged at `debug` only. `--no-update-check` (on `serve` and `index`) or
+  `ENCORDIA_NO_UPDATE_CHECK` set to a non-empty value other than `0` means no
+  thread, no cache read, no request. `template check`, `token rotate` and
+  `prices update` never run it.
+- `cargo run -- serve [--port 4317] [--source omp|claude-code|opencode|copilot] [--db <path>] [--prices prices.json] [--max-parallel-items 3] [--no-update-check]`:
   full index then watch (like `index --watch`, all four sources by default),
   while serving the Archive on `http://127.0.0.1:<port>` until Ctrl-C. One
   `serve` per Archive (issue #259): it takes a non-blocking exclusive lock on
@@ -389,7 +409,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   whatever the `cwd`), each with its number of Workflows, `last_cost` (a
   `Cost`: the `WorkflowStats` cost of the newest Workflow, `unknown` while it
   has no call) and `in_repository` (a file of that name in the project's
-  `.encordia/workflows/` now); `404` for an unknown project and for `none`,
+  `.encordia/workflows/` now, or a name an Include selects, read from the
+  Include cache only and never fetched, as the template list does); `404` for an unknown project and for `none`,
   `200` otherwise, a hidden project included; `500` when the Archive cannot be
   read; only reads, with the same token, `Origin` and `Host` guard). The
   project page
@@ -741,6 +762,27 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `404` as for approve) and
   `POST /api/workflows/{id}/stop` (`204`;
   `409` when the Workflow is already `done`, `failed` or `stopped`; `404`).
+  A step that lists a Shared skill `<alias>/<skill>` (milestone 15a, ticket
+  #655, ADR 0066 and 0067) makes the launch resolve that Include's ref: a
+  branch ref (or a commit missing from the cache) is fetched first, a tag or
+  a SHA already cached is not; a failed fetch answers `409 include <alias>:
+  <git's message>` and creates nothing. The Include commit is frozen with the
+  Workflow (Archive schema v23: nullable text `workflows.includes`, JSON alias
+  → `{repository, ref, commit, uses?}`, `NULL` without a Shared skill and for every
+  migrated Workflow; user data `rebuild_derived` never rebuilds). The `# Skill`
+  heading of a Shared skill is the absolute path of its `SKILL.md` in the
+  extraction; Claude Code and Copilot CLI steps get `--add-dir <extraction>`
+  whatever the Permission, OpenCode and oh-my-pi nothing. A Retry, Resume or
+  Takeover reuses the frozen commit (never resolves the ref again) and fetches
+  only when its extraction is missing.
+  An Included template (milestone 15b, ticket #657) is launched by its name:
+  the Include that selects it is resolved as above and frozen with
+  `"uses": ["template"]` in its `workflows.includes` entry. Its skills are plain
+  names looked up in the Shared repository's extraction only (never in the
+  project), each `# Skill` heading and each script of a skill directory being
+  an absolute path in the extraction; every step of the Workflow gets
+  `--add-dir <extraction>` (Claude Code and Copilot CLI). Retry, Resume and
+  Takeover read the same extraction.
   `POST /api/workflows/{id}/cancel` (milestone 6g, ADR 0021, spec #238,
   tickets #240 and #241: the user cancels a Workflow that is `running`,
   `waiting`, `stopped` or `failed`; `204`; `409` "the workflow is done" for
@@ -1425,14 +1467,14 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (`git worktree remove --force`, or `git worktree prune` when the directory
   is already gone, then the `<project id>` directory when empty; no branch to
   delete); a removal that fails is logged at `warn` and the launch's own
-  error is the answer. That is the only removal Encordia makes on its own:
-  once the Workflow is recorded nothing removes its worktree unasked, a step
-  that cannot start fails as today, and Encordia never merges, removes on its
-  own, prunes or cleans up a Workflow worktree, whatever the Workflow becomes
-  (`done`, `failed`, `stopped`, `cancelled`), so Workflow worktrees pile up on
-  disk until the user removes them, from the Repository section (milestone 6n,
-  ADR 0041: refused while the Workflow is in progress, `stopped` included,
-  cancel it first) or with `git worktree remove`. Every step, item and Terminal runs in it;
+  error is the answer. Once the Workflow is recorded, only the
+  Worktree cleanup (milestone 6r, ADR 0061, below) removes its worktree
+  unasked, at `done` and `cancelled`; a step that cannot start fails as
+  today, and Encordia never merges or prunes a Workflow worktree. One that is
+  kept (or of a `failed` or `stopped` Workflow) stays on disk until the user
+  removes it, from the Repository section (milestone 6n, ADR 0041: refused
+  while the Workflow is in progress, `stopped` included, cancel it first) or
+  with `git worktree remove`. Every step, item and Terminal runs in it;
   the items of a parallel step keep their Item worktrees
   (`<data dir>/encordia/worktrees/<workflow id>/<item id>`, ADR 0013), which
   start from the `HEAD` of the Workflow's directory (here the Workflow
@@ -2014,6 +2056,51 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `.agents/skills/` and `.claude/skills/` there); with `<file>`, only that
   file (its stem is its name). Exit status: non-zero when any template is
   invalid, when `<file>` does not exist or when no template is found.
+  A step may list a Shared skill as `<alias>/<skill>` in `skills`
+  (milestone 15a, ticket #654): `template check` accepts it when the skill
+  is in the Include cache for that alias, and reports an unknown alias, an
+  unknown skill, or (when the Include is not fetched) that the skill cannot
+  be checked because the Include is not fetched. It reads the cache only.
+  `template check` also validates `.encordia/includes.yaml` (milestone 15a,
+  spec #651, ADR 0065) when it exists, or when it is given as `<file>`
+  (file name `includes.yaml`): `version: 1`, `includes` a list of `name`
+  (alias, id rule, unique), `repository`, `ref` (strings, not empty),
+  optional `templates` and `triggers` (lists of file names without
+  extension, id rule). Unknown keys are errors; a template or trigger name
+  already taken by the project or by an earlier Include is an error at the
+  line of the name. Output: an `includes (<path>)` block, `ok (N includes)`
+  or one `line <n>: <message>` per error, after the template and trigger
+  blocks. Pinned by the `fixtures/includes/` snapshot.
+  Include cache (milestone 15a, ADR 0066 and 0067): `GET
+  /api/projects/{id}/includes` gives `{includes: [{name, repository, ref,
+  state: "fetched" | "not_fetched", commit, error}], errors}` (`errors` are
+  those of an invalid `includes.yaml`, then no Include; `[]` for none; `404`
+  for an unknown project or `none`), read from the cache only, never
+  fetching. `POST /api/projects/{id}/includes/fetch` fetches every Include
+  (all branches and tags, the user's git credentials,
+  `GIT_TERMINAL_PROMPT=0`, 60 s each) and answers the same body, each failing
+  Include carrying git's first stderr line in `error` without hiding the
+  others. The project page shows the Includes (alias, repository, ref, short
+  commit or "not fetched") with a "Fetch includes" button; the cache is under
+  `<data dir>/encordia/includes/<hash of the URL>/`.
+  Included templates (milestone 15b, spec #651, ticket #656): the templates an
+  Include's `templates` list selects appear in `GET
+  /api/projects/{id}/templates` (and its detail route) under their own name,
+  read from the cached extraction and validated against the skills of their
+  Shared repository only. Each `TemplateRow` has an `origin`: `{kind:
+  "local"}`, `{kind: "included", include, commit}` or `{kind: "not_fetched",
+  include}` (an invalid row with one error). A selected name the Shared
+  repository does not have is an invalid row, and a `template check` error at
+  the line of the name in the `includes` block; an Include with selected
+  templates that is not in the cache gives a note under `ok` (`not fetched,
+  its templates are not checked`) and does not fail `check`. Without
+  `<file>`, `template check` also prints one block per Included template of a
+  fetched Include, after the local templates, headed `<name> (<alias> @ <short
+  commit>)`: it is validated as the list validates it (the skills of its
+  Shared repository only), counted in `N template(s) checked, M invalid`, and
+  an invalid one makes the exit status non-zero (a missing name is left to the
+  `includes` block). The Shared repository's own `includes.yaml` is ignored. The
+  web list shows the origin next to the description.
   A `gate: true` on an `interactive` step is an error on the `gate` line:
   ending an interactive step approves it (ADR 0009), so it has no gate.
   `source: opencode` is a valid step Source (milestone 9c, spec #270, ticket
@@ -2205,6 +2292,32 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   0043; one migration from v18 in one transaction, every row kept) holds the
   user data of Triggers, which indexing and `rebuild_derived` never read,
   rebuild or delete. A trigger is identified by (`project_id`, `name`).
+  Included triggers (milestone 15c, ticket #658, ADR 0068): the `triggers` list
+  of an Include brings Triggers read in the Include cache (never fetched), listed
+  with the project's own and checked by `template check` (`trigger <name>:`
+  block) against the templates that Include selects only (a selected trigger
+  the Shared repository does not have is also an error at the line of its
+  name in the `includes` block); a local Trigger may
+  also name a selected Included template. The texts of such a Trigger (the
+  Trigger, the template, the skill directories, the `script` of a command
+  Trigger) have the path `<alias>/<path in the Shared repository>`. A local
+  Trigger of a local template that lists Shared skills `<alias>/<skill>`
+  freezes the cached commit of each such Include (`uses` left out) and arms
+  the texts of all the template's skills, local ones and Shared ones (path
+  `<alias>/…`); an Include of those that is not fetched makes the Trigger
+  invalid ("the Include … is not fetched"), and its launches never resolve a
+  ref. Arming
+  freezes the Include commit (Archive schema v24: nullable text
+  `trigger_armings.includes`, JSON alias → `{repository, ref, commit}` plus
+  `"uses"`, a list of `"template"` (the template comes from that Include) and
+  `"trigger"` (the Trigger is an Included trigger), left out when empty;
+  `NULL` for a Trigger with no Include and every migrated Arming; user
+  data `rebuild_derived` never rebuilds). Checks and launches use the armed
+  commit and never fetch: a `run` program with a `/` of an Included trigger
+  resolves in the extraction of the armed commit while the process runs at the
+  project root, an Included agent trigger reads its skills there, and a launch
+  freezes the armed commits as they are. A new cached commit that changes an
+  armed text gives `needs_review`; a vanished Include or name gives `removed`.
   New tables: `trigger_armings` (the current Arming only: kind, `armed_at`,
   the local choice as `place_cwd` or `place_from`, `baseline_pending`, the
   edge mode's `edge_result`, `last_refusal`, `removed`), `trigger_texts` (the
@@ -2831,6 +2944,55 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `prompt` line: `step "grill": "prompt" uses {{input}} but the step has no
   "input"`. `check` and `check_frozen` apply both rules; the template
   routes and the launch refuse such a template (`422`).
+- **Start ref** (milestone 6r, spec #636, ADR 0061). A template may have a
+  top-level `start_from` string (`Template.start_from`, `TemplateDetail.
+  start_from`, `null` when none or invalid). `template check` rules: only
+  `{{id}}` markers of the template's `inputs` are allowed, an unknown marker
+  is an error on the line of the `start_from` key, and a marker counts as a
+  use of its input for the unused-input rule. `POST /api/projects/{id}/
+  workflows` for such a template takes no place: a `cwd`, a `new_worktree` or
+  a Start point in the body is `400`, as is a body with neither for a template
+  with no `start_from`. After the usual checks and before anything is written
+  (`workflow_worktree::create_at_ref`): the Start ref is substituted once with
+  the Workflow inputs; empty or starting with `-` is `400`; when it is
+  `<remote>/<branch>` with `<remote>` a name of `git remote` (longest match
+  wins), `Git::fetch_branch` runs `git fetch <remote> <branch>` with `serve`'s
+  environment plus `GIT_TERMINAL_PROMPT=0`, killed after 60 s, and a failure is
+  `409 fetch <remote> <branch> failed: <first line of git's stderr, or "timed
+  out after 60s">`; no fetch for anything else. `Git::rev_parse_commit` runs
+  `git rev-parse --verify --end-of-options <ref>^{commit}`, no Clean branch
+  check, and an unresolved ref is `409 unknown ref <ref>`. Then `git worktree
+  add --detach` as above, the Start point being `{ref: <substituted ref>,
+  commit}` (`start_ref`, `start_commit`). A refused launch leaves no worktree,
+  no Workflow and no Archive row. Repository status and Start points reads keep
+  `--no-optional-locks` and never fetch. In a Trigger, the armed place may be
+  none (`ArmedPlace::StartRef`, `TriggerPlace` with neither `cwd` nor `from`);
+  a launch refused with `fetch … failed` or `unknown ref` records a `refused`
+  Firing with its reason only when that reason differs from the last one
+  recorded for the Trigger (`firing::refusal_record`), and does not consume
+  the Occurrence key, so every Trigger check retries it. A template that gains
+  `start_from` changes its text, so an armed Trigger becomes `needs_review`.
+  Web: the Run form and the Arming dialog show "Workflow worktree from
+  `<start_from>`" (`WorktreeFromLine`) instead of the directory choice.
+- **Worktree cleanup** (milestone 6r, ADR 0061). When a Workflow that has a
+  Workflow worktree (`start_ref` set) becomes `done`, or is cancelled once its
+  running step has stopped, the workflow engine calls `worktree_removal::
+  cleanup` (in a thread of its own, once per Workflow): it reuses the checks of
+  Worktree removal (ADR 0041: a running Terminal or another Workflow in
+  progress, a lock, Uncommitted files untracked included, commits no branch
+  keeps), never passes `--force`, never deletes a branch and runs `git worktree
+  remove`, then removes the empty `<project id>` directory. The result is
+  `removed` or `kept: <reason>` (a git error is `kept: <first line>`, it never
+  changes the Workflow's status); never at `failed` or `stopped`. Archive
+  schema v22 (one migration from v21 in one transaction, every row kept):
+  nullable text `workflows.worktree_cleanup`, `NULL` for a Workflow without a
+  Workflow worktree, for one that ended before v22 and until the cleanup ran;
+  user data `rebuild_derived` never rebuilds. `WorkflowDetail` and `WorkflowRow`
+  gain `worktree_cleanup: string | null` (ts-rs bindings regenerated), and a
+  `workflow-change` is sent once recorded. The Workflow header shows "Workflow
+  worktree removed" or "kept: <reason>", nothing when `null`. A Retry,
+  Takeover or Resume of a cleaned-up Workflow answers `422 directory <path>
+  does not exist`.
 - `cargo run -- token rotate`: replace the access token (file `token` in the
   data dir, next to the Archive). A running `serve` keeps the old token until
   restarted.

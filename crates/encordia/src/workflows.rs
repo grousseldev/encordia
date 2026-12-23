@@ -78,7 +78,7 @@
 
 pub(crate) mod args;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -102,11 +102,12 @@ use tokio::sync::{broadcast, oneshot};
 
 use crate::Source;
 use crate::archive::{
-    self, DiffUpdate, FrozenDiff, ItemConflict, ItemMerge, ItemUpdate, ItemWorktree, ItemsToFreeze,
-    NewWorkflow, ResumeUpdate, ResumedUnit, SessionReadOutcome, StepUpdate, StoredWorkflow,
-    StoredWorkflowStep,
+    self, DiffUpdate, FrozenDiff, FrozenInclude, IncludeUse, ItemConflict, ItemMerge, ItemUpdate,
+    ItemWorktree, ItemsToFreeze, NewWorkflow, ResumeUpdate, ResumedUnit, SessionReadOutcome,
+    StepUpdate, StoredWorkflow, StoredWorkflowStep,
 };
 use crate::git::{Git, Merge};
+use crate::include_cache::IncludeCache;
 use crate::project;
 use crate::template::SKILLS_DIRS;
 use crate::terminal::{
@@ -114,6 +115,7 @@ use crate::terminal::{
     StepLink, StepResume, Terminals, find_program, new_session_id, signal_group,
 };
 use crate::trigger_store::NewFiring;
+use crate::worktree_removal;
 use crate::writer::WriterRequest;
 
 /// How many Workflow changes a subscriber may lag behind.
@@ -171,6 +173,10 @@ pub struct WorkflowConfig {
     /// How many items of parallel steps may be `running` or waiting for the
     /// user at once, all Workflows together (`serve --max-parallel-items`).
     pub max_parallel_items: usize,
+    /// `<data dir>/encordia/includes` in `serve`: the Include cache, where a
+    /// Retry or a Resume reads the extraction of a frozen Include commit
+    /// (ADR 0066).
+    pub include_cache_root: PathBuf,
 }
 
 impl WorkflowConfig {
@@ -185,8 +191,9 @@ impl WorkflowConfig {
             index_delay: INDEX_DELAY,
             kill_grace: KILL_GRACE,
             git: Git::new(std::env::var_os("PATH")),
-            worktree_root,
             max_parallel_items: DEFAULT_MAX_PARALLEL_ITEMS,
+            include_cache_root: worktree_root.with_file_name("includes"),
+            worktree_root,
         }
     }
 }
@@ -207,6 +214,7 @@ impl WorkflowConfig {
             git: Git::new(None),
             worktree_root: PathBuf::from("/nonexistent/worktrees"),
             max_parallel_items: DEFAULT_MAX_PARALLEL_ITEMS,
+            include_cache_root: PathBuf::from("/nonexistent/includes"),
         }
     }
 }
@@ -221,7 +229,7 @@ pub struct WorkflowChange {
 
 /// A Workflow to record and run: `workflow.cwd` is where its steps run,
 /// `skill_paths` the paths of each step's skills, by step id, resolved at
-/// launch from the project's root ([`step_skill_paths`]).
+/// launch from the project's root ([`step_skill_paths_with`]).
 pub struct LaunchWorkflow {
     pub workflow: NewWorkflow,
     pub skill_paths: HashMap<String, Vec<String>>,
@@ -919,6 +927,8 @@ struct ActiveWorkflow {
     name: String,
     /// The paths of each step's skills, resolved at launch, by step id.
     skill_paths: HashMap<String, Vec<String>>,
+    /// The Include commits frozen with the Workflow, by alias.
+    includes: BTreeMap<String, FrozenInclude>,
     /// The text the user gave each step that declares an `input`, frozen
     /// with the Workflow, by step id.
     inputs: HashMap<String, String>,
@@ -1521,11 +1531,18 @@ impl Manager {
         if let Some((ended, recorded)) = self.take_down(workflow_id, StopRecord::Cancel) {
             // The Workflow's places are free.
             self.fill_places();
+            let recorded_ok = recorded.is_ok();
             let outcome = match recorded {
                 Ok(()) => CancelOutcome::Cancelled,
                 Err(err) => CancelOutcome::Failed(format!("cannot record the cancel: {err:#}")),
             };
+            let cleanup = recorded_ok.then(|| self.worktree_cleaner());
             self.end_then(ended, move || {
+                // The running step has stopped: nothing of the Workflow
+                // uses its worktree any more.
+                if let Some(cleaner) = cleanup {
+                    cleaner.run(workflow_id);
+                }
                 let _ = reply.send(outcome);
             });
             return;
@@ -1560,7 +1577,27 @@ impl Manager {
             return CancelOutcome::Failed(format!("cannot record the cancel: {err:#}"));
         }
         self.announce(workflow_id, stored.project_id);
+        self.clean_up_worktree_later(workflow_id);
         CancelOutcome::Cancelled
+    }
+
+    /// What the Worktree cleanup of a Workflow needs, owned so that a helper
+    /// thread can run it.
+    fn worktree_cleaner(&self) -> WorktreeCleaner {
+        WorktreeCleaner {
+            db_path: self.db_path.clone(),
+            writer: self.writer.clone(),
+            terminals: self.terminals.clone(),
+            git: self.config.git.clone(),
+            changes: self.changes.clone(),
+        }
+    }
+
+    /// Makes the Worktree cleanup of the Workflow on a helper thread: the
+    /// manager never waits for git.
+    fn clean_up_worktree_later(&self, workflow_id: i64) {
+        let cleaner = self.worktree_cleaner();
+        thread::spawn(move || cleaner.run(workflow_id));
     }
 
     /// Runs `then` on a helper thread once everything `ended` holds is gone
@@ -1589,8 +1626,9 @@ impl Manager {
             .filter_map(|step| Some((step.step_id.clone(), step.input.clone()?)))
             .collect();
         let workflow_inputs = launch.workflow.workflow_inputs.clone();
+        let includes = launch.workflow.includes.clone();
         let workflow_id = ask_writer(&self.writer, |reply| WriterRequest::CreateWorkflow {
-            workflow: launch.workflow,
+            workflow: Box::new(launch.workflow),
             firing: launch.firing,
             reply,
         })?;
@@ -1601,6 +1639,7 @@ impl Manager {
                 project_id,
                 name,
                 skill_paths: launch.skill_paths,
+                includes,
                 inputs,
                 workflow_inputs,
                 cwd,
@@ -2243,6 +2282,66 @@ impl Manager {
         Ok(())
     }
 
+    /// The extraction of each Include `steps` use a Shared skill of, at the
+    /// Include commit frozen with the Workflow. The ref is never resolved
+    /// again; the cache fetches only when an extraction is missing (ADR
+    /// 0066). `Err` is why one cannot be had.
+    fn shared_extractions(
+        &self,
+        includes: &BTreeMap<String, FrozenInclude>,
+        steps: &[Step],
+    ) -> std::result::Result<SharedExtractions, String> {
+        let cache = self.include_cache();
+        let mut extractions = SharedExtractions::new();
+        for alias in shared_aliases(steps) {
+            let frozen = includes
+                .get(&alias)
+                .ok_or_else(|| format!("include {alias} is not frozen with the workflow"))?;
+            cache
+                .ensure_commit(&frozen.repository, &frozen.commit)
+                .map_err(|err| format!("include {alias}: {err:#}"))?;
+            extractions.insert(alias, cache.extraction(&frozen.repository, &frozen.commit));
+        }
+        if let Some((alias, frozen)) = includes
+            .iter()
+            .find(|(_, frozen)| frozen.is_used_as(IncludeUse::Template))
+        {
+            cache
+                .ensure_commit(&frozen.repository, &frozen.commit)
+                .map_err(|err| format!("include {alias}: {err:#}"))?;
+            extractions.insert(
+                OWN_SKILLS.to_string(),
+                cache.extraction(&frozen.repository, &frozen.commit),
+            );
+        }
+        Ok(extractions)
+    }
+
+    fn include_cache(&self) -> IncludeCache {
+        IncludeCache::new(
+            self.config.include_cache_root.clone(),
+            self.config.git.clone(),
+        )
+    }
+
+    /// The extractions a step gets as `--add-dir` (Claude Code and Copilot
+    /// CLI): those of the Includes its Shared skills come from.
+    fn step_add_dirs(&self, workflow_id: i64, step: &Step) -> Vec<PathBuf> {
+        let Some(active) = self.active.get(&workflow_id) else {
+            return Vec::new();
+        };
+        let cache = self.include_cache();
+        let shared = shared_aliases(std::slice::from_ref(step));
+        active
+            .includes
+            .iter()
+            .filter(|(alias, frozen)| {
+                frozen.is_used_as(IncludeUse::Template) || shared.contains(*alias)
+            })
+            .map(|(_, frozen)| cache.extraction(&frozen.repository, &frozen.commit))
+            .collect()
+    }
+
     /// What a new session of a step or item starts with: its step, the
     /// directory it runs in and its prompt ([`execution::build_prompt`]),
     /// with the text of each skill read from the project's root now (an
@@ -2352,6 +2451,7 @@ impl Manager {
             },
             step: step.clone(),
             prompt,
+            add_dirs: self.step_add_dirs(workflow_id, step),
         };
         let terminal_id = self
             .terminals
@@ -2665,6 +2765,14 @@ impl Manager {
                 };
                 (chosen, launch)
             }
+        };
+        let add_dirs = self.step_add_dirs(workflow_id, step);
+        let launch = Launch {
+            args: args::with_add_dirs(step.source, launch.args, &add_dirs),
+            fallback_args: launch
+                .fallback_args
+                .map(|fallback| args::with_add_dirs(step.source, fallback, &add_dirs)),
+            ..launch
         };
         let process = self.start_process(workflow_id, unit, launch)?;
         Ok((session_id, process))
@@ -3249,6 +3357,16 @@ impl Manager {
         // Forgotten here, so the Terminal's own `Closed` event is stale and
         // the announce below is the only one.
         let terminal = active.terminals.remove(unit);
+        // Closed before the status: a Workflow that becomes `done` here is
+        // cleaned up at once, and its Worktree cleanup must not find this
+        // Terminal running in its worktree.
+        if let Some(terminal_id) = terminal {
+            self.terminals.close_blocking(&terminal_id);
+        }
+        let active = self
+            .active
+            .get_mut(&workflow_id)
+            .expect("a step in its Step terminal has its Workflow");
         active.deliverables.insert(unit.clone(), text.clone());
         active.marked_replies.insert(unit.clone(), marked_replies);
         self.set_status(
@@ -3263,9 +3381,6 @@ impl Manager {
         );
         self.remove_worktree(workflow_id, unit, to_remove);
         self.after_done(workflow_id, unit);
-        if let Some(terminal_id) = terminal {
-            self.terminals.close_blocking(&terminal_id);
-        }
         self.announce(workflow_id, project_id);
         DoneOutcome::Done
     }
@@ -3318,6 +3433,7 @@ impl Manager {
         session_id: String,
     ) -> std::result::Result<Resumed, LaunchError> {
         let recorded = self.turn_fact_count(step.source, &session_id);
+        let add_dirs = self.step_add_dirs(workflow_id, &step);
         let active = &self.active[&workflow_id];
         let request = ResumeRequest {
             project_id: active.project_id,
@@ -3334,6 +3450,7 @@ impl Manager {
                     item_id: unit.item_id.clone(),
                 },
                 step,
+                add_dirs,
             }),
         };
         let resumed = self.terminals.resume_blocking(request)?;
@@ -3494,7 +3611,11 @@ impl Manager {
             Ok(None) => return RetryOutcome::Refused("unknown project".to_string()),
             Err(err) => return RetryOutcome::Failed(format!("{err:#}")),
         };
-        let paths = match checked_step_skill_paths(Path::new(&root), &to_start) {
+        let shared = match self.shared_extractions(&active.includes, &to_start) {
+            Ok(shared) => shared,
+            Err(message) => return RetryOutcome::CannotStart(message),
+        };
+        let paths = match checked_step_skill_paths(Path::new(&root), &to_start, &shared) {
             Ok(paths) => paths,
             Err(message) => return RetryOutcome::CannotStart(message),
         };
@@ -3584,7 +3705,11 @@ impl Manager {
             Ok(None) => return ResumeOutcome::Refused("unknown project".to_string()),
             Err(err) => return failed(err),
         };
-        active.skill_paths = match checked_step_skill_paths(Path::new(&root), &to_run) {
+        let shared = match self.shared_extractions(&active.includes, &to_run) {
+            Ok(shared) => shared,
+            Err(message) => return ResumeOutcome::CannotStart(message),
+        };
+        active.skill_paths = match checked_step_skill_paths(Path::new(&root), &to_run, &shared) {
             Ok(paths) => paths,
             Err(message) => return ResumeOutcome::CannotStart(message),
         };
@@ -3655,10 +3780,9 @@ impl Manager {
                 repeated.push((row.step_id.clone(), derived));
             }
         }
-        let over = matches!(
-            execution::workflow_status(&active.steps, &active.statuses, None, false),
-            WorkflowStatus::Done | WorkflowStatus::Failed
-        );
+        let ended_as = execution::workflow_status(&active.steps, &active.statuses, None, false);
+        let over = matches!(ended_as, WorkflowStatus::Done | WorkflowStatus::Failed);
+        let done = ended_as == WorkflowStatus::Done;
         let project_id = active.project_id;
         let update = ResumeUpdate {
             workflow_id,
@@ -3686,6 +3810,9 @@ impl Manager {
         self.announce(workflow_id, project_id);
         if over {
             self.active.remove(&workflow_id);
+            if done {
+                self.clean_up_worktree_later(workflow_id);
+            }
             return ResumeOutcome::Resumed;
         }
         let active = &self.active[&workflow_id];
@@ -3928,6 +4055,7 @@ impl Manager {
             project_id: stored.project_id,
             name: stored.name.clone(),
             skill_paths: HashMap::new(),
+            includes: stored.includes.clone(),
             workflow_inputs: stored.workflow_inputs.clone(),
             inputs: view
                 .steps
@@ -4083,7 +4211,10 @@ impl Manager {
                         })
                         .map(|(step, _)| step.clone())
                         .collect();
-                    checked_step_skill_paths(Path::new(&root), &to_start)
+                    self.shared_extractions(&active.includes, &to_start)
+                        .and_then(|shared| {
+                            checked_step_skill_paths(Path::new(&root), &to_start, &shared)
+                        })
                 }
                 Ok(None) => return TakeoverOutcome::Refused("unknown project".to_string()),
                 Err(outcome) => return outcome,
@@ -4313,10 +4444,9 @@ impl Manager {
                 },
             );
         }
-        let over = matches!(
-            execution::workflow_status(&active.steps, &active.statuses, None, false),
-            WorkflowStatus::Done | WorkflowStatus::Failed
-        );
+        let ended_as = execution::workflow_status(&active.steps, &active.statuses, None, false);
+        let over = matches!(ended_as, WorkflowStatus::Done | WorkflowStatus::Failed);
+        let done = ended_as == WorkflowStatus::Done;
         let project_id = active.project_id;
         let on_item = item_update.is_some();
         let update = StepUpdate {
@@ -4352,6 +4482,9 @@ impl Manager {
         self.announce(workflow_id, project_id);
         if over {
             self.active.remove(&workflow_id);
+            if done {
+                self.clean_up_worktree_later(workflow_id);
+            }
         }
         // This change may have freed a place.
         self.fill_places();
@@ -4472,6 +4605,91 @@ impl Manager {
             workflow_id,
             project_id,
         });
+    }
+}
+
+/// The Worktree cleanup (ADR 0061) of a Workflow that became `done` or
+/// `cancelled` and runs in a Workflow worktree: removes the worktree when
+/// nothing can be lost and records what it did. Any other Workflow gets
+/// nothing. A failure never changes the Workflow's status: it is recorded
+/// as `kept: <error>`, or logged when even that cannot be written.
+struct WorktreeCleaner {
+    db_path: PathBuf,
+    writer: Sender<WriterRequest>,
+    terminals: Terminals,
+    git: Git,
+    changes: broadcast::Sender<WorkflowChange>,
+}
+
+impl WorktreeCleaner {
+    /// Runs `git` and blocks on the Terminals: call it off the manager.
+    fn run(&self, workflow_id: i64) {
+        let result = match self.decide(workflow_id) {
+            Ok(Some((project_id, result))) => (project_id, result),
+            Ok(None) => return,
+            Err(err) => {
+                eprintln!(
+                    "warning: cannot clean up the worktree of workflow {workflow_id}: {err:#}"
+                );
+                return;
+            }
+        };
+        let (project_id, result) = result;
+        let recorded = ask_writer(&self.writer, |reply| WriterRequest::RecordWorktreeCleanup {
+            workflow_id,
+            result: result.to_string(),
+            reply,
+        });
+        match recorded {
+            Ok(()) => {
+                let _ = self.changes.send(WorkflowChange {
+                    workflow_id,
+                    project_id,
+                });
+            }
+            Err(err) => eprintln!(
+                "warning: cannot record the worktree cleanup of workflow {workflow_id}: {err:#}"
+            ),
+        }
+    }
+
+    /// The project and the result to record, `None` when the Workflow has
+    /// no Workflow worktree or is not `done` nor `cancelled`.
+    fn decide(&self, workflow_id: i64) -> Result<Option<(i64, worktree_removal::WorktreeCleanup)>> {
+        let conn = archive::open_read_only(&self.db_path)?;
+        let Some(stored) = archive::read_workflow(&conn, workflow_id)? else {
+            return Ok(None);
+        };
+        if stored.start.is_none() || stored.worktree_cleanup.is_some() {
+            return Ok(None);
+        }
+        if !matches!(
+            view(&stored)?.status,
+            WorkflowStatus::Done | WorkflowStatus::Cancelled
+        ) {
+            return Ok(None);
+        }
+        let path = PathBuf::from(&stored.cwd);
+        let Some(root) = archive::project_root(&conn, stored.project_id)?.map(PathBuf::from) else {
+            return Ok(Some((
+                stored.project_id,
+                worktree_removal::kept("the project has no root directory"),
+            )));
+        };
+        let result = match self.git.worktree_lock(&root, &path) {
+            Ok(lock) => {
+                let in_use = worktree_removal::WorktreeUse::gather(
+                    &conn,
+                    stored.project_id,
+                    Some(workflow_id),
+                    self.terminals.list_blocking(None),
+                    lock,
+                )?;
+                worktree_removal::cleanup(&self.git, &root, &path, &in_use)
+            }
+            Err(err) => worktree_removal::kept(&format!("{err:#}")),
+        };
+        Ok(Some((stored.project_id, result)))
     }
 }
 
@@ -4656,31 +4874,53 @@ impl ReadFailure {
     }
 }
 
-/// The paths of the skills of every step, by step id: see [`skill_paths`].
+/// The read-only extraction of each Include a step names a Shared skill of,
+/// by alias (ADR 0067).
+pub type SharedExtractions = BTreeMap<String, PathBuf>;
+
+/// The key of [`SharedExtractions`] for the extraction an Included template
+/// reads its own skills in (ADR 0067): no alias prefix, the Shared
+/// repository's skills only.
+pub const OWN_SKILLS: &str = "";
+
+/// The alias of each Shared skill (`<alias>/<skill>`) the steps use.
+pub fn shared_aliases(steps: &[Step]) -> BTreeSet<String> {
+    steps
+        .iter()
+        .flat_map(|step| &step.skills)
+        .filter_map(|skill| skill.split_once('/'))
+        .map(|(alias, _)| alias.to_string())
+        .collect()
+}
+
+/// The paths of the skills of every step, by step id (see [`skill_paths`]),
+/// with the extractions of the Includes whose Shared skills the steps use.
 /// `Err` names the step and the first of its skills that is in no skills
 /// directory.
-pub fn step_skill_paths(
+pub fn step_skill_paths_with(
     project_root: &Path,
     steps: &[Step],
+    shared: &SharedExtractions,
 ) -> std::result::Result<HashMap<String, Vec<String>>, String> {
     steps
         .iter()
         .map(|step| {
-            skill_paths(project_root, &step.skills)
+            skill_paths_with(project_root, &step.skills, shared)
                 .map(|paths| (step.id.clone(), paths))
                 .map_err(|reason| format!("step {}: {reason}", step.id))
         })
         .collect()
 }
 
-/// [`step_skill_paths`] for a request that starts steps (launch, Retry,
+/// [`step_skill_paths_with`] for a request that starts steps (launch, Retry,
 /// Resume, Takeover): the `SKILL.md` of each skill is also read, so that a
 /// file that cannot be read as UTF-8 text is refused before anything starts.
 pub fn checked_step_skill_paths(
     project_root: &Path,
     steps: &[Step],
+    shared: &SharedExtractions,
 ) -> std::result::Result<HashMap<String, Vec<String>>, String> {
-    let paths = step_skill_paths(project_root, steps)?;
+    let paths = step_skill_paths_with(project_root, steps, shared)?;
     for step in steps {
         read_skills(project_root, &paths[&step.id])
             .map_err(|reason| format!("step {}: {reason}", step.id))?;
@@ -4724,9 +4964,49 @@ pub(crate) fn skill_paths(
     project_root: &Path,
     skills: &[String],
 ) -> std::result::Result<Vec<String>, String> {
+    skill_paths_with(project_root, skills, &SharedExtractions::new())
+}
+
+/// [`skill_paths`] where a Shared skill `<alias>/<skill>` is looked up in the
+/// extraction of its Include and gets the absolute path of its `SKILL.md`,
+/// so that the agent can read the skill's annex files (ADR 0067).
+pub(crate) fn skill_paths_with(
+    project_root: &Path,
+    skills: &[String],
+    shared: &SharedExtractions,
+) -> std::result::Result<Vec<String>, String> {
     skills
         .iter()
         .map(|name| {
+            if let Some((alias, skill)) = name.split_once('/') {
+                let extraction = shared.get(alias).ok_or_else(|| {
+                    format!("skill {name}: include {alias} is not frozen with the workflow")
+                })?;
+                return SKILLS_DIRS
+                    .iter()
+                    .map(|dir| extraction.join(dir).join(skill).join("SKILL.md"))
+                    .find(|path| path.is_file())
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .ok_or_else(|| {
+                        format!(
+                            "skill {name} not found in {} of include {alias}",
+                            SKILLS_DIRS.join(" or ")
+                        )
+                    });
+            }
+            if let Some(extraction) = shared.get(OWN_SKILLS) {
+                return SKILLS_DIRS
+                    .iter()
+                    .map(|dir| extraction.join(dir).join(name).join("SKILL.md"))
+                    .find(|path| path.is_file())
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .ok_or_else(|| {
+                        format!(
+                            "skill {name} not found in {} of the Shared repository",
+                            SKILLS_DIRS.join(" or ")
+                        )
+                    });
+            }
             SKILLS_DIRS
                 .iter()
                 .map(|dir| format!("{dir}/{name}/SKILL.md"))
@@ -5438,6 +5718,7 @@ mod tests {
         let id = archive::create_workflow(
             &mut conn,
             &archive::NewWorkflow {
+                includes: Default::default(),
                 project_id: 1,
                 template_name: "flow".to_string(),
                 template_text: template.to_string(),

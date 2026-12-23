@@ -105,6 +105,10 @@ list_glab() {
       | select(.title | test($skip) | not)
       | .iid' <<<"$json") || return 1
     for iid in $iids; do
+      if printf '%s\n' "$referenced" | grep -qx "PR#$iid"; then
+        echo "$iid"
+        continue
+      fi
       closes=$(glab api "projects/:id/merge_requests/$iid/closes_issues?per_page=100" | jq -r '[.[].iid] | map(tostring) | join(" ")') || return 1
       echo "$iid $closes"
     done

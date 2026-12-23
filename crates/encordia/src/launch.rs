@@ -14,7 +14,8 @@ use encordia_core::pricing::PriceHistory;
 use encordia_core::workflow::TemplateError;
 use serde::Serialize;
 
-use crate::archive::{self, SessionSummary};
+use crate::archive::{self, IncludeUse, SessionSummary};
+use crate::include_cache::IncludeCache;
 use crate::trigger_store::NewFiring;
 use crate::workflows::{self, Workflows};
 use crate::{Source, project, template, terminal, workflow_worktree, worktree};
@@ -29,6 +30,8 @@ pub struct LaunchContext {
     pub workflows: Workflows,
     pub sources: Arc<Vec<Source>>,
     pub workflow_worktree_root: Arc<PathBuf>,
+    /// The Include cache a launch resolves Shared skills in (ADR 0066).
+    pub include_cache: IncludeCache,
 }
 
 /// One launch: the Run box's request, or a Trigger's.
@@ -43,6 +46,10 @@ pub struct LaunchRequest {
     /// The text of each Workflow input the template declares, by input id
     /// (milestone 6i, ADR 0031).
     pub workflow_inputs: BTreeMap<String, String>,
+    /// The Include commits to freeze, by alias: an Arming's (ADR 0068), so
+    /// that nothing is resolved and nothing fetched. `None` resolves the Includes
+    /// the template uses at launch (ADR 0066).
+    pub includes: Option<BTreeMap<String, archive::FrozenInclude>>,
     /// The Firing of the Trigger this launch is for, written with the
     /// Workflow; `None` for the Run box.
     pub firing: Option<NewFiring>,
@@ -56,6 +63,43 @@ pub enum LaunchPlace {
     /// A new Workflow worktree (milestone 6j, ADR 0032), detached at the
     /// Start point whose `ref` this is.
     NewWorktree(String),
+    /// A new Workflow worktree at the template's Start ref (ADR 0061), for
+    /// a template with a `start_from` key and for it only.
+    StartRef,
+}
+
+/// Where a new Workflow worktree starts: a Start point's `ref`, or a
+/// template's `start_from` (substituted at launch).
+enum WorktreeStart {
+    Point(String),
+    Ref(String),
+}
+
+/// Where the launch asked for a Workflow to run, before the template's
+/// `start_from` is known.
+enum PlaceKind {
+    Existing,
+    Point(String),
+    StartRef,
+}
+
+/// How a place does not fit a template's Start ref (ADR 0061).
+pub(crate) enum PlaceMisfit {
+    /// The template has this `start_from` and a place was given.
+    TakesNoPlace(String),
+    /// The template has no `start_from` and no place was given.
+    NeedsPlace,
+}
+
+/// Whether a place given or not fits the template's `start_from`: a template
+/// with one takes no place, any other needs one. The launch and the Arming
+/// both ask, each answering with its own refusal.
+pub(crate) fn place_misfit(start_from: Option<&str>, place_given: bool) -> Option<PlaceMisfit> {
+    match (start_from, place_given) {
+        (Some(start_from), true) => Some(PlaceMisfit::TakesNoPlace(start_from.to_string())),
+        (None, false) => Some(PlaceMisfit::NeedsPlace),
+        _ => None,
+    }
 }
 
 /// A Workflow that was recorded: its id and its directory (the one asked
@@ -93,6 +137,13 @@ pub enum LaunchRefusal {
     InvalidInputs(String),
     /// The Start point is none of the project's Start points.
     UnknownStartPoint(String),
+    /// The template has a Start ref and a place was given, or it has none
+    /// and no place was given.
+    PlaceMismatch(String),
+    /// The Start ref is `<remote>/<branch>` and the fetch failed.
+    FetchFailed(String),
+    /// The Start ref resolves to no commit.
+    UnknownRef(String),
     /// The project or the machine cannot give a Workflow worktree.
     WorktreeUnprocessable(String),
     /// The Start point is not clean, or the directory is taken.
@@ -120,6 +171,9 @@ impl fmt::Display for LaunchRefusal {
             | LaunchRefusal::ParallelRefused(message)
             | LaunchRefusal::InvalidInputs(message)
             | LaunchRefusal::UnknownStartPoint(message)
+            | LaunchRefusal::PlaceMismatch(message)
+            | LaunchRefusal::FetchFailed(message)
+            | LaunchRefusal::UnknownRef(message)
             | LaunchRefusal::WorktreeUnprocessable(message)
             | LaunchRefusal::WorktreeConflict(message) => f.write_str(message),
             LaunchRefusal::Failed(err) => write!(f, "{err:#}"),
@@ -157,10 +211,17 @@ pub async fn launch_workflow(
     let (project, sessions) = read_project(context, project_id).await?;
     // The directory the checks run on: the one asked for, or the project's
     // root for a Workflow worktree that does not exist yet.
-    let (cwd, new_worktree) = match request.place {
-        LaunchPlace::Cwd(cwd) => (allowed_cwd(context, &project, sessions, &cwd).await?, None),
+    let (cwd, place) = match request.place {
+        LaunchPlace::Cwd(cwd) => (
+            allowed_cwd(context, &project, sessions, &cwd).await?,
+            PlaceKind::Existing,
+        ),
         LaunchPlace::NewWorktree(from) => match project.root.as_deref() {
-            Some(root) => (PathBuf::from(root), Some(from)),
+            Some(root) => (PathBuf::from(root), PlaceKind::Point(from)),
+            None => return Err(LaunchRefusal::UnknownProject),
+        },
+        LaunchPlace::StartRef => match project.root.as_deref() {
+            Some(root) => (PathBuf::from(root), PlaceKind::StartRef),
             None => return Err(LaunchRefusal::UnknownProject),
         },
     };
@@ -175,9 +236,26 @@ pub async fn launch_workflow(
     let Some(project_root) = project.root else {
         return Err(LaunchRefusal::UnknownProject);
     };
+    // The Include commits the Workflow freezes: resolved (and fetched for a
+    // branch ref) before the template is checked against the cache.
+    let includes = match request.includes.clone() {
+        Some(armed) => armed,
+        None => {
+            let root = PathBuf::from(&project_root);
+            let template = request.template.clone();
+            let cache = context.include_cache.clone();
+            blocking(move || {
+                Ok(template::freeze_includes(&root, &template, &cache)
+                    .map_err(|err| format!("{err:#}")))
+            })
+            .await?
+            .map_err(LaunchRefusal::FetchFailed)?
+        }
+    };
     let reports = {
         let root = PathBuf::from(&project_root);
-        blocking(move || template::read_templates(&root)).await?
+        let cache = context.include_cache.clone();
+        blocking(move || template::read_templates_with_includes(&root, &cache)).await?
     };
     let Some(report) = reports
         .into_iter()
@@ -185,14 +263,36 @@ pub async fn launch_workflow(
     else {
         return Err(LaunchRefusal::UnknownTemplate);
     };
-    let (steps, declared_inputs) = match report.result {
-        Ok(template) => (template.steps, template.inputs),
+    let (steps, declared_inputs, start_from) = match report.result {
+        Ok(template) => (template.steps, template.inputs, template.start_from),
         Err(errors) => {
             return Err(LaunchRefusal::InvalidTemplate(invalid_template_message(
                 &report.name,
                 &errors,
             )));
         }
+    };
+    if let Some(misfit) = place_misfit(start_from.as_deref(), !matches!(place, PlaceKind::StartRef))
+    {
+        return Err(LaunchRefusal::PlaceMismatch(match misfit {
+            PlaceMisfit::TakesNoPlace(start_from) => format!(
+                "the template starts from {start_from:?}: a launch takes no directory or start point"
+            ),
+            PlaceMisfit::NeedsPlace => {
+                "the template has no start_from: a launch needs a directory or a start point"
+                    .to_string()
+            }
+        }));
+    }
+    let new_worktree = match place {
+        PlaceKind::Existing => None,
+        PlaceKind::Point(from) => Some(WorktreeStart::Point(from)),
+        PlaceKind::StartRef => start_from.map(|start_from| {
+            WorktreeStart::Ref(encordia_core::workflow::substitute_inputs(
+                &start_from,
+                &request.workflow_inputs,
+            ))
+        }),
     };
     if let Some(message) = workflows::unindexed_steps(&steps, &context.sources) {
         return Err(LaunchRefusal::UnindexedSources(message));
@@ -203,10 +303,12 @@ pub async fn launch_workflow(
     let skill_paths = {
         let steps = steps.clone();
         let project_root = project_root.clone();
+        let shared = shared_extractions(&context.include_cache, &includes);
         blocking(move || {
             Ok(workflows::checked_step_skill_paths(
                 Path::new(&project_root),
                 &steps,
+                &shared,
             ))
         })
         .await?
@@ -260,6 +362,7 @@ pub async fn launch_workflow(
                 cwd: cwd_text.clone(),
                 start,
                 workflow_inputs: request.workflow_inputs,
+                includes,
                 steps: steps
                     .iter()
                     .map(|step| archive::NewWorkflowStep {
@@ -283,6 +386,24 @@ pub async fn launch_workflow(
             Err(LaunchRefusal::Failed(err))
         }
     }
+}
+
+/// The extraction of each frozen Include, by alias.
+fn shared_extractions(
+    cache: &IncludeCache,
+    includes: &BTreeMap<String, archive::FrozenInclude>,
+) -> workflows::SharedExtractions {
+    includes
+        .iter()
+        .flat_map(|(alias, frozen)| {
+            let extraction = cache.extraction(&frozen.repository, &frozen.commit);
+            let own = frozen
+                .is_used_as(IncludeUse::Template)
+                .then(|| (workflows::OWN_SKILLS.to_string(), extraction.clone()));
+            [Some((alias.clone(), extraction)), own]
+        })
+        .flatten()
+        .collect()
 }
 
 /// Runs `work` on a blocking thread, off the async runtime: a failure or a
@@ -363,27 +484,39 @@ async fn create_workflow_worktree(
     context: &LaunchContext,
     project_id: i64,
     project_root: &str,
-    from: String,
+    from: WorktreeStart,
 ) -> Result<workflow_worktree::WorkflowWorktree, LaunchRefusal> {
     let root = PathBuf::from(project_root);
     let git = context.workflows.git().clone();
     let worktree_root = context.workflow_worktree_root.as_ref().clone();
     let created = blocking(move || {
         let slug = workflow_worktree::slug(Utc::now())?;
-        Ok(workflow_worktree::create(
-            &git,
-            Some(&root),
-            &worktree_root,
-            project_id,
-            &from,
-            &slug,
-        ))
+        Ok(match from {
+            WorktreeStart::Point(from) => workflow_worktree::create(
+                &git,
+                Some(&root),
+                &worktree_root,
+                project_id,
+                &from,
+                &slug,
+            ),
+            WorktreeStart::Ref(reference) => workflow_worktree::create_at_ref(
+                &git,
+                Some(&root),
+                &worktree_root,
+                project_id,
+                &reference,
+                &slug,
+            ),
+        })
     })
     .await?;
     created.map_err(|refusal| match refusal {
         workflow_worktree::Refusal::UnknownStart(message) => {
             LaunchRefusal::UnknownStartPoint(message)
         }
+        workflow_worktree::Refusal::FetchFailed(message) => LaunchRefusal::FetchFailed(message),
+        workflow_worktree::Refusal::UnknownRef(message) => LaunchRefusal::UnknownRef(message),
         workflow_worktree::Refusal::Shared(worktree::Refusal::Unprocessable(message)) => {
             LaunchRefusal::WorktreeUnprocessable(message)
         }
