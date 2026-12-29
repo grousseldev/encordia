@@ -476,7 +476,7 @@ impl CallsStats {
     /// write)` over the calls with a non-zero Context size that are not
     /// `<synthetic>`. `None` when the denominator is 0.
     pub fn cache_hit_rate(&self) -> Option<f64> {
-        (self.prompt > 0).then(|| self.cache_read as f64 / self.prompt as f64)
+        (self.prompt > 0).then_some(self.cache_read as f64 / self.prompt as f64)
     }
 }
 
