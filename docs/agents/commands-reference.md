@@ -782,7 +782,10 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   project), each `# Skill` heading and each script of a skill directory being
   an absolute path in the extraction; every step of the Workflow gets
   `--add-dir <extraction>` (Claude Code and Copilot CLI). Retry, Resume and
-  Takeover read the same extraction.
+  Takeover read the same extraction. The agent check of an Included agent
+  trigger (read from the Include cache, never fetched) gets `--add-dir <extraction>` on
+  Claude Code and Copilot CLI too, whatever the Permission; OpenCode and
+  oh-my-pi get nothing.
   `POST /api/workflows/{id}/cancel` (milestone 6g, ADR 0021, spec #238,
   tickets #240 and #241: the user cancels a Workflow that is `running`,
   `waiting`, `stopped` or `failed`; `204`; `409` "the workflow is done" for

@@ -115,7 +115,7 @@ pub fn run(spec: &AgentSpec, cancelled: &AtomicBool) -> Result<StructuredOutput,
         .ok_or("the trigger is no agent")?;
     let program = find_program(&spec.program, spec.path_var.clone())
         .ok_or_else(|| format!("program {} not found on PATH", spec.program))?;
-    let (chosen, start, fallback) = start_of(&step, &prompt)?;
+    let (chosen, start, fallback) = start_of(&step, &prompt, spec.skills_root.as_slice())?;
     // Linked before the process starts, so the session is never seen in the
     // Archive without its link.
     if let Some(id) = &chosen {
@@ -170,15 +170,20 @@ fn link_session(spec: &AgentSpec, step: &Step, session_id: &str) -> Result<(), S
 /// The first start of `step`'s session with the session id encordia chose
 /// for it (none for oh-my-pi), and the start that replaces it when OpenCode
 /// refuses its Model variant.
-fn start_of(step: &Step, prompt: &str) -> Result<(Option<String>, Start, Option<Start>), String> {
+fn start_of(
+    step: &Step,
+    prompt: &str,
+    add_dirs: &[PathBuf],
+) -> Result<(Option<String>, Start, Option<Start>), String> {
+    let with_dirs = |args| args::with_add_dirs(step.source, args, add_dirs);
     match step.source {
         StepSource::ClaudeCode => {
             let id = new_session_id().map_err(|err| format!("{err:#}"))?;
-            let args = args::claude_step_args(&id, step, prompt);
+            let args = with_dirs(args::claude_step_args(&id, step, prompt));
             Ok((Some(id), Start { args, stdin: None }, None))
         }
         StepSource::Omp => {
-            let args = args::omp_step_args(step, prompt);
+            let args = with_dirs(args::omp_step_args(step, prompt));
             Ok((None, Start { args, stdin: None }, None))
         }
         StepSource::OpenCode => {
@@ -189,13 +194,13 @@ fn start_of(step: &Step, prompt: &str) -> Result<(Option<String>, Start, Option<
                 args,
                 stdin: Some(prompt.to_string()),
             };
-            let first = start(args::opencode_run_args(&id, step));
-            let fallback = start(args::opencode_fallback_args(&id, step));
+            let first = start(with_dirs(args::opencode_run_args(&id, step)));
+            let fallback = start(with_dirs(args::opencode_fallback_args(&id, step)));
             Ok((Some(id), first, Some(fallback)))
         }
         StepSource::Copilot => {
             let id = new_session_id().map_err(|err| format!("{err:#}"))?;
-            let args = args::copilot_step_args(&id, step, prompt);
+            let args = with_dirs(args::copilot_step_args(&id, step, prompt));
             Ok((Some(id), Start { args, stdin: None }, None))
         }
     }
@@ -313,4 +318,108 @@ fn read_output(stdout: ChildStdout, source: StepSource) -> Receiver<Seen> {
         let _ = done.send(found);
     });
     seen
+}
+
+#[cfg(test)]
+mod tests {
+    use encordia_core::workflow::{Effort, Permissions};
+
+    use super::*;
+
+    fn step(source: StepSource, permissions: Permissions) -> Step {
+        Step {
+            id: "check".to_string(),
+            source,
+            model: "some-model".to_string(),
+            effort: Effort::Low,
+            interactive: false,
+            gate: false,
+            skills: Vec::new(),
+            needs: Vec::new(),
+            for_each: None,
+            parallel: false,
+            input: None,
+            prompt: String::new(),
+            deliverable: None,
+            deliverable_format: None,
+            permissions,
+            deliverables_from: Vec::new(),
+        }
+    }
+
+    fn extraction() -> Vec<PathBuf> {
+        vec![PathBuf::from("/cache/abc/extractions/0123")]
+    }
+
+    fn starts(step: &Step, dirs: &[PathBuf]) -> Vec<Vec<String>> {
+        let (_, first, fallback) = start_of(step, "Do it.", dirs).unwrap();
+        std::iter::once(first)
+            .chain(fallback)
+            .map(|start| start.args)
+            .collect()
+    }
+
+    const PERMISSIONS: [Permissions; 3] =
+        [Permissions::Default, Permissions::Edits, Permissions::All];
+
+    #[test]
+    fn an_included_check_on_claude_code_gets_the_extraction_before_the_prompt() {
+        for permissions in PERMISSIONS {
+            let args = &starts(&step(StepSource::ClaudeCode, permissions), &extraction())[0];
+            let at = args.iter().position(|arg| arg == "--add-dir").unwrap();
+            assert_eq!(args[at + 1], "/cache/abc/extractions/0123", "{args:?}");
+            let dashes = args.iter().position(|arg| arg == "--").unwrap();
+            assert!(at + 2 <= dashes, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn an_included_check_on_copilot_gets_the_extraction() {
+        for permissions in PERMISSIONS {
+            let args = &starts(&step(StepSource::Copilot, permissions), &extraction())[0];
+            assert_eq!(
+                args[args.len() - 2..],
+                ["--add-dir", "/cache/abc/extractions/0123"],
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_included_check_on_opencode_or_oh_my_pi_gets_no_add_dir() {
+        for (source, count) in [(StepSource::OpenCode, 2), (StepSource::Omp, 1)] {
+            let step = step(source, Permissions::All);
+            let all_starts = starts(&step, &extraction());
+            assert_eq!(all_starts.len(), count);
+            assert!(all_starts.iter().flatten().all(|arg| arg != "--add-dir"));
+        }
+    }
+
+    #[test]
+    fn a_check_that_is_not_included_keeps_its_arguments() {
+        let sources = [
+            StepSource::ClaudeCode,
+            StepSource::Omp,
+            StepSource::OpenCode,
+            StepSource::Copilot,
+        ];
+        for source in sources {
+            for permissions in PERMISSIONS {
+                let step = step(source, permissions);
+                let (id, first, fallback) = start_of(&step, "Do it.", &[]).unwrap();
+                let id = id.unwrap_or_default();
+                let (raw_first, raw_fallback) = match source {
+                    StepSource::ClaudeCode => (args::claude_step_args(&id, &step, "Do it."), None),
+                    StepSource::Omp => (args::omp_step_args(&step, "Do it."), None),
+                    StepSource::OpenCode => (
+                        args::opencode_run_args(&id, &step),
+                        Some(args::opencode_fallback_args(&id, &step)),
+                    ),
+                    StepSource::Copilot => (args::copilot_step_args(&id, &step, "Do it."), None),
+                };
+                assert_eq!(first.args, raw_first);
+                assert_eq!(fallback.map(|start| start.args), raw_fallback);
+            }
+        }
+    }
 }

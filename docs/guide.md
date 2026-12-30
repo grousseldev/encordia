@@ -679,7 +679,8 @@ repository as `<alias>/<skill>` in `skills`, for instance `team/tdd`.
 unknown skill, or that the Include is not fetched yet. The skill's `SKILL.md`
 is put in the prompt as for a local skill, under its absolute path in the
 cache, and Claude Code and Copilot CLI steps may read the rest of the skill's
-directory there (`--add-dir`).
+directory there (`--add-dir`). The agent check of an Included trigger gets the
+same access to its Include's extraction.
 
 **What a Workflow freezes.** A Workflow that uses an Include freezes its
 commit at launch. A Retry, a Resume or a Takeover reads the frozen commit,
