@@ -192,7 +192,7 @@ Pour la refaire (changer de tracker par exemple), réinstaller temporairement `s
   vu en échec avant le correctif (seule exception : un bug qu'aucun test ne
   peut figer, avec une vérification manuelle à la place), review avec une
   checklist de test manuel qui rejoue la reproduction, PR, puis nettoyage
-  après le merge. Le template `bugfix` tourne sur OpenCode : `opencode` doit être dans le `PATH` de `serve`, et
-  `serve` doit indexer OpenCode (c'est le cas par défaut ; avec
-  `--source omp` ou `--source claude-code`, le lancement répond `422`).
+  après le merge. Le template `bugfix` tourne sur Claude Code : `claude` doit être dans le `PATH` de `serve`, et
+  `serve` doit indexer Claude Code (c'est le cas par défaut ; avec
+  `--source omp` ou `--source opencode`, le lancement répond `422`).
 - Petite correction évidente : pas besoin de workflow, une branche + PR suffit.
