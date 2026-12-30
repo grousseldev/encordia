@@ -5,8 +5,8 @@ inputs:
     question: The number of the GitHub issue to triage (it must carry needs-triage)
 steps:
   - id: preflight
-    source: opencode
-    model: anthropic/claude-haiku-5-5
+    source: claude-code
+    model: claude-haiku-5-5
     effort: low
     skills: [workflow-step, preflight]
     interactive: false
@@ -18,8 +18,8 @@ steps:
 
   - id: triage
     needs: [preflight]
-    source: opencode
-    model: anthropic/claude-sonnet-5-5
+    source: claude-code
+    model: claude-sonnet-5-6
     effort: high
     skills: [workflow-step, triage-auto]
     interactive: false
@@ -35,8 +35,8 @@ steps:
 
   - id: update
     needs: [triage]
-    source: opencode
-    model: anthropic/claude-haiku-5-5
+    source: claude-code
+    model: claude-haiku-5-5
     effort: low
     skills: [workflow-step, triage-apply]
     interactive: false

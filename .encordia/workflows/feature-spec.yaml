@@ -5,8 +5,8 @@ inputs:
     question: The feature idea to refine
 steps:
   - id: preflight
-    source: opencode
-    model: anthropic/claude-haiku-5-5
+    source: claude-code
+    model: claude-haiku-5-5
     effort: low
     skills: [workflow-step, preflight]
     interactive: false
@@ -18,8 +18,8 @@ steps:
 
   - id: grill
     needs: [preflight]
-    source: opencode
-    model: anthropic/claude-opus-5-5
+    source: claude-code
+    model: claude-opus-5-6
     effort: medium
     skills: [workflow-step, grilling]
     interactive: true
@@ -45,8 +45,8 @@ steps:
 
   - id: spec
     needs: [grill]
-    source: opencode
-    model: anthropic/claude-opus-5-5
+    source: claude-code
+    model: claude-opus-5-6
     effort: medium
     skills: [workflow-step, to-spec]
     interactive: false
