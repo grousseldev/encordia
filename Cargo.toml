@@ -23,7 +23,7 @@ axum = { version = "0.8", features = ["ws"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
-getrandom = "0.2"
+getrandom = "0.4"
 libc = "0.2"
 notify-debouncer-full = "0.7"
 portable-pty = "0.9"
